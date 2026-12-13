@@ -1,0 +1,17 @@
+{
+  "name": "agent-desk-setup",
+  "version": "0.1.0",
+  "description": "Add a read-only Agent Desk with source-linked answers and llms.txt discovery.",
+  "author": {
+    "name": "8Hats Lab"
+  },
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Agent Desk Setup",
+    "shortDescription": "Add a read-only Agent Desk with source-linked answers and llms.txt discovery.",
+    "longDescription": "Add a read-only Agent Desk with source-linked answers and llms.txt discovery.",
+    "developerName": "8Hats Lab",
+    "category": "Developer Tools"
+  }
+}

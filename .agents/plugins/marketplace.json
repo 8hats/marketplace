@@ -1,0 +1,32 @@
+{
+  "name": "8hats",
+  "interface": {
+    "displayName": "8Hats Marketplace"
+  },
+  "plugins": [
+    {
+      "name": "done-verify",
+      "source": {
+        "source": "local",
+        "path": "./plugins/done-verify"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "agent-desk-setup",
+      "source": {
+        "source": "local",
+        "path": "./plugins/agent-desk-setup"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "agent-desk-setup",
+  "version": "0.1.0",
+  "description": "Add a read-only Agent Desk with source-linked answers and llms.txt discovery.",
+  "author": {
+    "name": "8Hats Lab"
+  },
+  "license": "MIT"
+}

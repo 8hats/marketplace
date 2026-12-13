@@ -1,0 +1,9 @@
+{
+  "name": "done-verify",
+  "version": "0.1.0",
+  "description": "Define done before multi-step work and verify completion with fresh tool evidence.",
+  "author": {
+    "name": "8Hats Lab"
+  },
+  "license": "MIT"
+}
