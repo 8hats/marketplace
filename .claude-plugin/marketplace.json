@@ -26,6 +26,12 @@
       "category": "Developer Tools"
     },
     {
+      "name": "8hats-executive-verify",
+      "description": "Help executives verify AI-drafted proposals, pricing, research, decks, and emails before sign-off.",
+      "source": "./plugins/8hats-executive-verify",
+      "category": "Productivity"
+    },
+    {
       "name": "agent-desk-setup",
       "description": "Add a read-only Agent Desk with source-linked answers and llms.txt discovery.",
       "source": "./plugins/agent-desk-setup",

@@ -1,0 +1,14 @@
+{
+  "name": "8hats-executive-verify",
+  "version": "0.1.0",
+  "description": "Help executives verify AI-drafted proposals, pricing, research, decks, and emails before sign-off.",
+  "skills": "./skills/",
+  "license": "MIT",
+  "author": {
+    "name": "8Hats Lab",
+    "url": "https://8hats.ai"
+  },
+  "homepage": "https://8hats.ai/articles/checkup-for-leaders",
+  "repository": "https://github.com/8hats/marketplace",
+  "keywords": ["executive", "founders", "leaders", "verification", "non-coding", "proposals", "productivity"]
+}

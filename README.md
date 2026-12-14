@@ -6,6 +6,7 @@ Free skills for checking your AI work setup, verifying agent work, and adding an
 | --- | --- |
 | [`checkup`](https://github.com/8hats/checkup) | Check your AI work setup. |
 | [`done-verify`](plugins/done-verify) | Define completion and verify it with fresh evidence. |
+| [`8hats-executive-verify`](plugins/8hats-executive-verify) | Verify AI-assisted executive work against source evidence before sign-off. |
 | [`agent-desk-setup`](plugins/agent-desk-setup) | Build a read-only question desk for public site content. |
 
 ## Install
@@ -19,6 +20,10 @@ npx skills add 8hats/marketplace --skill done-verify
 ```
 
 If the marketplace is already registered, run just the install command after `&&`. Start a fresh session and ask your agent to use the skill by name.
+
+### Executive Verify
+
+In Claude Code, run `claude plugin install 8hats-executive-verify --marketplace 8hats/marketplace`, then ask Claude to use the executive-verify skill.
 
 ### Checkup
 
@@ -106,4 +111,4 @@ Keep each plugin version in its own manifest. For Cowork releases, rebuild the c
 
 ## Licenses
 
-The [Done Verify](plugins/done-verify/LICENSE) and [Agent Desk Setup](plugins/agent-desk-setup/LICENSE) skills are free and open source under the MIT license. Existing Cowork materials are copyright © 8Hats. All rights reserved.
+The [Done Verify](plugins/done-verify/LICENSE), [Executive Verify](plugins/8hats-executive-verify/LICENSE), and [Agent Desk Setup](plugins/agent-desk-setup/LICENSE) skills are free and open source under the MIT license. Existing Cowork materials are copyright © 8Hats. All rights reserved.
