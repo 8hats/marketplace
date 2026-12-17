@@ -1,13 +1,12 @@
 8HATS AI EXECUTIVE CHECKUP
 PROPRIETARY SOURCE-AVAILABLE EVALUATION LICENSE
 
-Copyright (c) 2026 8Hats Lab Pte. Ltd. All rights reserved.
+Copyright (c) 2026 8Hats Lab Inc. All rights reserved.
 Version: 2026-12-17
 
 By downloading, installing, opening or running the 8Hats AI Executive
-Checkup plugin or package (the "Software"), you agree to this licence. If
-you do not agree, delete the Software. The package that the plugin downloads
-from 8hats.ai includes its own LICENSE.txt, which applies to that package.
+Checkup, as a plugin or as a package from 8hats.ai (the "Software"), you
+agree to this licence. If you do not agree, delete the Software.
 
 1. WHAT YOU MAY DO
    You may, free of charge:
@@ -17,12 +16,12 @@ from 8hats.ai includes its own LICENSE.txt, which applies to that package.
    (c) run it on your own computer to check your own AI assistant setup
        (Claude Code, Codex, Antigravity, Gemini CLI and Kimi Code), for your
        personal use or your own organization's internal use.
-   A plugin directory or marketplace to which 8Hats Lab Pte. Ltd. submits
+   A plugin directory or marketplace to which 8Hats Lab Inc. submits
    the Software may copy and distribute it, unmodified, to deliver it to
    its users.
 
 2. WHAT YOU MAY NOT DO
-   Without the prior written permission of 8Hats Lab Pte. Ltd. you may not:
+   Without the prior written permission of 8Hats Lab Inc. you may not:
    (a) copy or redistribute the Software or any part of it, in source or
        compiled form, except the copy you need to run it;
    (b) modify it for commercial resale, or sell, rent, lease or sublicense
@@ -49,7 +48,7 @@ from 8hats.ai includes its own LICENSE.txt, which applies to that package.
    gives you rights in them.
 
 5. OWNERSHIP AND TRADEMARKS
-   The Software is licensed, not sold. 8Hats Lab Pte. Ltd. keeps all title
+   The Software is licensed, not sold. 8Hats Lab Inc. keeps all title
    and intellectual property rights. 8Hats, 8Hats AI Executive Checkup,
    8Hats AI Executive Index and 8Hats AI Executive Benchmark are marks of
    8Hats Lab. This licence grants no right to use them. Third-party
@@ -62,7 +61,7 @@ from 8hats.ai includes its own LICENSE.txt, which applies to that package.
    excluded by law are not affected.
 
 7. LIMITATION OF LIABILITY
-   To the extent the law allows, 8Hats Lab Pte. Ltd. is not liable for
+   To the extent the law allows, 8Hats Lab Inc. is not liable for
    indirect, incidental, special or consequential loss, or for lost
    profits, data or business, arising from the Software. Its total
    liability for the free Software is limited to US$100. Nothing here
@@ -74,9 +73,10 @@ from 8hats.ai includes its own LICENSE.txt, which applies to that package.
    survive.
 
 9. GOVERNING LAW
-   Singapore law governs this licence, and the courts of Singapore have
+   Delaware law governs this licence, and the courts of Delaware have
    jurisdiction, subject to mandatory consumer protections where you live.
 
 10. CONTACT
    hello@8hats.ai
-   8Hats Lab Pte. Ltd., UEN 202613872E, Singapore
+   8Hats Lab Inc., a Delaware corporation
+   131 Continental Dr, Suite 305, Newark, DE 19713-4324, United States

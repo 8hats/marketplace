@@ -14,7 +14,7 @@ Install in Claude Code:
 
 Ask your AI agent: "Run the free 8Hats AI Executive Checkup". You need Python 3.9 or newer. It takes about 10 to 20 minutes and uses your normal usage limits.
 
-The skill downloads `https://8hats.ai/downloads/8hats-checkup.zip`, unpacks it into a new folder and follows the instructions inside. The plugin itself contains no program code.
+The plugin contains the Checkup program (Python, standard library only) and its instructions. It runs on your computer and installs no packages.
 
 ## Examples
 
