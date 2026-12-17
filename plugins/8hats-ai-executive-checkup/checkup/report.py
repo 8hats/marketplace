@@ -49,7 +49,7 @@ RARE = ('M3', 'M5')   # shown as counts and not compared with the reference runs
 # the Russian memo stays as in v5.1 until its new text is approved..
 NEW_LAYOUT = ('en',)
 STRONG_CASES = 96  # «what already works» needs a share this well supported
-LOGO = 'data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyBpZD0iTGF5ZXJfMiIgZGF0YS1uYW1lPSJMYXllciAyIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5OTguNTkgMTMzLjM3Ij4KICA8ZGVmcz4KICAgIDxzdHlsZT4KICAgICAgLmNscy0xIHsKICAgICAgICBmaWxsOiAjM2IzYjM4OwogICAgICB9CgogICAgICAuY2xzLTIgewogICAgICAgIGZpbGw6ICNmMjhjMjE7CiAgICAgIH0KICAgIDwvc3R5bGU+CiAgPC9kZWZzPgogIDxwYXRoIGNsYXNzPSJjbHMtMSIgZD0iTTUwLjk2LDI0LjI0Yy0xMi4zMiwwLTIxLjA5LDUuNTMtMjEuMDksMTQuNSwwLDkuOTIsMTMuNDMsMTQuMywyMS4wOSwxNS40NSw3LjY1LTEuMTUsMjAuOTEtNS41MywyMC45MS0xNS40NSwwLTguOTYtOC43Ny0xNC41LTIwLjkxLTE0LjVNNTAuOTYsNzYuNTFjLTcuODQuOTUtMjMuMTQsNi4yOS0yMy4xNCwxNy4zNSwwLDkuMzQsMTAuMDgsMTUuMjYsMjMuMTQsMTUuMjZzMjMuMTUtNS45MSwyMy4xNS0xNS4yNmMwLTExLjA2LTE1LjQ5LTE2LjQtMjMuMTUtMTcuMzVNMjcuNjMsNjQuNDljLTEzLjgxLTQuNzctMjQuNjMtMTQuMTItMjQuNjMtMjkuOTVDMywxMC43LDI3LjgxLjk4LDUwLjk2Ljk4czQ3Ljk3LDkuNzIsNDcuOTcsMzMuNTZjMCwxNS44My0xMS4wMSwyNS4xOC0yNC44MiwyOS45NSwxNC45Myw1LjM0LDI2Ljg3LDE3LjE3LDI2Ljg3LDMyLjYyLDAsMjMuNjUtMjMuODksMzUuMjktNTAuMDIsMzUuMjlTLjk0LDEyMC45NC45NCw5Ny4xYzAtMTUuNDUsMTEuNzYtMjcuMjgsMjYuNjktMzIuNjIiLz4KICA8cG9seWdvbiBjbGFzcz0iY2xzLTEiIHBvaW50cz0iMjA3LjE1IDEzMC4xIDIwNy4xNSA3Ni42OSAxNDguMzcgNzYuNjkgMTQ4LjM3IDEzMC4xIDEyMS44NiAxMzAuMSAxMjEuODYgMi44OCAxNDguMzcgMi44OCAxNDguMzcgNTIuODUgMjA3LjE1IDUyLjg1IDIwNy4xNSAyLjg4IDIzMy44NCAyLjg4IDIzMy44NCAxMzAuMSAyMDcuMTUgMTMwLjEiLz4KICA8cGF0aCBjbGFzcz0iY2xzLTEiIGQ9Ik0zMTEuODUsMjYuMzRsLTIwLjcxLDU4LjM2aDQxLjI0bC0yMC41My01OC4zNlpNMzQ3LjQ5LDEzMC4xbC03Ljg0LTIxLjkzaC01NS42MWwtNy44NCwyMS45M2gtMjkuMTFMMjk1LjI0LDIuODhoMzMuMjJsNDcuOTcsMTI3LjIyaC0yOC45M1oiLz4KICA8cGF0aCBjbGFzcz0iY2xzLTEiIGQ9Ik00OTYuNDMsOTEuNTdjOC43Nyw5LjM1LDIyLjM5LDE3LjE3LDM5LjU2LDE3LjE3LDE0LjU2LDAsMjEuNjUtNy4wNSwyMS42NS0xNC4zLDAtOS41NC0xMC44Mi0xMi43OC0yNS4xOS0xNi4yMS0yMC4zNC00Ljc3LTQ2LjQ3LTEwLjQ5LTQ2LjQ3LTM4LjkxLDAtMjEuMTcsMTcuOTItMzguMzQsNDcuMjItMzguMzQsMTkuNzgsMCwzNi4yMSw2LjEsNDguNTIsMTcuNzNsLTE0Ljc1LDE5Ljg0Yy0xMC4wOC05LjUzLTIzLjUyLTEzLjkyLTM1LjY0LTEzLjkycy0xOC4yOSw1LjM0LTE4LjI5LDEyLjk3YzAsOC41OCwxMC40NSwxMS4yNSwyNC44MiwxNC42OCwyMC41Myw0Ljc3LDQ2LjY2LDExLjA3LDQ2LjY2LDM5LjI5LDAsMjMuMjctMTYuMjQsNDAuODItNDkuODMsNDAuODItMjMuODksMC00MS4wNi04LjItNTIuODEtMjAuMjJsMTQuNTYtMjAuNloiLz4KICA8cG9seWdvbiBjbGFzcz0iY2xzLTEiIHBvaW50cz0iNjY0LjUzIDEzMC4xIDY2NC41MyAyLjg4IDY5MS4wMyAyLjg4IDY5MS4wMyAxMDYuMjYgNzQzLjY2IDEwNi4yNiA3NDMuNjYgMTMwLjEgNjY0LjUzIDEzMC4xIi8+CiAgPHBhdGggY2xhc3M9ImNscy0xIiBkPSJNODE5LjA4LDI2LjM0bC0yMC43MSw1OC4zNmg0MS4yNGwtMjAuNTMtNTguMzZaTTg1NC43MiwxMzAuMWwtNy44NC0yMS45M2gtNTUuNjFsLTcuODQsMjEuOTNoLTI5LjExTDgwMi40NiwyLjg4aDMzLjIybDQ3Ljk3LDEyNy4yMmgtMjguOTNaIi8+CiAgPHBhdGggY2xhc3M9ImNscy0xIiBkPSJNOTIwLjM4LDEwNy4wMmgzNC4xNmMxMC4wOCwwLDE2LjA1LTUuOTEsMTYuMDUtMTUuMDcsMC04LjAxLTUuNi0xNC44OC0xNi4wNS0xNC44OGgtMzQuMTZ2MjkuOTVaTTkyMC4zOCw1My45OWgzMy4yMmM4Ljk2LDAsMTQuNTYtNS45MSwxNC41Ni0xNC4xMXMtNS42LTEzLjkzLTE0LjU2LTEzLjkzaC0zMy4yMnYyOC4wNFpNODkzLjg4LDEzMC4xVjIuODhoNjUuNTFjMjMuNywwLDM1LjgzLDE1LjQ1LDM1LjgzLDMyLjQzLDAsMTYuMDItOS43LDI2LjctMjEuNDYsMjkuMTgsMTMuMjUsMi4xLDIzLjg5LDE1LjI2LDIzLjg5LDMxLjI4LDAsMTkuMDgtMTIuNTEsMzQuMzMtMzYuMjEsMzQuMzNoLTY3LjU2WiIvPgogIDxwb2x5Z29uIGNsYXNzPSJjbHMtMiIgcG9pbnRzPSI0NzUuNjcgMi44OCAzNzYuMzggMi44OCAzNzYuMzggMjYuNjggNDc1LjY3IDI2LjcyIDQ3NS42NyAyLjg4Ii8+CiAgPHJlY3QgY2xhc3M9ImNscy0xIiB4PSI0MTIuNzciIHk9IjQ3LjYxIiB3aWR0aD0iMjYuNjkiIGhlaWdodD0iODIuNDkiLz4KPC9zdmc+'
+LOGO = ''    # directory edition: no embedded picture
 
 T = {
     'en': {
@@ -175,57 +175,57 @@ T = {
         },
     },
     'ru': {
-        'title': 'Ваша работа с ИИ-агентами', 'memo': 'Записка', 'window': '{a} – {b}', 'counted': '{n} за {d}. Посчитано на вашем компьютере; в этом файле только итоги.',
-        'counted_src': '{n} в {src} за {d}. Посчитано на вашем компьютере; в этом файле только итоги.',
-        'big_sent': 'задач вы вернули на доработку (только те, что прямо попросили переделать)', 'big_proof': '«готово» без доказательства', 'big_cost': 'работы ИИ-агента на задачу, которая не закончилась возвратом или вашей доделкой: число растёт и от более крупных задач, и от медленной работы',
-        'ref': 'Среднее {a} · лучшие {b}', 'meaning_h': 'Что значат эти цифры', 'mean_sent': 'Возвращено: {n} из {d} {d_tasks} ({p}). Задача — от вашего нового запроса до следующего; возвратом она считается, только если вы попросили исправить или переделать. Задачи, после которых вы молча перешли к следующей, считаются удачными, поэтому настоящая доля может быть выше.', 'mean_sent_r': 'Среди {r} {r_tasks}, на которые вы отреагировали явно (вернули, доделали сами или приняли), возвращено {k} ({q}). Здесь проблемные задачи могут встречаться чаще: о проблемах обычно говорят охотнее; сколько задач, после которых вы промолчали, тоже требовали доработки, неизвестно.', 'mean_not': 'Это не доля ошибок: невозвращённая работа не обязательно верна, а возвращённая — не обязательно плоха. Сама по себе доля не хороша и не плоха; важно, как она меняется на той же работе.', 'mean_proof': '«Готово» без доказательства: {n} из {d} {d_hand} ({p}) — ИИ-агент сказал, что готово, но не показал тест, файл, ссылку или вывод. Доказывают ли показанные тест, файл, ссылка или вывод сам результат, здесь не проверяется.', 'mean_ref': 'Среднее и лучшие — по {k} прогонам диагностики, которые у нас есть на сегодня (ноябрь 2026); «лучшие» — лучшее значение среди них. Это ориентир, а не статистика по многим людям.', 'mean_cost': '{v} мин работы ИИ-агента приходится на каждую задачу, которая не закончилась возвратом или вашей доделкой (возвращённая и потом принятая задача считается): всё рабочее время ИИ-агентов за период ({t} мин), делённое на эти {n} задач. Число растёт, когда вы отдаёте ИИ-агенту куски работы крупнее и он доводит их без возврата, и когда ИИ-агент работает медленно, поэтому смотрите его рядом с долей возвратов. Это не время выполнения одной задачи: конец задачи в логах не отмечен.', 'mean_who': 'Кто что сделал: итоги посчитала программа на вашем компьютере; смысл ваших сообщений (вернули, готово, повторили) размечала модель, и она может ошибаться; толкование и советы — от 8Hats.', 'refline': '8Hats — наш собственный прогон, 2–16 ноября 2026: один ориентир, не норма.', 'selfref': 'Это пример на данных основателя 8Hats — одного из прогонов, по которым считается среднее, поэтому сравнения с самим собой нет.', 'provisional': 'Предварительно: ', 'why': 'Почему это важно', 'todo': 'Что сделать на этой неделе', 'appendix': 'Приложение · все показатели',
-        'th': ('Показатель', 'Вы', '95 % диапазон', 'Среднее', 'Лучшие', 'Что значит', 'К чему стремиться'), 'n_range': '95 % диапазон — доверительный интервал: правдоподобные значения вашей доли с учётом того, сколько случаев посчитано. Ошибки разметки модели и невысказанные возвраты он не учитывает.',
-        'offer': 'Платная помощь (подробно: 8hats.ai/pricing). Подписка 8Hats — US$500 в месяц за человека, с первого месяца: готовые инструменты, которые поддерживаются в рабочем виде, и ответы людей 8Hats простым языком; лёгкий письменный онбординг с вашим ассистентом включён, онбординг с человеком — US$500 разово. На подписке 8Hats можно остановиться после любого месяца. Если диагностика после первого месяца покажет, что метрика, которую вы выбираете при старте подписки 8Hats, не улучшилась, мы вернём первый месяц и онбординг с человеком. Для нескольких человек в одной компании: напишите нам. Вопросы или бесплатный звонок с основателем 8Hats:', 'unknown': 'неизвестно', 'min': 'мин',
-        'strengths': 'Что уже работает: {items}.', 'strength_m3': 'вы редко доделываете работу сами ({v})', 'strength_m1': 'вы редко повторяете уже сказанное ({v})',
-        'rerun': 'Запустите эту диагностику снова {date} и сравните.',
-        'rerun_metric': 'Запустите эту диагностику снова {date} и сравните число, которое вы выбрали для наблюдения: {metric}, сейчас {value}.',
-        'rerun_own': 'Запустите эту диагностику снова {date}. Выбранную вами меру «{text}» логи не показывают: запишите, где она сейчас, и сравните сами.',
-        'metric_names': {'M4_done_without_proof': '«готово» без доказательства', 'M2_fix_output': 'возвраты на доработку', 'M1_explain_again': 'повторные объяснения'},
-        'watch': 'Число, которое вы выбрали для наблюдения: {metric}, сейчас {value}. Запустите диагностику снова {date} и посмотрите, сдвинулось ли оно.',
-        'watch_own': 'Мера, которую вы выбрали для наблюдения: «{text}». Логи её не считают: запишите, где она сейчас, и сравните {date}.',
-        'weekly': 'Запускайте её каждую неделю: каждый прогон охватывает две недели, поэтому My diagnostics сравнивает прогоны с разницей в две недели, а еженедельный прогон держит вашу линию прогресса в актуальном виде.',
-        'nofind': 'Размеченных данных пока мало для вывода.', 'clear': 'За это окно не размечено ни возвратов, ни доделок, ни повторов.', 'clear_sub': 'Среди мер, где случаев достаточно, ничего не размечено; в приложении — все меры, включая те, где случаев мало.', 'example': 'Пример · прогон-ориентир 8Hats (данные нашего основателя)', 'nofind_sub': 'В приложении — что удалось посчитать. Запустите снова через неделю работы.',
-        'notes_h': 'Как читать цифры',
-        'n_lower': '«Возвращено» считает только возвраты, о которых вы сказали: задачи, после которых вы молча перешли к следующей, считаются удачными, поэтому настоящая доля может быть выше. Среди задач, на которые вы отреагировали явно: {v}.',
-        'more_h': 'Подробный отчёт от 8Hats — бесплатно',
-        'more': 'Эта записка — то, что ваш компьютер может посчитать сам. 8Hats сравнит ваши цифры с другими прогонами, добавит конкретные улучшения из работы с другими командами и один рекомендуемый следующий шаг, а на следующих прогонах покажет ваш прогресс. В файле только итоги: числа, окно дат, ваш часовой пояс, вид ИИ-агента и название модели; ни текста переписки, ни имён, ни адресов почты, ни названий файлов и проектов, ни ссылок, ни времени суток. ИИ-агент покажет вам сам файл и проверит его до отправки. Потом ИИ-агент откроет страницу 8Hats в вашем браузере, вы войдёте на app.8hats.ai (бесплатно; при первом входе создаётся аккаунт) и нажмёте Allow, а ИИ-агент загрузит файл, только если вы скажете «да»; потом в аккаунте сразу видны ваши числа рядом с опорными уровнями и один конкретный шаг. Если не хотите так, загрузите его сами в My diagnostics или отправьте на coach@8hats.ai — тогда мы ответим по почте. Делиться необязательно. Если аккаунт вам не нужен, оставьте записку себе и на этом закончите. Чтобы начать, скажите ИИ-агенту: «Подготовь файл для подробного отчёта».',
-        'par': 'Ни одна ваша мера не хуже среднего по нашим прогонам.', 'par_sub': 'Ваши доли на уровне среднего или ниже; в приложении — каждая рядом со средним и лучшим.',
-        'n_few': '«мало случаев» — меньше 96 случаев; диапазон широкий.', 'n_model': 'Смысл реплик (вернули, готово, повторили) размечала модель ({m}) по одному фиксированному промпту; метка модели может ошибаться. {ev}',
-        'n_approx': '«Задача» — от одного нового запроса до следующего; в логах не отмечено, где кончается результат.', 'n_incomplete': 'Часть сообщений разметить не удалось; зависящие от них числа помечены как неполные.',
-        'n_m7': 'Время, которое ИИ-агент работает сам, ненадёжно, когда параллельно работают много ИИ-агентов.', 'n_author': 'Неполно: у {k} сообщений автор неизвестен, они посчитаны как ваши; до удаления сообщений ИИ-агентов и скриптов найдено {b}.', 'n_none': 'Ваших минут и денег в логах нет: неизвестно, а не ноль.',
-        'too_few': 'мало случаев', 'incomplete': 'неполно',
+        'title': '', 'memo': '', 'window': '{a} – {b}', 'counted': '',
+        'counted_src': '',
+        'big_sent': '', 'big_proof': '', 'big_cost': '',
+        'ref': '', 'meaning_h': '', 'mean_sent': '', 'mean_sent_r': '', 'mean_not': '', 'mean_proof': '', 'mean_ref': '', 'mean_cost': '', 'mean_who': '', 'refline': '', 'selfref': '', 'provisional': '', 'why': '', 'todo': '', 'appendix': '',
+        'th': ('', '', '', '', '', '', ''), 'n_range': '',
+        'offer': '', 'unknown': '', 'min': '',
+        'strengths': '', 'strength_m3': '', 'strength_m1': '',
+        'rerun': '',
+        'rerun_metric': '',
+        'rerun_own': '',
+        'metric_names': {'M4_done_without_proof': '', 'M2_fix_output': '', 'M1_explain_again': ''},
+        'watch': '',
+        'watch_own': '',
+        'weekly': '',
+        'nofind': '', 'clear': '', 'clear_sub': '', 'example': '', 'nofind_sub': '',
+        'notes_h': '',
+        'n_lower': '',
+        'more_h': '',
+        'more': '',
+        'par': '', 'par_sub': '',
+        'n_few': '', 'n_model': '',
+        'n_approx': '', 'n_incomplete': '',
+        'n_m7': '', 'n_author': '', 'n_none': '',
+        'too_few': '', 'incomplete': '',
         'M': {
-            'M2': ('Возвращено на доработку', 'Доля задач, которые вы хоть раз вернули исправить или переделать; считаются только возвраты, о которых вы сказали.', 'Мало возвратов при той же проверке качества.'),
-            'M4': ('«Готово» без доказательства', 'Доля сдач, где ИИ-агент сказал «готово», но не показал тест, файл, ссылку или вывод.', 'Каждое «готово» — с проверкой; около 0.'),
-            'M3': ('Доделано вручную', 'Доля задач, которые вы закончили или продолжили сами вместо ИИ-агента.', 'Редко: вы решаете, ИИ-агент доделывает.'),
-            'M1': ('Объясняли заново', 'Доля задач, где вы повторяли контекст, правила или предпочтения, которые уже давали.', 'Около 0: ИИ-агент помнит ваш контекст.'),
-            'M5': ('Правки только стиля', 'Из принятых задач — сколько возвращались только из-за тона или формата.', 'Около 0: ваш стиль записан для ИИ-агента.'),
-            'M8': ('Время ИИ-агента на задачу без возврата в конце', 'Все рабочие минуты ИИ-агента за период, делённые на задачи, которые не закончились возвратом или вашей доделкой; возвращённая и потом принятая задача считается (готовый результат в логах не отмечен).', 'Смотрите рядом с долей возвратов: растёт и от более крупных задач, и от медленной работы.'),
-            'M7': ('Работа ИИ-агента между вашими сообщениями (медиана)', 'Медиана времени от вашего сообщения до последнего действия ИИ-агента перед следующим, по {k} интервалам. Параллельные ИИ-агенты склеиваются, поэтому это мало говорит о том, сколько один ИИ-агент может работать сам.', 'Более длинные отрезки, которые заканчиваются результатом.'),
+            'M2': ('', '', ''),
+            'M4': ('', '', ''),
+            'M3': ('', '', ''),
+            'M1': ('', '', ''),
+            'M5': ('', '', ''),
+            'M8': ('', '', ''),
+            'M7': ('', '', ''),
         },
         'areas': {
-            'verification': {'head': 'Выделяются две вещи: возвраты и «готово» без доказательства.', 'head2': 'Больше всего трения — в возвратах на доработку.', 'head4': 'ИИ-агенты говорят «готово» без доказательства.', 'sub2': 'Вы вернули на доработку примерно 1 задачу из {n}, считая только те разы, когда сказали об этом', 'sub4': '1 «готово» из {n} приходит без теста, файла, ссылки или вывода',
-                             'zero2': 'ни одна задача не вернулась на доработку', 'zero4': 'во всех сдачах модель увидела тест, файл, ссылку или вывод (доказывают ли они результат, здесь не проверяется)',
-                             'why': 'Каждый возврат — это ваше чтение, правка и ожидание. Наша гипотеза: если ИИ-агент будет показывать проверку вместе с результатом, возвратов станет меньше — следующий прогон покажет, так ли это.',
-                             'do': ['Дайте ИИ-агенту постоянное правило: не говорить «готово» без теста, файла, ссылки или вывода, которые это доказывают.',
-                                    'Для трёх самых частых видов работы запишите ту одну проверку, которую вы делаете всегда, и отдайте её ИИ-агенту.']},
-            'context': {'head': 'Вы часто объясняете заново то, что уже говорили.', 'sub': 'Примерно в 1 задаче из {n1} вы повторяете контекст, правила или предпочтения, которые уже давали.',
-                        'why': 'Каждый повтор — ваше время на то, что у ИИ-агента могло бы уже быть, и риск, что он поймёт немного иначе.',
-                        'do': ['Соберите постоянные правила, людей и предпочтения в один файл, который ИИ-агент читает в начале каждой задачи.',
-                               'Когда ловите себя на повторе, добавьте это в файл, а не в чат.']},
-            'orchestration': {'head': 'Слишком много работы вы доделываете сами.', 'sub': 'Не меньше чем в 1 задаче из {n3} вы закончили или продолжили работу вручную.',
-                              'why': 'Доделанное вами — это время, которое ИИ-агент должен был сэкономить; заодно не видно, чего ИИ-агент не умеет.',
-                              'do': ['Когда берёте работу на себя, запишите одну строку — почему, и верните этот шаг ИИ-агенту с недостающей инструкцией.',
-                                     'Разбейте самую большую повторяющуюся задачу на шаги, которые ИИ-агент передаёт сам себе, с проверкой после каждого.']},
-            'fit': {'head': 'Вы переписываете ИИ-агентов ради стиля.', 'sub': '{k} из {n} принятых задач возвращались только из-за тона или формата.',
-                    'why': 'Правки стиля дёшевы по одной и дороги в сумме; наша гипотеза — они повторяются, пока стиль не записан.',
-                    'do': ['Отдайте ИИ-агенту три своих лучших текста как образец стиля.',
-                           'Запишите пять своих правил тона и формата в постоянные инструкции ИИ-агента.']},
+            'verification': {'head': '', 'head2': '', 'head4': '', 'sub2': '', 'sub4': '',
+                             'zero2': '', 'zero4': '',
+                             'why': '',
+                             'do': ['',
+                                    '']},
+            'context': {'head': '', 'sub': '',
+                        'why': '',
+                        'do': ['',
+                               '']},
+            'orchestration': {'head': '', 'sub': '',
+                              'why': '',
+                              'do': ['',
+                                     '']},
+            'fit': {'head': '', 'sub': '',
+                    'why': '',
+                    'do': ['',
+                           '']},
         },
     },
 }
@@ -244,7 +244,7 @@ def _en_quotes(x):
 T['en'] = _en_quotes(T['en'])
 
 MONTHS = {'en': ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
-          'ru': ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']}
+          'ru': ['', '', '', '', '', '', '', '', '', '', '', '']}
 
 # 7.13: every colour, type size and space below comes from the design-system tokens,
 # inlined at report time from TOKENS_FILE, a copy of the design system's web tokens (8Hats Lab) at the pinned commit. Type sizes
@@ -483,7 +483,7 @@ def _one_in(x, lower_bound=False):
 
 
 def _ru_plural(n, one, few, many):
-    """Russian noun form after a number: 1 день, 2 дня, 5 дней (21 день, 12 дней)."""
+    ''
     n = abs(int(n or 0))
     if n % 10 == 1 and n % 100 != 11:
         return one
@@ -491,7 +491,7 @@ def _ru_plural(n, one, few, many):
 
 
 def _ru_gen(n, one, many):
-    """Genitive after and: из 91 задачи, из 228 задач."""
+    ''
     n = abs(int(n or 0))
     return one if n % 10 == 1 and n % 100 != 11 else many
 
@@ -840,8 +840,8 @@ def import_links(share):
     return f'{IMPORT_URL}#r={payload}', f'{IMPORT_URL}#r={payload}&next={NEXT_CALL}'
 
 
-DETAIL_REQUEST = 'Send my Checkup results to my 8Hats account for the detailed report. Checkup package: {}. Work folder: {}. Results: {}.'
-DETAIL_REQUEST_RU = 'Отправь результаты моей диагностики в мой аккаунт 8Hats для подробного отчёта. Папка диагностики: {}. Рабочая папка: {}. Папка результатов: {}.'
+DETAIL_REQUEST = 'Send my 8Hats AI Executive Checkup results to my 8Hats Lab account for the detailed report, with the Checkup plugin. Work folder: {1}. Results: {2}.'
+DETAIL_REQUEST_RU = ''
 DETAIL_BEFORE = ('Click “Get detailed report” to see the prompt. Copy it, or use Copy, then paste it into the same session where '
                  'you ran this Checkup.')
 
@@ -858,25 +858,25 @@ DETAIL_COPY_SCRIPT = ('<script>(() => { const b = document.getElementById("copy-
 
 def result_label(exact, lang='en'):
     if lang == 'ru':
-        return 'Открыть подробный отчёт' if exact else 'Открыть мои диагностики в 8Hats'
+        return '' if exact else ''
     return 'Open your detailed report' if exact else 'Open your 8Hats reports'
 
 
 def detail_button(results_url=None, lang='en', *, exact=False, paths=None, host=None, example=False, shared_copy=False):
     esc = html.escape
-    secondary = 'Загрузить самостоятельно в «Моих диагностиках»' if lang == 'ru' else 'Upload it yourself in Reports'
-    label = 'Получить подробный отчёт' if lang == 'ru' else 'Get detailed report'
+    secondary = '' if lang == 'ru' else 'Upload it yourself in Reports'
+    label = '' if lang == 'ru' else 'Get detailed report'
     if results_url:
         primary = f'<a class="cta2" href="{esc(results_url)}">{result_label(exact, lang)}</a>'
     elif paths:
         request = (DETAIL_REQUEST_RU if lang == 'ru' else DETAIL_REQUEST).format(*paths)
-        tool = host if host in ('Claude Code', 'Codex') else ('ИИ-ассистента' if lang == 'ru' else 'AI assistant')
+        tool = host if host in ('Claude Code', 'Codex') else ('' if lang == 'ru' else 'AI assistant')
         # T8: the button is a native disclosure, so a
         # click opens the prompt to select and copy with no script and no clipboard (Claude's built-in browser on file://). The
         # script only reveals the Copy button, which says "Prompt copied." where copying works.
-        line = ('Скопируйте его и вставьте в ту же сессию' if lang == 'ru' else
+        line = ('' if lang == 'ru' else
                 f'Copy this prompt and paste it into the same {tool} session where you ran this Checkup.')
-        copied = (f'Запрос скопирован. Вставьте его в ту же сессию {tool}, где вы запускали эту диагностику.'
+        copied = (''
                   if lang == 'ru' else 'Prompt copied.')
         primary = (f'<details class="detail-request"><summary class="cta2" id="request-detail">{label}</summary>'
                    f'<p class="detail-hint">{esc(line)}</p>'
@@ -1098,7 +1098,7 @@ def build(pkg, lang='en', share_bytes=None, example=False):
                 if share is None:
                     continue
                 parts.append(a['zero' + key] if share == 0 else a['sub' + key].format(n=_one_in(share)))
-            sub = ('. Separately, ' if lang == 'en' else '. Отдельно: ').join(parts) + '.'
+            sub = ('. Separately, ' if lang == 'en' else '').join(parts) + '.'
             sub = sub[0].upper() + sub[1:]
         else:
             sub = a['sub'].format(n1=_one_in(m1s[0]), n3=_one_in(m3s[0], lower_bound=True), k=m5[3], n=m5[4])
@@ -1175,7 +1175,7 @@ def build(pkg, lang='en', share_bytes=None, example=False):
                            rng(ci) or '—', *bench(key), means, good))
             continue
         if key in RARE:      # rare events: a count, not a share, and no comparison with the reference runs
-            val = (f'{n} {"of" if lang == "en" else "из"} {d}') if s is not None else t['unknown']
+            val = ('') if s is not None else t['unknown']
             rows.append(tr(esc(name) + marks(m.get(mk)), val, '—', '—', means, good))
             continue
         val = f'{pct(s)} ({n}/{d})' if s is not None else t['unknown']
@@ -1224,24 +1224,24 @@ def build(pkg, lang='en', share_bytes=None, example=False):
     src = tool
     nn, dd = c.get('person_turns'), c.get('active_days')
     if lang == 'ru':
-        n_ph = f"{nn} {_ru_plural(nn, 'ваше сообщение', 'ваших сообщения', 'ваших сообщений')}"
-        d_ph = f"{dd} {_ru_plural(dd, 'активный день', 'активных дня', 'активных дней')}"
+        n_ph = ''
+        d_ph = ''
     else:
         n_ph, d_ph = f'{nn}', f"{dd} active day{'' if dd == 1 else 's'}"
     counted = esc(t['counted_src'].format(n=n_ph, d=d_ph, src=src) if src else t['counted'].format(n=n_ph, d=d_ph))
     mean = []
     if m2s is not None:
         every = v6 and m2r[0] is not None and m2r[4] == m2d          # every task commented on: no silent tasks to caveat
-        mean.append(t['mean_sent_all' if every else 'mean_sent'].format(n=m2n, d=m2d, p=pct(m2s), d_tasks=_ru_gen(m2d, 'задачи', 'задач')))
+        mean.append(t['mean_sent_all' if every else 'mean_sent'].format(n=m2n, d=m2d, p=pct(m2s), d_tasks=_ru_gen(m2d, '', '')))
         if every:
             mean.append(t['mean_sent_r_all'].format(d=m2d))
         elif m2r[0] is not None:
             mean.append(t['mean_sent_r'].format(r=m2r[4], k=m2r[3], q=pct(m2r[0]), s=(m2d or 0) - (m2r[4] or 0), d=m2d,
-                                                r_tasks=_ru_gen(m2r[4], 'задачи', 'задач')))
+                                                r_tasks=_ru_gen(m2r[4], '', '')))
         mean.append(t['mean_not'])
     m4f = _share(m.get('M4_done_without_proof'))
     if m4f[0] is not None:
-        mean.append(t['mean_proof'].format(n=m4f[3], d=m4f[4], p=pct(m4f[0]), d_hand=_ru_gen(m4f[4], *(('итогового сообщения', 'итоговых сообщений') if v6 else ('сдачи', 'сдач')))))
+        mean.append(t['mean_proof'].format(n=m4f[3], d=m4f[4], p=pct(m4f[0]), d_hand=_ru_gen(m4f[4], *(('', '') if v6 else ('', '')))))
     if settled_min is not None and m8.get('agent_active_minutes_total') is not None and m8.get('settled'):
         x = (m2d or 0) - m8['settled']
         split = t.get('cost_split', '').format(x=x, d=m2d, n=m8['settled']) if m2d and x >= 0 else ''
@@ -1254,11 +1254,11 @@ def build(pkg, lang='en', share_bytes=None, example=False):
         mean.append(t['selfref'] if own else ref_txt)
     else:
         mean.append(PEER_COMPARISON_NOTE if lang == 'en'
-                    else 'Сравнение с другими участниками доступно в подробном отчёте.')
+                    else '')
     mean.append(t['mean_who'])
     mean_html = '<section class="meaning"><h2>' + esc(t['meaning_h']) + '</h2><ul>' + ''.join('<li>' + esc(x) + '</li>' for x in mean) + '</ul></section>'
     try:
-        fonts = (HERE / 'report-fonts.css').read_text(encoding='utf-8')  # embedded Mulish; without it the system font is used
+        fonts = ''
     except OSError:
         fonts = ''
     if v6:
@@ -1276,25 +1276,13 @@ def build(pkg, lang='en', share_bytes=None, example=False):
     if v6:   # 7.13: the short first screen, then everything else of the memo under «All numbers»
         return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 {meta}<title>{esc(t['title'])} · {esc(win)}</title>{style}</head><body><main>
-<header data-section="title"><img src="{LOGO}" alt="8Hats Lab"><div class="eyebrow">{esc(short_window(pkg['window']['start_date'], end))} · Checkup version {esc(DISPLAY_VERSION)}</div></header>
+<header data-section="title"><b class="wordmark">8Hats Lab</b><div class="eyebrow">{esc(short_window(pkg['window']['start_date'], end))} · Checkup version {esc(DISPLAY_VERSION)}</div></header>
 <h1 data-section="title">{esc(S['results_example'] if own else S['results_h'])}</h1>
 <p class="built" data-section="title">{esc(S['built'])}</p>
 {short_html(pkg, variant, one_mid, tool, share_bytes, shaky, example)}
 {memo_tail}
 </main></body></html>"""
-    return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-{meta}<title>{esc(t['title'])} · {esc(win)}</title>{style}</head><body><main>
-<header><img src="{LOGO}" alt="8Hats Lab"><div class="eyebrow">{esc(t['memo'])} · {esc(win)}</div></header>
-<div class="eyebrow">{esc(t['example'] if own else t['title'])}</div>
-<h1>{esc(head)}</h1><p class="lede">{esc(sub)}</p>
-<section class="cards">{cards}</section>{'<p class="watch"><b>' + esc(watch_txt) + '</b></p>' if watch_txt else ''}
-{mean_html}
-{why_html}
-{assistant_history_html(pkg, lang)}
-{memo_tail}
-<p>{'Результаты в вашем аккаунте 8Hats.' if pkg.get('_results_url') else 'Делиться результатами необязательно. В бесплатном аккаунте можно сравнивать показатели. В файле — числа, даты, версии инструментов и сведения о настройке. Ничего не отправляется, пока вы не попросите своего ИИ-ассистента отправить результаты.'}</p>
-{detail_control(pkg, lang)}
-</main></body></html>"""
+    return ''
 
 
 # 7.15: the locked structure of the memo. The
@@ -1437,9 +1425,9 @@ def assistant_history_lines(pkg, lang='en', preview=False):
     ru = lang == 'ru'
     read = []
     status_text = {
-        'not_selected': ('not selected', 'не выбрана'),
-        'unreadable': ('history unavailable', 'история недоступна'),
-        'empty': ('no eligible sessions', 'нет подходящих сессий'),
+        'not_selected': ('not selected', ''),
+        'unreadable': ('history unavailable', ''),
+        'empty': ('no eligible sessions', ''),
     }
     for provider, name in ASSISTANT_NAMES.items():
         row = split.get(provider)
@@ -1447,14 +1435,14 @@ def assistant_history_lines(pkg, lang='en', preview=False):
             continue
         n, m, status = row['sessions'], row['person_messages'], row['status']
         if (preview and (provider in ('claude', 'codex') or n or status in ('unreadable', 'partial'))) or n:
-            counts = (f'сессий {n}, ваших сообщений {m}' if ru else
+            counts = ('' if ru else
                       f'{n} {"session" if n == 1 else "sessions"}, {m} of your messages')
             if preview and status in ('not_selected', 'unreadable'):
                 counts += f' ({status_text[status][ru]})'
             if status == 'partial':
-                counts += ' (часть истории недоступна)' if ru else ' (some history unavailable)'
+                counts += '' if ru else ' (some history unavailable)'
             read.append(f'{name} — {counts}')
-    heading = ('ИИ-помощники' if ru else 'AI assistants') if preview else ('Прочитано' if ru else 'History read')
+    heading = ('' if ru else 'AI assistants') if preview else ('' if ru else 'History read')
     return [heading + ' · ' + ' · '.join(read) + '.'] if read else []
 
 

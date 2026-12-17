@@ -23,9 +23,9 @@ SERVER_REPORT_FEATURES = (
     ('Technical vs non-technical split', 'see how your AI hours split across engineering vs strategy, ops, and docs.'),
     ('Day-by-day & month-by-month trends', 'track how autonomy, rework, and saved hours evolve over time.'),
 )
-BRAND_LOGO = '8hats-lab-primary.svg'
+BRAND_LOGO = ''
 # The five-dial page (au_report_v2) gets its brand from here, so one build-time edit covers both layouts.
-BRAND = {'name': '8Hats Lab', 'logo': BRAND_LOGO, 'parent_logo': '8hats-lab-primary.svg',
+BRAND = {'name': '8Hats Lab', 'logo': BRAND_LOGO, 'parent_logo': '',
          'width': 165, 'site': 'https://8hats.ai/'}
 RATING_NOT_APPLICABLE = "Doesn't apply / don't know"
 RATING_PRIVACY = ('Ratings stay local unless you explicitly include them in a v3 test preview. '
@@ -909,14 +909,10 @@ def chat_summary(pkg):
 
     audit = pkg.get('task_audit') or {}
     summary = audit.get('summary') or {}
-    cross_check = audit.get('cross_check') or {}
     eligible = _audit_number(summary, 'eligible_tasks')
-    checked = _audit_number(cross_check, 'checked')
     details = []
     if eligible:
         details.append(f"{_audit_number(summary, 'tasks_with_rework'):g} of {eligible:g} tasks needed rework")
-    if checked:
-        details.append(f"{_audit_number(cross_check, 'missed_issues'):g} of {checked:g} independently checked tasks had missed issues")
     if details:
         lines.append('Task rework and checks: ' + ', '.join(details) + '.')
     return '\n'.join(lines)
@@ -929,17 +925,6 @@ def _compact_tokens(tokens):
     return f'{tokens:g}'
 
 
-def _cross_check_text(audit):
-    """The result of the optional external check; empty when the person did not run it."""
-    cross_check = audit.get('cross_check') or {}
-    checked = _audit_number(cross_check, 'checked')
-    if not checked:
-        return ''
-    return (f"External model checked {checked:,} recent {_noun(checked, 'task')}: "
-            f"{_audit_number(cross_check, 'missed_issues'):,} had missed issues "
-            f"({_audit_number(cross_check, 'p1_total'):,} P1, {_audit_number(cross_check, 'p2_total'):,} P2).")
-
-
 def _task_audit_html(pkg):
     audit = pkg.get('task_audit')
     if not isinstance(audit, dict):
@@ -950,8 +935,7 @@ def _task_audit_html(pkg):
     rework = _audit_number(summary, 'tasks_with_rework')
     unverified = _audit_number(categories, 'unverified_done_no_proof')
     verdicts = _audit_number(cv, 'verdicts_read')
-    cross_check = audit.get('cross_check') or {}
-    checked = _audit_number(cross_check, 'checked')
+    checked = 0
     proof = (((pkg.get('au_signs') or {}).get('canonical') or {}).get('metrics') or {}).get('no_proof') or {}
     eligible = _audit_number(summary, 'eligible_tasks')
     if not (rework or unverified or verdicts or checked or (eligible and proof.get('n'))):
@@ -962,13 +946,13 @@ def _task_audit_html(pkg):
     review = ''
     if verdicts:
         review = (
-            f"<p><code>cross-validate.py</code> · {verdicts:,} verdicts · "
+            f"<p>{verdicts:,} verdicts · "
             f"{_audit_number(cv, 'returned'):,} returned · "
             f"{_audit_number(cv, 'caught_by_cross_validation'):,} caught · "
             f"P1 {_audit_number(cv, 'p1_total'):,} · P2 {_audit_number(cv, 'p2_total'):,}</p>"
         )
 
-    live_review = f'<p>{_cross_check_text(audit)}</p>' if checked else ''
+    live_review = ''
 
     rows = []
     for episode in audit.get('local_episodes') or ():
@@ -1483,8 +1467,7 @@ def five_dial_page(pkg, period, window_note, notes, *, example=False):
     history = pkg.get('assistant_history') or {}
     assistants = [name for provider, name in report.ASSISTANT_NAMES.items()
                   if (history.get(provider) or {}).get('sessions')]
-    cross_check = '' if example else _cross_check_text(pkg.get('task_audit') or {})
-    notes = ' '.join(part for part in (notes.strip(), cross_check) if part)
+    notes = notes.strip()
     return au_report_v2.page(
         pkg, readings=readings, lead=v2_priority(pkg, readings), assistants=assistants, period=period,
         window_note=window_note, notices=scan_banner(pkg) + sample_banner(pkg), notes=notes, brand=BRAND, head=HEAD,
@@ -1495,6 +1478,7 @@ def render(pkg, share_bytes=None, example=False, style=None):
     chosen_style = (style if style is not None else os.environ.get('AU_REPORT_STYLE', 'panel')).strip().lower() or 'panel'
     audit = '' if example else _task_audit_html(pkg)
     if chosen_style == 'engine':
+        raise ValueError('the engine report style is not in this edition')
         import au_report_engine
         html = au_report_engine.render(pkg, share_bytes=share_bytes, example=example)
         if audit:
@@ -1563,9 +1547,7 @@ def render(pkg, share_bytes=None, example=False, style=None):
     lamp_panel = lamp_panel_html(dict(zip(KEYS, REPORT_SIGN_NAMES)),
                                 {k: sign_tone(rows[k])[0] for k in KEYS}, lead)
     scales = scales_html(you_key=you_key, partial_key=partial_key)
-    fonts_path = report.HERE / 'report-fonts.css'
-    fonts = fonts_path.read_text(encoding='utf-8') if fonts_path.is_file() else ''
-    logo = b64encode((report.HERE / BRAND_LOGO).read_bytes()).decode('ascii')
+    fonts = logo = ''
     measured_intro = history_scope({} if example else pkg)
     incomplete = bool(pkg.get('scan_reasons'))
     headline_title = 'One adjustment worth trying' if lead else 'Your 8Hats Checkup'
@@ -1601,7 +1583,7 @@ def render(pkg, share_bytes=None, example=False, style=None):
 <meta name="design-system" content="8hats/design-system@{report.DESIGN_SYSTEM_COMMIT}">
 <title>8Hats Lab · {HEAD}</title>
 <style>{fonts}{report.design_tokens()}{report.CSS}{report.SHORT_CSS}{GAUGE_CSS}{LAMP_CSS}{CSS}{SCORECARD_CSS}{DISCLOSURE_CSS}{TASK_AUDIT_CSS if audit else ''}</style></head><body><main class="au-page">
-<header class="au-header"><img class="au-brand" alt="8Hats Lab" width="999" height="133" src="data:image/svg+xml;base64,{logo}">
+<header class="au-header"><b class="au-brand">8Hats Lab</b>
 <div class="eyebrow">{HEAD}{' · Example' if example else ''}</div></header>
 <section class="checkup-hero" aria-labelledby="checkup"><div>
 <h1 id="checkup">{headline_title}</h1>

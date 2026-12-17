@@ -22,9 +22,9 @@ If `${CLAUDE_PLUGIN_ROOT}/checkup/checkup.py` does not exist, say that the plugi
 
 ## Steps
 
-1. Choose a working folder: a new, empty folder with an unused name, outside any Git repository. Use the current folder only if it is writable and outside a Git repository. Never write into the plugin folder.
-2. Read `${CLAUDE_PLUGIN_ROOT}/checkup/AGENT-INSTRUCTIONS.md`. The program is already on the computer, so skip any step there about downloading or unpacking.
-3. With the working folder as the current directory, run `python3 -B "${CLAUDE_PLUGIN_ROOT}/checkup/checkup.py" next --runner "<harness> <model>"` (use `py` or `python` if `python3` is not available). Replace `<harness> <model>` with your own product and model ids, one word each, never a file path, for example `--runner "claude-code claude-opus-5-5"`. On Windows only, also add `--shell bash` for Git Bash or `--shell powershell` for PowerShell to this first command. Show its opening message word for word before running anything else. Add no introduction of your own.
+1. Choose a work folder and a results folder: new, empty folders with unused names, outside any Git repository. Use the current folder only if it is writable and outside a Git repository. Never write into the plugin folder.
+2. Read `${CLAUDE_PLUGIN_ROOT}/checkup/AGENT-INSTRUCTIONS.md`. Its `<this folder>` is `${CLAUDE_PLUGIN_ROOT}/checkup`.
+3. With the work folder as the current directory, run `python3 -B "${CLAUDE_PLUGIN_ROOT}/checkup/checkup.py" next --runner "<harness> <model>" --work "<work folder>" --out "<results folder>"`, with absolute paths (use `py` or `python` if `python3` is not available). Replace `<harness> <model>` with your own product and model ids, one word each, never a file path, for example `--runner "claude-code <your model id>"`. On Windows only, also add `--shell bash` for Git Bash or `--shell powershell` for PowerShell to this first command. Show its opening message word for word before running anything else. Add no introduction of your own.
 4. Follow `AGENT-INSTRUCTIONS.md` and the commands the program prints. When the report is ready, open it in the browser and show its `file://` link.
 
 ## Rules that always apply

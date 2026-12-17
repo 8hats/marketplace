@@ -1079,18 +1079,18 @@ def _telemetry_categories(obj, lang='en'):
     categories = {
         'input_activity_v1': ('Aggregate activity counts over the 14 days: for each request, how many minutes the AI agent worked and how many tool calls it tried, plus overlapping sessions and a first-week/second-week split. No content, dates, names or file paths.',) * 2,
         'practice_v1': ('Results of a short practice exercise the assistant ran: which of 4 answers were correct, and how many seconds it took.',) * 2,
-        'raw_skeleton_v1': ('anonymized session and task counts and durations', 'обезличенные счётчики и длительность сессий и задач'),
+        'raw_skeleton_v1': ('anonymized session and task counts and durations', ''),
         'subscription_usage': ('subscription plan tier, billing type, utilization and estimated API costs',
-                               'уровень тарифа, тип оплаты, использование подписок и оценка стоимости по тарифам API'),
+                               ''),
         'domain_slices': ('anonymized work mix counts and percentages by domain',
-                          'обезличенные счётчики и доли задач по типам работы'),
+                          ''),
         'ateam_v2_dials': ('Five Dials scores, measurement flags and estimated rework',
-                          'оценки пяти шкал, признаки измеримости и оценка затрат времени на переделку'),
+                          ''),
         'benchmark_daily': ('14-day daily benchmark counts: tasks, outcomes, returns, missing proof and review coverage',
                           # New user-facing texts are English only.
                           '14-day daily benchmark counts: tasks, outcomes, returns, missing proof and review coverage'),
         'extended_telemetry': ('hourly activity buckets and tool-use statistics',
-                               'активность по часам суток и статистика использования инструментов'),
+                               ''),
         # New user-facing texts are English only.
     }
     ru = lang == 'ru'
@@ -1099,7 +1099,7 @@ def _telemetry_categories(obj, lang='en'):
         return []
     contents = ', '.join(readings)
     if ru:
-        return [f'Дополнительные данные: {contents}. В этих данных нет текста сообщений, кода, путей или секретов.']
+        return ['']
     return [f'Additional data: {contents}. These fields contain no message text, code, file paths, or secrets.']
 
 
@@ -1111,14 +1111,14 @@ def preview_summary(obj, lang='en'):
     counts = obj['screening']
     ru = lang == 'ru'
     if ru:
-        lines = [f"Проверка скрыла части текста или целые значения. Замен сделано: {counts['redacted']}.",
-                 f"Удалено элементов, не прошедших проверку: {counts['dropped']}."]
+        lines = ['',
+                 '']
     else:
         lines = [f"The check hid parts of text or entire values in {counts['redacted']} places.",
                  f"The check removed {counts['dropped']} items that failed screening."]
     lines.extend(_telemetry_summary(obj, lang))
-    labels = ('Навыки', 'MCP-серверы', 'Плагины') if ru else ('Skills', 'MCP servers', 'Plugins')
-    unavailable = 'нет данных' if ru else 'not available'
+    labels = ('', '', '') if ru else ('Skills', 'MCP servers', 'Plugins')
+    unavailable = '' if ru else 'not available'
     lines += ['', SHARE4_WITHHELD[lang]]
     for provider, readings in sorted((local.get('addon_counts') or {}).items()):
         lines.append({'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'kimi': 'Kimi Code'}[provider])
@@ -1238,12 +1238,12 @@ def validate_share4_extension(payload, *, data=None):
         validate_setup_health(payload['setup_health'])
 
 
-SHARE4_SUMMARY = {'en': ('The file for 8Hats contains a summary of how you use AI and details about your setup. Skill, MCP server and plugin names are not included, only their counts.', 'Your chats and file contents are never included in this file.', 'Nothing is sent unless you say yes to sending this exact file.'), 'ru': ('Файл для 8Hats содержит сводку о том, как вы пользуетесь ИИ, и сведения о настройках. Названий навыков, MCP-серверов и плагинов в нём нет, только их число.', 'Ваши переписки и содержимое файлов никогда не попадают в этот файл.', 'Ничего не отправится без вашего «да» на отправку именно этого файла.')}
-SHARE4_CONSENT = {'en': ('The file includes results for five ways of working, activity counts and dates, your time zone, working durations, the share of work at night, usage and estimated cost, as exact figures and as ranges, and details about your AI agent setup (OS, shell, model families, and counts of skills, MCP servers and plugins). It includes permission and sandbox settings, hooks, and readings on whether standing instructions reach your AI agents.', 'It also includes how the readings were made and checked, work and handoff patterns, time-saving estimates, and the measure you chose to track, if any.', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', 'The check removes values that look like keys, tokens or passwords, or hides them with [REDACTED]. It also hides email addresses and full file paths.', 'Only authorized 8Hats staff can see the full contents. In your 8Hats account, you see only a short line (AI agent and OS) and your report. On the Reports page of your 8Hats account, you can delete Checkups one by one or all at once.'), 'ru': ('В этом файле — результаты по пяти признакам, числа и даты активности, часовой пояс, длительность работы, доля работы в ночное время, объём использования и примерная стоимость — точными числами и диапазонами,сведения о системе и настройках ИИ-агента (операционная система, оболочка, инструменты и модели). В него входят настройки разрешений и песочницы, хуки и данные о том, доходят ли постоянные инструкции до ИИ-агентов.', 'В файле также указано, как получены и проверены результаты, как вы работаете и передаёте задачи, сколько времени можете сэкономить и какой показатель выбрали для отслеживания, если выбрали.', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', 'Проверка удаляет значения, похожие на ключи, токены или пароли, либо скрывает их пометкой [REDACTED]. Она также скрывает адреса электронной почты и полные пути к файлам.', 'Всё содержимое доступно только уполномоченным сотрудникам 8Hats. В вашем аккаунте 8Hats видны только короткая строка (ИИ-агент и операционная система) и ваш отчёт. На странице Reports («Отчёты») вашего аккаунта 8Hats можно удалить диагностики по одной или все сразу.')}
-SHARE4_CATEGORIES = {'en': '- Your AI use and results\n- Aggregate activity counts over the 14 days: for each request, how many minutes the AI agent worked and how many tool calls it tried, plus overlapping sessions and a first-week/second-week split. No content, dates, names or file paths.\n- Results of a short practice exercise the assistant ran: which of 4 answers were correct, and how many seconds it took.\n- Your setup\n- A few basic facts about this computer\n- Counts of add-ons\n\nEverything in the file:', 'ru': '- Как вы пользуетесь ИИ и ваши результаты\n- Ваши настройки\n- Несколько основных сведений об этом компьютере\n- Число дополнений\n\nВсё, что есть в файле:'}
-SHARE4_OPEN = {'en': 'Open the exact file before deciding. If it changes, you need a fresh preview and must say yes again.', 'ru': 'Откройте этот файл перед решением. Если он изменится, просмотрите новую версию и снова скажите «да».'}
-SHARE4_BENEFIT = {'en': 'Uploading adds your two weeks side by side, activity after your input, your business results separately, one next step, and a way to track changes from one run to the next. If you say no, you keep this report on your computer.', 'ru': 'Отправка добавит ваши две недели рядом, активность после вашего ввода, отдельно бизнес-результаты, один следующий шаг и возможность отслеживать изменения между запусками. Если вы скажете «нет», этот отчёт останется на вашем компьютере.'}
-SHARE4_WITHHELD = {'en': 'Add-ons (counts only, no names)', 'ru': 'Дополнения (только число, без названий)'}
+SHARE4_SUMMARY = {'en': ('The file for 8Hats contains a summary of how you use AI and details about your setup. Skill, MCP server and plugin names are not included, only their counts.', 'Your chats and file contents are never included in this file.', 'Nothing is sent unless you say yes to sending this exact file.'), 'ru': ('', '', '')}
+SHARE4_CONSENT = {'en': ('The file includes results for five ways of working, activity counts and dates, your time zone, working durations, the share of work at night, usage and estimated cost, as exact figures and as ranges, and details about your AI agent setup (OS, shell, model families, and counts of skills, MCP servers and plugins). It includes permission and sandbox settings, hooks, and readings on whether standing instructions reach your AI agents.', 'It also includes how the readings were made and checked, work and handoff patterns, time-saving estimates, and the measure you chose to track, if any.', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', 'The check removes values that look like keys, tokens or passwords, or hides them with [REDACTED]. It also hides email addresses and full file paths.', 'Only authorized 8Hats staff can see the full contents. In your 8Hats account, you see only a short line (AI agent and OS) and your report. On the Reports page of your 8Hats account, you can delete Checkups one by one or all at once.'), 'ru': ('', '', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', '', '')}
+SHARE4_CATEGORIES = {'en': '- Your AI use and results\n- Aggregate activity counts over the 14 days: for each request, how many minutes the AI agent worked and how many tool calls it tried, plus overlapping sessions and a first-week/second-week split. No content, dates, names or file paths.\n- Results of a short practice exercise the assistant ran: which of 4 answers were correct, and how many seconds it took.\n- Your setup\n- A few basic facts about this computer\n- Counts of add-ons\n\nEverything in the file:', 'ru': ''}
+SHARE4_OPEN = {'en': 'Open the exact file before deciding. If it changes, you need a fresh preview and must say yes again.', 'ru': ''}
+SHARE4_BENEFIT = {'en': 'Uploading adds your two weeks side by side, activity after your input, your business results separately, one next step, and a way to track changes from one run to the next. If you say no, you keep this report on your computer.', 'ru': ''}
+SHARE4_WITHHELD = {'en': 'Add-ons (counts only, no names)', 'ru': ''}
 SHARE4_BINDING = 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.'
 SHARE4_BINDING_NOTE = 'No computer name, user name, file paths or serial numbers are included.'
 SHARE4_PREVIEW_LEAD = 'Here is exactly what will be sent: counts, dates and setup details. Skill, plugin and connector (MCP server) names are not included. Models are listed by family only. No message text, code or file contents.'

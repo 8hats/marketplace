@@ -54,23 +54,23 @@ OPTIONS = {
 }
 RU_OPTIONS = {
     'agent': {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'kimi': 'Kimi Code',
-              'both': 'Все поддерживаемые помощники', 'other': 'Другой помощник'},
-    'sdk': {'yes': 'Учесть', 'no': 'Не учитывать', 'unknown': 'Не знаю'},
-    'zone': {'unknown': 'Не знаю', 'no': 'Ввести часовой пояс'},
-    'consent': {'yes': 'Да, начнём', 'no': 'Нет'},
-    'offer': {'yes': 'Загрузить результаты', 'no': 'Нет, спасибо'},
-    'upload_problem': {'retry': 'Повторить попытку', 'other': 'Другой способ'},
-    'upload_uncertain': {'there': 'Файл на месте', 'retry': 'Повторить загрузку', 'other': 'Другой способ'},
+              'both': '', 'other': ''},
+    'sdk': {'yes': '', 'no': '', 'unknown': ''},
+    'zone': {'unknown': '', 'no': ''},
+    'consent': {'yes': '', 'no': ''},
+    'offer': {'yes': '', 'no': ''},
+    'upload_problem': {'retry': '', 'other': ''},
+    'upload_uncertain': {'there': '', 'retry': '', 'other': ''},
 }
 RU_LATER = {
-    'offer': 'Отправить результаты в ваш аккаунт 8Hats для подробного отчёта?',
-    'upload_problem': 'Файл не загрузился. Попробовать снова? Можно загрузить файл самостоятельно на https://app.8hats.ai/dashboard/diagnostics, но сначала проверьте точный файл в новом предпросмотре и снова подтвердите отправку.',
-    'upload_uncertain': 'Возможно, файл загрузился. Проверьте его в «Моих диагностиках» (https://app.8hats.ai/dashboard/diagnostics). Если файла нет, повторить загрузку?',
+    'offer': '',
+    'upload_problem': '',
+    'upload_uncertain': '',
 }
 DESCRIPTIONS = {
-    'sdk': {'unknown': ('Leave these sessions out.', 'Не учитывать эти сессии.')},
-    'zone': {'unknown': ('Use the computer’s time zone.', 'Использовать часовой пояс компьютера.')},
-    'upload_uncertain': {'retry': ('Only if the file is missing.', 'Только если файла нет.')},
+    'sdk': {'unknown': ('Leave these sessions out.', '')},
+    'zone': {'unknown': ('Use the computer’s time zone.', '')},
+    'upload_uncertain': {'retry': ('Only if the file is missing.', '')},
     'run_report_offer': {'want': (run_report.DISCLOSURE + ' You see the exact file before it is sent.', None),
                          'no': ('Nothing is sent. The problem report stays on this computer.', None)},
     'offer': {'yes': ('Counts, dates and setup details, without skill, plugin and connector names. No message text, code or file contents. You see the exact file before it is sent.', None),   # 7.24; Russian unchanged
@@ -79,8 +79,7 @@ DESCRIPTIONS = {
 FALLBACK = {
     'en': ('Reply with the question number and option letter, for example 1A or 1A 2B. '
            'If you choose to enter a time zone, add its name or offset.'),
-    'ru': ('Укажите номер вопроса и номер варианта через дефис, например 1-1 или 1-1 2-2. '
-           'Если выбрали ввод часового пояса, добавьте его название или смещение.'),
+    'ru': (''),
 }
 OPTIONS.update({step: au_run.RATING_OPTIONS for step in au_run.RATING_STEPS})
 FREE_TEXT = {'zone_name': 'their time zone'}
@@ -103,17 +102,17 @@ SHARE_QUESTION = DETAILED_REPORT_QUESTION   # T1
 DISCOVERY_NEXT = 'To book a free 15-minute discovery call, choose “Book a free discovery call” in the memo. It opens the calendar. You can book without an 8Hats account.'
 SHARE_LATER = {
     'en': 'Nothing was uploaded. Whenever you want the detailed report, click “Get detailed report” in your report and paste the prompt into this session, or upload the file yourself at https://app.8hats.ai/dashboard/diagnostics',   # texts2
-    'ru': 'Ничего не отправлено. Чтобы отправить результаты позже, нажмите «Получить подробный отчёт» и вставьте скопированный запрос в ту же сессию или загрузите файл на https://app.8hats.ai/dashboard/diagnostics',
+    'ru': '',
 }
 LINK_SAY = {
     'en': 'Open this link to sign in and allow the upload: {url}. It works once, for 30 minutes. Allow lets me add this one file to your account, once, and gives me no access to anything else there.',
-    'ru': 'Откройте эту ссылку, чтобы войти и разрешить загрузку: {url}. Она действует один раз в течение 30 минут. Кнопка Allow разрешает мне один раз добавить этот файл в ваш аккаунт и не даёт доступа ни к чему другому.',
+    'ru': '',
 }
 EXPIRY_SAY = {'en': 'This link expired. Would you like a new one?',
-              'ru': 'Срок действия ссылки истёк. Хотите новую?'}
+              'ru': ''}
 FINAL_SAY = {
     'en': ('Your results are in your 8Hats account: {url}', 'Done. Your detailed report is ready: {url}'),   # texts2
-    'ru': ('Ваши результаты в вашем аккаунте 8Hats: {url}', 'Готово. Ваш подробный отчёт: {url}'),
+    'ru': ('', ''),
 }
 KEY_SAY = ('I have your 8Hats key on this computer, so I upload the checked file straight to your 8Hats account now: there is no '
            'page to open and nothing to click. If your account does not take uploads from me, I open the 8Hats page instead, where '
@@ -127,19 +126,8 @@ UNSURE_SENT = ('The checked results file may already be in your 8Hats account: c
 # program once, so the agent shows it instead of a one-sentence paraphrase. Urgent fix (three live 7.24
 # runs showed a paraphrase and no image): shorter text with no "counting your sessions" line for the agent to retell, and the
 # image as a public https line inside the same SAY, so one block is copied as is. Change the wording only on an owner decision.
-OPENING_SAY = ('**Your AI setup is entering the 8Hats Pit Lane.**\n\n'
-               'Everyone has the same AI engines (Claude, Codex, Gemini). What makes the difference is the **pit-lane setup**: '
-               'standing rules, clear instructions, proof checks and telemetry. The Checkup runs **locally on this computer**: '
-               '8Hats receives nothing unless you choose to share your numbers at the end.\n\n'
-               '**Your visual report in a few minutes:**\n'
-               '- **Five frequency dials** — how often your AI agents work in parallel, across apps, with tools and on their own '
-               'after your input — plus one rule to try, ready to copy-paste in 10 seconds;\n'
-               '- **How much of your AI subscription you’re actually using**;\n'
-               '- **Your free private detailed report** in your 8Hats account.')
-OPENING_IMAGE = 'pit-lane-checkup.jpg'      # shipped in the package; the chat shows the public copy below
-OPENING_IMAGE_URL = 'https://8hats.ai/downloads/pit-lane-checkup.jpg'   # live, the same bytes as OPENING_IMAGE (sha bda75f90…)
-OPENING_IMAGE_LINE = f'![8Hats Pit Lane]({OPENING_IMAGE_URL})'
-OPENING_MESSAGE = OPENING_SAY + '\n\n' + OPENING_IMAGE_LINE    # the whole first chat message: words and image, one block
+OPENING_SAY = '**Your AI setup is entering the 8Hats Pit Lane.**\n\nEveryone has the same AI engines (Claude, Codex, Gemini). What makes the difference is the **pit-lane setup**: standing rules, clear instructions, proof checks and telemetry.\n\nThe Checkup runs **on this computer**. It reads your AI agent histories from the last 14 days and a few setup files, and your own AI agent labels short excerpts of your messages. The Checkup sends nothing to 8Hats unless, at the end, you say yes to sharing a results file you have seen.\n\n**What you get:**\n- **Five frequency dials**: how often your AI agents work in parallel, across apps, with tools and on their own after your input, plus one rule to try, ready to copy-paste in 10 seconds;\n- **How much of your AI subscription you’re actually using**;\n- if you choose to share, **a free private detailed report** in your 8Hats Lab account.\n\nThe full report needs a labelling worker model in your AI agent (for example a Sonnet subagent in Claude Code). If none can run, you get a scan-only report: the counts from your histories, without the estimates that need labels.'
+OPENING_MESSAGE = OPENING_SAY    # text only: no image
 OPENING_FILE = 'opening-shown.json'   # in the work folder: the opening was printed for this run (= flow.OPENING_FILE)
 NO_RECORDED_UPLOAD = 'This run has no record of an upload to 8Hats.'
 # 7.16: the app's own browser first, the system browser as the fallback, the link
@@ -292,23 +280,23 @@ def _preview_args(pv, ans):
 # Said in the preview only when the local Paseo history was found (paseo_author.py).
 PASEO_AUTHORS = {
     'en': 'Paseo’s local history on this computer is read only to tell which messages you typed yourself; its message texts are not read.',
-    'ru': 'Локальная история Paseo на этом компьютере читается только чтобы отличить сообщения, которые вы набрали сами; тексты сообщений из неё не читаются.',
+    'ru': '',
 }
 
 
 CONSENT_CONTEXT = {
     'en': 'Counting runs locally. The AI model in this session reads short excerpts from whichever of the two histories are available to label them. Nothing is sent to 8Hats during labelling. You can say “stop” at any time.',
-    'ru': 'Подсчёт идёт локально. Для разметки ИИ-модель в этой сессии читает короткие фрагменты доступных историй. Во время разметки в 8Hats ничего не отправляется. Вы можете сказать «стоп» в любой момент.',
+    'ru': '',
 }
 
 
 MIXED_CONSENT_CONTEXT = {
     'en': 'Counting runs locally. To label your work, the AI model in this session reads short excerpts from both histories, including your messages and the other AI assistant’s replies. Nothing is sent to 8Hats during labelling. You can say “stop” at any time.',
-    'ru': 'Подсчёт идёт локально. Для разметки ИИ-модель в этой сессии читает фрагменты обеих историй, включая ваши сообщения и ответы другого ИИ-помощника. Во время разметки в 8Hats ничего не отправляется. Вы можете сказать «стоп» в любой момент.',
+    'ru': '',
 }
 MIXED_LABELLED = {
     'en': 'During labelling, the AI model in this session read excerpts from both histories, including the other AI assistant’s replies. These excerpts became part of this session. Working copies were deleted when the report was ready.',
-    'ru': 'При разметке ИИ-модель в этой сессии прочитала фрагменты обеих историй, включая ответы другого ИИ-помощника. Эти фрагменты стали частью этой сессии. Рабочие копии удалены после создания отчёта.',
+    'ru': '',
 }
 
 
@@ -419,7 +407,7 @@ def compute(work, out, *, handoff=False):
     if pv.get('empty_window'):
         return _step('done', _say('No eligible events in this measurement window.'), done='empty-window')
     if not pv['sessions'] and not pv.get('setup_only'):
-        reason = ('Нет сессий для разметки. Фрагменты не извлечены.' if ru else
+        reason = ('' if ru else
                   'No sessions to label. No excerpts were extracted.')
         return _step('done', _say('\n'.join([*scope, reason]), lang), done='no-history')
     if zone_question_due(pv, ans) and not (work / 'state.json').exists():
@@ -433,21 +421,16 @@ def compute(work, out, *, handoff=False):
         intro = _counts_say(pv)
         if lang == 'ru':
             estimate = minutes_estimate(pv.get('batches'))
-            duration = f'около {estimate} мин.' if estimate else '30 минут или больше.'
-            intro = (f"История найдена на этом компьютере. Сессий: {pv.get('sessions', 0)}, "
-                     f"активных дней: {pv['active_days']}, сообщений: {pv['person_turns']}. "
-                     f'До отчёта {duration} Это приблизительная оценка, она зависит от скорости разметки. '
-                     'Я также проверяю некоторые настройки компьютера и папок проектов и вижу ли я заданные инструкции. '
-                     'Сохраняются такие результаты, как ответы «да» или «нет», версии и количества. '
-                     'Рабочие копии удаляются, когда отчёт готов.')
+            duration = '' if estimate else ''
+            intro = ('')
         if pv.get('paseo_authors'):
             intro += ' ' + PASEO_AUTHORS[lang]
         if pv.get('history_warning'):
             warning = pv['history_warning'] if lang == 'en' else (
-                'Часть истории не удалось прочитать. Подсчёт охватывает только доступную этой сессии историю.')
+                '')
             intro += '\n\n' + warning
         if pv.get('setup_only'):
-            intro = ('Сессии ИИ не найдены. Сейчас я готовлю отчёт только о настройках.'
+            intro = (''
                      if ru else 'No AI sessions were found. I am now preparing a setup-only report.')
         if scope:
             intro = '\n'.join(scope) + '\n\n' + intro
@@ -456,7 +439,7 @@ def compute(work, out, *, handoff=False):
             intro += '\n\n' + '\n'.join(untested)
         context = (MIXED_CONSENT_CONTEXT if mixed else CONSENT_CONTEXT)[lang]
         if pv.get('setup_only'):
-            context = ('Настройки будут собраны локально. Отправка в 8Hats потребует отдельного согласия.'
+            context = (''
                        if ru else 'Setup details are collected locally. Sending them to 8Hats requires separate approval.')
         return _step('consent', _say(intro + '\n\n' + context, lang),
                      _run(cmd(work, out, 'answer', 'consent', 'yes', '--analysis-preview', preview_id)),
@@ -522,8 +505,7 @@ def compute(work, out, *, handoff=False):
     return _after_report(work, out, ans, pkg, pv, lang, handoff=handoff)
 
 
-REPLACE_SAY = {'ru': ('У этого аккаунта 8Hats уже есть компьютер. Чтобы пользоваться этим, откройте {url} и нажмите Replace. '
-                      'Проверка ждёт до 10 минут и продолжит сама; входить заново не нужно.')}
+REPLACE_SAY = {'ru': ('')}
 PROBLEM_SAY = {   # 7.25 (contract run-report-1, C-2): no false zero; the labelled measures are not measured
     'no-worker': flow.NO_WORKER + ' This run is ' + run_report.NOT_SCORED + '. Labelled measures: ' + run_report.NOT_MEASURED + '.',
     'calibration-failed': ("Your AI assistant's labelling did not pass the check, so its numbers would not be comparable with "
@@ -721,26 +703,6 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
     return _step('share', _run(cmd(work, out, 'upload')), _do('Tell the person what it printed. Then run next.'))
 
 
-def _cross_check_offer(work, out, lang):
-    preview = cmd(work, out, 'cross-check', '--limit', '3')
-    text = (
-        'Optional accuracy check: available once the 8Hats Pit Crew client (cross-validate.py) is installed. '
-        'Ask me to run ' + preview +
-        ' to preview up to 3 recent tasks (up to 5 if you prefer). The free Checkup trial includes '
-        '5 review rounds. After you approve the preview, I can run the printed command with --yes '
-        'to send scrubbed excerpts for external-model review.'
-    )
-    if lang == 'ru':
-        text = (
-            'Необязательная проверка точности доступна после установки клиента 8Hats Pit Crew (cross-validate.py). '
-            'Попросите меня запустить ' + preview +
-            ', чтобы увидеть выборку из 3 недавних задач (до 5 по желанию). В бесплатную пробную '
-            'версию входят 5 раундов проверки. После вашего согласия я могу выполнить команду '
-            'с --yes и отправить очищенные выдержки на проверку внешней модели.'
-        )
-    return _say(text, lang)
-
-
 def _after_share(work, out, ans, pkg, *, repeat=False):
     lang = flow.analysis_language(work)
     up = flow._try_json(out / flow.UPLOADED_FILE)
@@ -751,7 +713,7 @@ def _after_share(work, out, ans, pkg, *, repeat=False):
         url = up.get('results_url')
         if url:
             if repeat:
-                blocks.append(_say('Результаты уже загружены.' if lang == 'ru' else 'Your results are already uploaded.', lang))
+                blocks.append(_say('' if lang == 'ru' else 'Your results are already uploaded.', lang))
             blocks.append(_say(FINAL_SAY[lang][bool(up.get('results_exact'))].format(url=url), lang))
             blocks.append(_do('Give the saved link in chat and open it, unless the upload command already opened it. Do not resend.'))
         blocks.append(_say(_sent(out)))
@@ -855,12 +817,9 @@ def opening_step(same_command=False, work=None, out=None):
     # until the agent records that it was sent. 7.25: the image line is part of the SAY (https); the packaged file is opened
     # once with the image tool as the fallback (earlier chats showed the picture only that way; a double picture is better
     # than none).
-    s = _step('preview', {'kind': 'say', 'text': OPENING_MESSAGE, 'how': AS_PRINTED + ' Keep its last line: it shows the image.'},
-              _do('Send that SAY as your first chat message of this session, exactly as printed: nothing before it, nothing '
-                  f'added. Then open the packaged image {flow.HERE / OPENING_IMAGE} once with your image tool (view_image / '
-                  'Read) so it shows in this chat, unless your chat already shows the picture from the line above. '
-                  f'Then run: {sent} {then}'))
-    s['image_markdown'] = OPENING_IMAGE_LINE
+    s = _step('preview', {'kind': 'say', 'text': OPENING_MESSAGE, 'how': AS_PRINTED},
+              _do('Send that SAY as your first chat message of this session, exactly as printed: nothing '
+                  f'before it, nothing added. Then run: {sent} {then}'))
     s['step'] = 'opening'                 # numbered as the preview it comes before
     return s
 
@@ -885,6 +844,12 @@ def cmd_next(a):
                 and ((work / flow.PREVIEW_FILE).is_file() or (work / 'state.json').is_file()
                      or ((out / 'report.html').is_file() and (out / flow.ANSWERS_FILE).is_file()))):
             sys.exit('Could not resolve the Checkup run from these folders. Nothing was sent.')
+        state = flow._try_json(work / 'state.json')
+        package = flow._try_json(out / 'diagnostic-package.json')
+        if not isinstance(state, dict) or state.get('tool_version') != flow.TOOL_VERSION or (
+                (out / 'diagnostic-package.json').exists()
+                and (not isinstance(package, dict) or package.get('tool_version') != flow.TOOL_VERSION)):
+            sys.exit('This Checkup run was made by another version, so this plugin cannot continue it. Nothing was sent. Offer the person a new Checkup with this plugin.')
     out = Path(a.out)
     marker = out / flow.HANDOFF_FILE
     offer = _value(answers(out), 'offer')
@@ -896,20 +861,6 @@ def cmd_next(a):
     s = compute(a.work, a.out, handoff=True) if pasted else compute(a.work, a.out)
     if s['step'] == 'done':
         marker.unlink(missing_ok=True)
-        offer_marker = out / flow.CROSS_CHECK_OFFERED_FILE
-        if (s['done'] in ('complete', 'no-offer') and not offer_marker.exists()
-                and not (out / flow.CROSS_CHECK_FILE).exists()):
-            pkg = flow._try_json(out / 'diagnostic-package.json') or {}
-            if pkg.get('au_signs'):
-                work = Path(a.work).resolve()
-                candidates, reason = flow.cross_check_candidates(work, pkg)
-                if candidates and reason is None:
-                    try:
-                        offer_marker.touch(exist_ok=False)
-                    except FileExistsError:
-                        pass
-                    else:
-                        s['blocks'].append(_cross_check_offer(work, out.resolve(), flow.analysis_language(work)))
     elif handoff:
         flow.start_handoff(out)
     print(json.dumps(s, indent=1, ensure_ascii=False) if a.as_json else show(s))
@@ -1063,7 +1014,7 @@ def _answer_run_report(work, out, value, preview_id):
 
 RUN_FILES = {flow.RUN_OPTIONS, OPENING_FILE, flow.RUN_REPORT_FILE, flow.RUN_REPORT_FILE + '.tmp', 'preview.json', 'state.json', 'TASK.md', 'CLASSIFY.md',
              'practice-start.json', 'practice-answer.txt', 'practice.json'}
-OUT_FILES = {flow.CROSS_CHECK_FILE, flow.CROSS_CHECK_OFFERED_FILE, flow.HANDOFF_FILE, flow.SHARE_PREVIEW_FILE, flow.SHARE_PREVIEW_JSON, flow.SHARE_PREVIEW_NO_NAMES_JSON, 'answers.json', 'report.html', 'diagnostic-package.json', 'diagnostic-share.json', 'opened.json', 'metric-own.txt',
+OUT_FILES = {flow.HANDOFF_FILE, flow.SHARE_PREVIEW_FILE, flow.SHARE_PREVIEW_JSON, flow.SHARE_PREVIEW_NO_NAMES_JSON, 'answers.json', 'report.html', 'diagnostic-package.json', 'diagnostic-share.json', 'opened.json', 'metric-own.txt',
              'share-check.json', 'share-checked.json', 'uploaded.json', 'link.json', 'link-result.json', 'key-route.json', 'upload-uncertain.json',
              flow.RAW_SKELETON_FILE, flow.BENCHMARK_DAILY_FILE, flow.DEVICE_AUTH_FILE, flow.REPLACE_FILE, flow.DEVICE_PUSH_KEY_FILE, flow.DEVICE_PUSH_KEY_LOCK, 'NEXT-STEPS.txt',
              *run_report.OUT_FILES}
@@ -1123,7 +1074,6 @@ def cmd_reset(a):
         (out / flow.LINK_FILE).unlink(missing_ok=True)                # an unused one-time link is not kept
         (out / flow.DEVICE_AUTH_FILE).unlink(missing_ok=True)
         (out / flow.REPLACE_FILE).unlink(missing_ok=True)
-        (out / flow.CROSS_CHECK_FILE).unlink(missing_ok=True)
         shutil.move(str(out), str(keep))
     print(f'deleted {work}' + (f'; the previous results are in {keep}' if keep.exists() else '') + '. Now run next.')
     return 0

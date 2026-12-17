@@ -53,8 +53,8 @@
   --brand-linkedin:#0A66C2;
   --brand-linkedin-deep:#004182;
 
-  /* marketing type — Mulish only; 14px floor, 18px body (product screens: §4a below) */
-  --font:'Mulish',system-ui,-apple-system,'Segoe UI',sans-serif;
+  /* marketing type — system fonts; 14px floor, 18px body (product screens: §4a below) */
+  --font:system-ui,-apple-system,'Segoe UI',sans-serif;
   --type-0:0.875rem;    /* 14px */
   --type-1:1.125rem;    /* 18px */
   --type-2:1.375rem;    /* 22px */

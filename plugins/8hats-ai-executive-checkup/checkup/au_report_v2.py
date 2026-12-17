@@ -896,7 +896,7 @@ def share_post(r, example=False, driver=None):
 
 
 def _logo_data(name):
-    return 'data:image/svg+xml;base64,' + b64encode((report.HERE / name).read_bytes()).decode('ascii')
+    return ''
 
 
 def _wrap(sentence, width):
@@ -912,7 +912,7 @@ def _wrap(sentence, width):
 
 def share_card_svg(r, example=False, driver=None):
     """The 1200×1200 card as self-contained inline SVG (one embedded data: logo, page fonts, no external reference)."""
-    font = "font-family=\"Mulish,system-ui,-apple-system,'Segoe UI',sans-serif\""
+    font = "font-family=\"system-ui,-apple-system,'Segoe UI',sans-serif\""
 
     def text(x, y, size, weight, fill, value, anchor='start'):
         align = '' if anchor == 'start' else f' text-anchor="{anchor}"'
@@ -949,7 +949,7 @@ def share_card_svg(r, example=False, driver=None):
             f'{esc(driver["title"] + ". " + driver["card_line"] + " ") if driver else ""}'
             f'{esc(label)}. {esc(SHARE_TOOK)}. {SHARE_URL_CARD}">'
             '<rect width="1200" height="1200" fill="#F3F7F7"/>'
-            f'<image x="68" y="46" width="270" height="36" href="{_logo_data("8hats-lab-primary.svg")}"/>'
+            '<text x="68" y="78" font-size="34" font-weight="800" fill="#1C1C1A">8Hats Lab</text>'
             + text(1132, 78, 34, 700, '#1C1C1A', SHARE_HEADING, 'end')
             + '<rect y="134" width="1200" height="440" fill="#00695E"/>'
             + title + text(68, intro_y, 30 if driver else 34, 600, '#F4F1E8', intro) + big
@@ -1110,11 +1110,10 @@ def page(pkg, *, readings, lead, assistants, period, window_note, notices, notes
     share = driver_html(pkg, example, brand) + share_html(pkg, example, brand)
     share_line = share + '\n' if share else ''
     context, scope = header_facts(pkg, assistants, period, window_note)
-    fonts_path = report.HERE / 'report-fonts.css'
-    fonts = fonts_path.read_text(encoding='utf-8') if fonts_path.is_file() else ''
+    fonts = ''
 
     def logo(name):
-        return 'data:image/svg+xml;base64,' + b64encode((report.HERE / name).read_bytes()).decode('ascii')
+        return ''
     by = (f'<span class="by">by <img alt="8Hats Lab" src="{logo(brand["parent_logo"])}"></span>'
           if brand['logo'] != brand['parent_logo'] else '')
     year = f'{period[-4:]} ' if period[-4:].isdigit() else ''

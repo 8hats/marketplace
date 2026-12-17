@@ -457,15 +457,9 @@ def kit_detailed(href, label):
 
 
 def _kit_build():
-    import importlib.util
-    import sys as _sys
-    name = 'checkup_report_build'
-    if name not in _sys.modules:
-        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / KIT_DIR / KIT_ENTRY)
-        module = importlib.util.module_from_spec(spec)
-        _sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return _sys.modules[name]
+    """Directory edition: the text-only page renderer, with the kit folders on the import path."""
+    import directory_report
+    return directory_report
 
 
 def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):

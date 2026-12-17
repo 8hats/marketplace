@@ -15,8 +15,7 @@ Every command but `next` needs --work and --out (the run's folders); `next` prin
 agent gives its commands), in the person's own time zone (person_zone: the device first, then evidence, then one question;
 `--tz` is a hidden override, a zone name such as Europe/London or an offset such as +08:00; the computer's own zone needs no
 time-zone database, so it works on Windows).
-The diagnostic runs locally by default. The optional `cross-check` needs explicit consent before
-requesting an external model review. For result sharing, `link` and `upload` talk to 8Hats: `link` asks for a one-time page and sends nothing of
+The diagnostic runs locally. For result sharing, `link` and `upload` talk to 8Hats: `link` asks for a one-time page and sends nothing of
 the person's; after the person's Allow, the one-way machine code (7.24); `upload` sends the file share-check passed, unchanged, after the person allowed it on that page and said yes. Control messages written by 8Hats (gold.json) are mixed into
 every batch; how the agent labelled them is printed in the report. Only salted hashes of their expected labels are
 shipped, so the local check catches careless or shortcut labelling; an agent that deliberately brute-forces the hashes could
@@ -111,8 +110,6 @@ CHECK_RAN_FILE = 'share-check.json' # in checkup-out: share-check's result on th
 HANDOFF_FILE = 'handoff.json'       # local guided-flow intent, separate from answers and share data
 HANDOFF_TTL_NS = 30 * 60 * 10**9
 HANDOFF_PRE_REPORT_TTL_NS = 2 * 3600 * 10**9
-CROSS_CHECK_FILE = 'cross-check-results.json'  # local review counts only
-CROSS_CHECK_OFFERED_FILE = 'cross-check-offered'
 UPLOADED_FILE = 'uploaded.json'     # in checkup-out: the upload went through (measurement, results page); no secret
 LINK_RESULT_FILE = 'link-result.json'   # in checkup-out: the last link / upload outcome (code, state or error, time); no secret
 UNCERTAIN_FILE = 'upload-uncertain.json'   # in checkup-out (7.12 review r1): a key upload whose outcome is unknown (time, sha256)
@@ -848,7 +845,7 @@ def run_option(work, key):
 
 
 def analysis_language(work):
-    return run_option(work, 'language') or ('ru' if os.environ.get('DIAGNOSTIC_LANG') == 'ru' else 'en')
+    return 'en'     # directory edition: English only
 
 
 def shell_for(work=None, env=None, platform=None):
@@ -1848,10 +1845,6 @@ def cmd_report(a):
     import driver_type
     driver_type.attach(pkg)
     pkg['scope'] = au_share.run_scope(pkg, state)
-    cross_check = (old.get('task_audit') or {}).get('cross_check')
-    if (cross_check and old.get('window') == pkg['window']
-            and 'measurement_window' not in pkg and 'measurement_window' not in old):
-        pkg.setdefault('task_audit', {})['cross_check'] = cross_check
     host = {'codex': 'Codex', 'claude': 'Claude Code'}.get(detect_agent())
     if host:
         pkg['_report_host'] = host
@@ -1936,8 +1929,6 @@ def cmd_report(a):
                 print(f"Suggested benchmark role: {suggested['role_group']}. Confirm or edit with --benchmark-role.")
             print(f'Local benchmark export: {benchmark_daily.FILENAME}')
     # Keep a handoff started during labelling, but not one abandoned at a prior report.
-    if regenerating and old.get('window') != pkg['window']:
-        (out / CROSS_CHECK_OFFERED_FILE).unlink(missing_ok=True)
     if regenerating:
         (out / HANDOFF_FILE).unlink(missing_ok=True)
     elif pending_handoff is not None and pending_handoff['report_id'] is None:
@@ -1954,124 +1945,6 @@ def cmd_report(a):
         shutil.rmtree(work / 'units', ignore_errors=True)
         au_run.clean(work, out, state, answers, ANSWERS_FILE)
     print(report_completion(out / 'report.html'))
-    return 0
-
-
-def cross_check_candidates(work, pkg, *, limit=3, cli_path=None, dry_run=False):
-    import au_audit
-
-    if not au_audit.cross_check_cli(cli_path).is_file():
-        return [], 'cli_not_found'
-    state = _try_json(work / 'state.json') or {}
-    window = state.get('window')
-    if (not window or window != pkg.get('window')
-            or state.get('request', {}).get('measurement_window') != pkg.get('measurement_window')):
-        return [], 'no_eligible_candidates'
-    tz, _ = resolve_tz(window['timezone'])
-    measurement = measurement_for(state.get('request', {}), tz)
-    if state.get('scan_bounds'):
-        lo, hi = map(dt.datetime.fromisoformat, state['scan_bounds'])
-    else:
-        lo = dt.datetime.fromisoformat(window['start_date']).replace(tzinfo=tz)
-        hi = dt.datetime.fromisoformat(window['end_date']).replace(tzinfo=tz) + dt.timedelta(days=1)
-        lo, hi = lo.astimezone(dt.timezone.utc), hi.astimezone(dt.timezone.utc)
-    provider = state.get('agent_limit')
-    providers = (provider,) if provider in AGENTS else tuple(AGENTS)
-    preview = _try_json(work / PREVIEW_FILE) or {}
-    options = {'measurement': measurement} if measurement else {}
-    sessions = d.read_sessions(Path.home(), lo, hi, providers=providers,
-                               include_sdk=state.get('include_sdk', bool(preview.get('include_sdk'))), **options)
-    for session in sessions:
-        session['events'] = [(local(when, tz), *event) for when, *event in session['events']]
-    candidates = au_audit.select_cross_check_candidates(sessions, limit=limit, exclude_openai=not dry_run)
-    return au_audit.check_cross_check_availability(candidates, cli_path=cli_path, dry_run=dry_run)
-
-
-def cmd_cross_check(a):
-    """Preview a bounded sample and submit it only after explicit consent."""
-    try:
-        import au_audit
-        import au_report
-    except ModuleNotFoundError as exc:
-        if exc.name not in ('au_audit', 'au_report'):
-            raise
-        print('Cross-check is available in the 8Hats and 8Hats Lab editions.')
-        return 2 if a.yes else 0
-
-    work, out = Path(a.work).resolve(), Path(a.out).resolve()
-    package_file = out / 'diagnostic-package.json'
-    pkg = _try_json(package_file)
-    if not isinstance(pkg, dict):
-        sys.exit('Run report for this Checkup before using cross-check.')
-    state = _state(work)
-    window = state['window']
-    if window != pkg.get('window'):
-        sys.exit('The work and output folders belong to different Checkup windows.')
-    candidates, reason = cross_check_candidates(work, pkg, limit=a.limit, cli_path=a.cli, dry_run=a.dry_run)
-    if reason:
-        print(f'{reason}: {au_audit.CROSS_CHECK_ERRORS[reason]}')
-        return 2 if a.yes else 0
-
-    if not a.yes:
-        tasks = _n(len(candidates), 'recent mono-vendor task')
-        print(f'Selected {tasks} for external review:')
-        for candidate in candidates:
-            print(f"  {candidate['date']} · {candidate['provider']}")
-        print(f'{au_audit.CV_ENGINE} runs two layers of local scrubbing before sending excerpts to an external model.')
-        if not a.no_agentic:
-            print('Agentic review can also request scrubbed, read-only evidence from the current project.')
-        args = ['cross-check', '--limit', str(a.limit)]
-        if a.dry_run:
-            args.append('--dry-run')
-        if a.cli:
-            args.extend(['--cli', a.cli])
-        if a.no_agentic:
-            args.append('--no-agentic')
-        print(f"To {('run the local dry run' if a.dry_run else 'consent and run the check')}: "
-              f"{_cmd(work, out, *args, '--yes')}")
-        return 0
-
-    errors = {
-        **au_audit.CROSS_CHECK_ERRORS,
-        'quota_limited': 'The review quota is exhausted. Retry after the quota resets.',
-        'network_error': 'The review service could not be reached. Check your connection and retry.',
-        'timeout': 'The review timed out. Retry when the service is available.',
-        'privacy_notice_required': 'Review and accept the unified CLI privacy notice separately in your project, then retry.',
-        'cross_vendor_unavailable': 'No independent reviewer is available for this provider. Check the unified CLI routing configuration.',
-        'nonzero_exit': 'The review CLI exited unsuccessfully. Check its setup, credentials, quota and connection before retrying.',
-        'cli_error': 'The review CLI could not start. Check the installation and retry.',
-        'invalid_json': 'The review CLI did not return a valid response. Check its version and retry.',
-    }
-    results = []
-    for candidate in candidates:
-        result = au_audit.run_cross_validation(
-            content=candidate['content'], brief=candidate['brief'], author_vendor=candidate['author_vendor'],
-            work_id=f"diag-{candidate['candidate_id']}", cli_path=a.cli, agentic=not a.no_agentic, dry_run=a.dry_run,
-        )
-        results.append(dict(result, date=candidate['date'], provider=candidate['provider']))
-        if not result['ok']:
-            error = result.get('error')
-            print(f"{candidate['date']} · {candidate['provider']} · "
-                  + errors.get(error, 'Review failed. Check the unified CLI setup and retry.'))
-            if error == 'cli_not_found':
-                break
-    if a.dry_run:
-        checked = sum(result['ok'] for result in results)
-        print(f"Dry run completed locally for {_n(checked, 'task')}.")
-        return 0 if checked else 2
-
-    summary = au_audit.summarize_cross_check_runs(results)
-    if not summary['checked']:
-        print('No tasks were checked by an external model.')
-        return 2
-    pkg.setdefault('task_audit', {})['cross_check'] = summary
-    share = out / 'diagnostic-share.json'
-    html = au_report.render(report_context(pkg, work, out), share_bytes=share.read_bytes() if share.is_file() else None)
-    _write_private(out / CROSS_CHECK_FILE, summary)
-    _write_private(package_file, pkg)
-    _write_private_bytes(out / 'report.html', html.encode('utf-8'))
-    print(f"External model checked {_n(summary['checked'], 'recent task')}: "
-          f"{summary['missed_issues']} had missed issues (P1/P2).")
     return 0
 
 
@@ -2616,54 +2489,7 @@ own skills, servers, projects, repositories or accounts, and no message text. I 
 a detailed report and to track my progress. Only authorised 8Hats staff can see them. I can ask to delete them at any
 time by replying to this email.
 ---------- end of email ----------""",
-    'ru': """Что в этом файле — diagnostic-share.json ({size} байт), его загружают или прикладывают к письму:
-  • сколько сессий, сообщений и активных дней посчитано;
-  • по каждому показателю: сколько случаев оценено и сколько подошло под условие (например, «62 из 227»), доля и её
-    диапазон;
-  • длительности: всё рабочее время ИИ-агентов в минутах, медианный и самый длинный отрезок между вашими сообщениями (это
-    продолжительность, а не время суток), и сколько токенов потратили ИИ-агенты;
-  • итоги разметки (сколько сообщений «вернули», «приняли» и т. д.) и сколько меток не хватает;
-  • результат контрольной проверки (сколько тестовых сообщений 8Hats ИИ-агент разметил как ожидалось);
-  • окно дат, ваш часовой пояс, вид ИИ-агента и название модели, версия инструмента;
-  • выбранное вами число для наблюдения, если вы его выбрали, кодом: M4 («готово» без доказательства), M2 (возвраты),
-    или «own» для вашей собственной меры — её слова с этого компьютера не уходят.
-Чего в нём нет: ни текста сообщений, ни имён, ни адресов почты, ни названий файлов и папок, ни проектов и клиентов, ни
-ссылок, ни времени суток — только числа и перечисленные выше коды. Результат проверки: {verdict}.
-Сам файл ровно таким, каким он уйдёт: {path}
-Ассистент покажет его вам перед любой загрузкой и в любой момент по вашей просьбе.
-
-Чтобы получить подробный отчёт: в 8Hats пока ничего не отправлено, и отправлять или нет — решаете вы.
-Делиться необязательно. Если аккаунт вам не нужен, оставьте записку себе и на этом закончите.
-Если отправка по ключу недоступна, ассистент откроет страницу 8Hats в браузере и даст одноразовую ссылку. Вы входите там
-(бесплатно; при первом входе создаётся аккаунт) и нажимаете Allow под таким согласием: 8Hats хранит результат (только
-числа, без текста сообщений) в вашем аккаунте, чтобы прислать подробный отчёт и следить за вашим прогрессом; его видят
-только уполномоченные сотрудники 8Hats, и вы можете в любой момент удалить его в аккаунте. Allow разрешает ассистенту
-добавить в ваш аккаунт этот один файл, один раз; больше он там ничего не видит. Ассистент загрузит файл после вашего нажатия Allow. Страница действует 30 минут. Если срок истечёт, ассистент предложит новую ссылку.
-Потом вы сразу видите в аккаунте 8Hats свои числа рядом с опорными уровнями и один конкретный шаг на сейчас; там же их
-можно удалить. Прогон сохраняется как точка измерения: первая — ваша точка отсчёта, а следующая диагностика, примерно через
-неделю, покажет, как изменились ваши числа.
-Если не хотите так, есть два других способа:
-  - откройте {app} и загрузите этот файл: {path}
-    diagnostic-share.json — единственный файл с числовыми итогами, который нужен Cabinet. Могу показать его в Finder или Проводнике.
-  - или отправьте письмо ниже с этим файлом во вложении: скопируйте его в новое письмо в своей почте, приложите файл,
-    проверьте и отправьте сами; тогда мы бесплатно ответим подробным отчётом по почте.
-
-Письмо не обходит аккаунт: мы ответим на тот же адрес ссылкой для входа, и ваши результаты появятся в вашем аккаунте
-8Hats, когда вы войдёте с этим адресом.
-
----------- письмо для копирования ----------
-Кому: {to}
-Тема: 8Hats Checkup — detailed report
-Вложение: diagnostic-share.json
-
-Здравствуйте, команда 8Hats!
-
-Пришлите, пожалуйста, подробный отчёт по приложенным результатам диагностики.
-
-Я согласен(на), что 8Hats хранит приложенные результаты диагностики (только числа, без текста сообщений) в моём аккаунте
-8Hats, чтобы прислать мне подробный отчёт и следить за моим прогрессом. Их видят только уполномоченные сотрудники 8Hats.
-Я могу в любой момент попросить их удалить, ответив на это письмо.
----------- конец письма ----------""",
+    'ru': '',
 }
 
 
@@ -2717,7 +2543,7 @@ def previewed_digest_for_yes(out, preview_id):
 SHARE_DISCLOSURE = {
     'en': ('Here is exactly what will be sent: counts, dates and setup details. Skill, plugin and connector names are not '
            'included. Models are listed by family only. No message text, code or file contents.'),   # 7.24: no add-on names
-    'ru': 'В файле передаются числа, даты и сведения о настройке, без текста сообщений, содержимого файлов, имён и путей.',
+    'ru': '',
 }
 
 
@@ -2792,8 +2618,8 @@ def cmd_share_check(a):
                        if ru or p not in (au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE)]
             summary = '\n\n'.join(('\n'.join(intro), categories, *consent, au_share.SHARE4_OPEN[a.lang]))
             summary += '\n\n' + au_share.preview_summary(obj, lang=a.lang)
-            size = 'Размер' if ru else 'Size'
-            open_label = 'Откройте этот файл' if ru else 'Open the exact file'
+            size = '' if ru else 'Size'
+            open_label = '' if ru else 'Open the exact file'
         else:
             summary = au_share.preview_summary(obj) + '\nContains no messages, prompts, or file contents.'
             size, open_label = 'Size', 'Open the exact preview'
@@ -2834,9 +2660,9 @@ def cmd_share_check(a):
     if au_share.is_extended(obj):
         if problems:
             _share4_check_failed(problems)
-        print(('ПРОЙДЕНА. Проверенный файл' if lang == 'ru' else 'PASSED. Checked file') + f': {f}')
+        print(('' if lang == 'ru' else 'PASSED. Checked file') + f': {f}')
         return 0
-    verdict = ('PASSED' if lang == 'en' else 'ПРОЙДЕНА') if not problems else ('FAILED' if lang == 'en' else 'НЕ ПРОЙДЕНА')
+    verdict = ('PASSED' if lang == 'en' else '') if not problems else ('FAILED' if lang == 'en' else '')
     environment_email = ''
     if not problems and obj['tool_version'] in (VERSION_723, VERSION_721, VERSION_719):     # 7.24: no environment readings
         environment_email = (
@@ -2850,13 +2676,13 @@ def cmd_share_check(a):
     text = SHARE_TEXT[lang].format(size=len(data), verdict=verdict, to=SHARE_TO, app=APP_UPLOAD, path=f,
                                    setup_bullet=setup_bullet(obj) if lang == 'en' else '',
                                    environment_email=environment_email)
-    summary, _, email = text.partition('\n\n' + ('To get the detailed report' if lang == 'en' else 'Чтобы получить подробный отчёт'))
+    summary, _, email = text.partition('\n\n' + ('To get the detailed report' if lang == 'en' else ''))
     if problems:
         print(summary)
         for p in problems[:20]:
             print('  ! ' + p)
         print('do not send this file; tell 8Hats what the check reported' if lang == 'en'
-              else 'не отправляйте этот файл; сообщите 8Hats, что написала проверка')
+              else '')
     else:
         print(text)
     return 1 if problems else 0
@@ -2867,9 +2693,7 @@ OTHER_WAYS = ('You can upload it yourself in Reports at https://app.8hats.ai/das
 def manual_upload_file(out, lang='en'):
     path = Path(out).resolve() / 'diagnostic-share.json'
     if lang == 'ru':
-        return (f'Файл: {path}\n'
-                'diagnostic-share.json — единственный файл с числовыми итогами, который нужен Cabinet. '
-                'Могу показать его в Finder или Проводнике.')
+        return ('')
     return (f'File: {path}\n'
             'diagnostic-share.json is the single numbers-only file Cabinet needs. '
             'I can reveal it in Finder or Explorer.')
@@ -3783,15 +3607,8 @@ def cmd_link(a):
 
 
 def _kit_key():
-    """The person's 8Hats key where the training package keeps it, or None. It is sent only in the Authorization header to
-    the 8Hats app (_app_base, no redirects followed); never printed, logged or written to any file."""
-    env = os.environ.get('EIGHTHATS_KIT_HOME')
-    try:
-        home = Path(env).expanduser().resolve() if env else Path.home() / '.8hats-kit'
-        k = (home / 'agent-key').read_text(encoding='utf-8').strip()
-    except (OSError, ValueError, RuntimeError):
-        return None
-    return k if KIT_KEY_RE.match(k) else None
+    """Directory edition: keys already on this computer are never looked for or used; the person signs in explicitly."""
+    return None
 
 
 def key_route(out):
@@ -4244,7 +4061,7 @@ def main(argv):
     ap = argparse.ArgumentParser(prog='checkup.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     dev = os.environ.get('DIAG_DEV') == '1'
-    for name in ('prepare', 'collect', 'health-check', 'status', 'report', 'cross-check', 'open', 'choose', 'share-check', 'link', 'upload', 'run-report', 'next', 'answer', 'reset', 'share-ratings', 'share-v3', 'observed-share'):
+    for name in ('prepare', 'collect', 'health-check', 'status', 'report', 'open', 'choose', 'share-check', 'link', 'upload', 'run-report', 'next', 'answer', 'reset', 'share-ratings', 'share-v3', 'observed-share'):
         p = sub.add_parser(name)
         if name == 'observed-share':
             p.add_argument('choice', choices=('yes', 'no'))
@@ -4252,7 +4069,7 @@ def main(argv):
         p.add_argument('--out')
         # The memo's language is the package's: not an option the agent sees (spec v2 P3). Kept hidden for the Russian build
         # saved for the future; the English package refuses anything but en (7.5.6).
-        p.add_argument('--lang', choices=('en', 'ru') if name == 'share-check' else d.memo_langs(), default='en', help=argparse.SUPPRESS)
+        p.add_argument('--lang', choices=('en',), default='en', help=argparse.SUPPRESS)
         if name in ('prepare', 'collect', 'health-check', 'next'):
             p.add_argument('--since', help='start with a timezone offset (inclusive when both bounds are local midnight, otherwise exclusive)')
             p.add_argument('--until', help='end with a timezone offset (exclusive when both bounds are local midnight, otherwise inclusive)')
@@ -4273,13 +4090,6 @@ def main(argv):
             if dev:                               # keeping the text breaks the promise that it is deleted: development only
                 p.add_argument('--keep-text', action='store_true', help='keep the batches with message text (local inspection)')
             p.set_defaults(keep_text=False)
-        if name == 'cross-check':
-            p.allow_abbrev = False  # Consent requires the complete --yes flag.
-            p.add_argument('--limit', type=int, default=3, help='number of recent tasks to sample (1–5)')
-            p.add_argument('--yes', action='store_true', help='consent to the external review')
-            p.add_argument('--dry-run', action='store_true', help='run only local scrubbing and request preparation')
-            p.add_argument('--cli', help='path to the unified review CLI')
-            p.add_argument('--no-agentic', action='store_true', help='omit the agentic review flag')
         if name == 'choose':
             p.add_argument('--carry-forward', action='store_true', help=argparse.SUPPRESS)
             p.add_argument('choice', nargs='?', help='M4, M2 or own; without it, the two on offer with today\'s values')
@@ -4310,7 +4120,7 @@ def main(argv):
         if name == 'next':
             p.add_argument('--without-names', action='store_true', help=argparse.SUPPRESS)
             p.add_argument('--handoff', action='store_true', help='continue an explicit request to share this existing run')
-            p.add_argument('--language', choices=('en', 'ru'), help='save the consent language for this run')
+            p.add_argument('--language', choices=('en',), help='save the consent language for this run')
             p.add_argument('--shell', choices=('bash', 'powershell'), help='save the command shell for this run')
             p.add_argument('--json', dest='as_json', action='store_true', help='the step as JSON, for programs')
         if name == 'answer':
@@ -4368,11 +4178,11 @@ def main(argv):
     a.out = a.out or 'checkup-out'
     global SHELL
     work = Path(a.work)
-    lang = getattr(a, 'language', None) or os.environ.get('DIAGNOSTIC_LANG')
+    lang = getattr(a, 'language', None)
     shell = getattr(a, 'shell', None) or os.environ.get('DIAGNOSTIC_SHELL', '').lower()
     saved = _try_json(work / RUN_OPTIONS) or {}
     chosen = dict(saved)
-    for key, value, allowed in (('language', lang, ('en', 'ru')), ('shell', shell, ('bash', 'powershell'))):
+    for key, value, allowed in (('language', lang, ('en',)), ('shell', shell, ('bash', 'powershell'))):
         if value in allowed and (key not in saved or getattr(a, key, None)):
             chosen[key] = value
     if chosen != saved and a.cmd != 'reset':
@@ -4447,6 +4257,6 @@ def _main(a, ap, work, dev):
         import steps
         return {'next': steps.cmd_next, 'answer': steps.cmd_answer, 'reset': steps.cmd_reset}[a.cmd](a) or 0
     return {'status': cmd_status, 'report': cmd_report, 'open': cmd_open, 'choose': cmd_choose,
-            'cross-check': cmd_cross_check, 'share-check': cmd_share_check, 'link': cmd_link, 'upload': cmd_upload,
+            'share-check': cmd_share_check, 'link': cmd_link, 'upload': cmd_upload,
             'run-report': lambda a: __import__('run_report').cmd(a, sys.modules[__name__]),
             'practice': lambda a: __import__('practice').cmd(a)}[a.cmd](a) or 0
