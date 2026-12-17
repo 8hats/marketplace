@@ -1,0 +1,13 @@
+function initReport(root){const id=x=>root.querySelector('#'+x);const $=s=>[...root.querySelectorAll(s)];
+$('[data-i]').forEach(e=>{if(e.dataset.i==='card')return;const u=IMG[e.dataset.i];if(e.tagName==='image')e.setAttribute('href',u);else e.src=u});
+const pv=id('preview'),img=pv&&pv.querySelector('img');if(!pv)window.cardReady=Promise.resolve('');else{window.cardReady=drawCard(CARD).then(u=>{$('[data-i=card]').forEach(e=>e.src=u);id('download').href=u;return u}).catch(()=>{id('imagehint').textContent='The image could not be drawn in this browser. Open the report in Chrome to get it.'});
+$('[data-share]').forEach(b=>b.onclick=()=>{if(!pv.open)pv.showModal();pv.scrollTop=0})}
+$('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());$('[data-print]').forEach(b=>b.onclick=()=>print());
+const copy=async(box,hint,ok)=>{try{await navigator.clipboard.writeText(id(box).value);id(hint).textContent=ok}catch{id(box).focus();id(box).select();id(hint).textContent='Text selected. Use Copy on your device.'}};
+if(pv){id('postcopy').onclick=()=>copy('post','posthint','Post copied. Paste it into LinkedIn.');
+id('imagecopy').onclick=async()=>{try{await navigator.clipboard.write([new ClipboardItem({'image/png':fetch(img.src).then(r=>r.blob())})]);id('imagehint').textContent='Image copied. Paste it into LinkedIn before copying the text.'}catch{id('imagehint').textContent='Image copy is unavailable here. Download the PNG and add it as a photo.'}}}
+$('[data-prompt]').forEach(b=>b.onclick=async()=>{const t=id(b.dataset.prompt).innerText;try{await navigator.clipboard.writeText(t);b.textContent='Copied'}catch{const d=id('fallback');d.querySelector('textarea').value=t;d.showModal();d.querySelector('textarea').select()}});
+$('[data-feedback]').forEach(b=>b.onclick=()=>{id('draft').value=b.dataset.draft||'I think a Checkup result may be incorrect. Here’s what I noticed: ';id('draftstatus').textContent='';id('response').showModal()});id('copydraft').onclick=()=>copy('draft','draftstatus','Note copied. Open Feedback to paste and send.');
+const v=$('[data-vote]');v.forEach(b=>b.onclick=()=>{v.forEach(e=>e.setAttribute('aria-pressed',e===b));root.querySelector('.votestatus').textContent='Selected for this preview. No feedback sent.'});
+$('[data-pause]').forEach(b=>b.onclick=()=>{$('[data-pause]').forEach(x=>x.setAttribute('aria-pressed',x===b));$('[data-pd]').forEach(d=>d.hidden=d.dataset.pd!==b.dataset.pause)});
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('go');io.unobserve(e.target)}}),{threshold:.15});$('.deck,.cmp').forEach(e=>io.observe(e))}

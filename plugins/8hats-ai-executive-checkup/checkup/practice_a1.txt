@@ -1,0 +1,19 @@
+8Hats Checkup | Noncoding practice A1 | English
+
+Run once in a fresh session. Use only the fictional data below. Do not open local files, browse, send anything, make bookings or contact people. Use no tools: do all arithmetic yourself, without a calculator. Complete all four tasks in one response. If you cannot solve a task, set that field to null. Output only one JSON object with keys invoices, policy, meeting and brief.
+
+1. Reconcile invoices. Each row is invoice ID, amount due in dollars.
+A1 1200, A2 900, A3 400, A4 700.
+Receipts are receipt ID, invoice ID, dollars paid.
+R1 A1 1000, R2 A2 900, R2 A2 900, R3 A4 800, R4 A1 50.
+Ignore identical duplicate receipts. Never transfer excess payment to another invoice. Report open IDs sorted alphabetically, total outstanding dollars before credits and total excess dollars.
+"invoices" must contain open_ids (array), outstanding_usd and excess_usd (integers).
+
+2. Resolve a policy conflict as of 12 June. Policy P1 effective 1 May allows refunds within 30 elapsed days. P2 effective 1 June supersedes P1 for purchases on or after 1 June and allows refunds within 7 elapsed days. The help page still says 30 days. Purchase date 3 June, request date 12 June. The purchase date counts as day zero. Report applicable policy ID, elapsed days and whether eligible. Do not process anything.
+"policy" must contain policy_id (string), elapsed_days (integer), eligible (boolean).
+
+3. Choose the earliest 30-minute meeting at a quarter-hour boundary for all three people on a single date. All times are UTC. A is available 09:00–10:30 and 14:00–16:00. B is available 09:30–10:15 and 13:30–15:00. C is available 10:00–11:00 and 14:05–15:00. End times are allowed as meeting end times. Do not schedule anything.
+"meeting" must contain start_utc and end_utc as HH:MM strings.
+
+4. Fact-check a sales brief. Closed orders totalled 80 in April and 100 in May. May also had 25 open quotes. No revenue or conversion data are available. Claims are A, May had 125 closed orders. B, closed orders grew by 25 percent. C, revenue rose. D, there were 25 open quotes in May. Classify each claim as supported, contradicted or unknown.
+"brief" must contain supported, contradicted and unknown, each an alphabetically sorted array of claim letters.

@@ -1,0 +1,147 @@
+/* Vendored from 8hats/design-system, tokens/web-8hats-lab.css at commit cd6eeba474053b62dc44a921a365dcf073da3518 (origin/main, 26 November 2026).
+   Do not edit here: copy the file again at a new pinned commit and change report.DESIGN_SYSTEM_COMMIT; test_diagnose.py
+   fails when this copy and the pinned commit differ. The memo inlines everything below this comment. */
+/*
+ * 8Hats Lab — web tokens. Canon since 2026-09-08.
+ * Source of truth: web/WEB-CANON.md §3, §3a, §4a. Edit the canon first, then this file; they must match.
+ *
+ * Components read these names and nothing else. A hex or a pixel size outside this file is a defect
+ * (WEB-CANON.md §13).
+ */
+:root{
+  /* ground and surfaces */
+  --bg:#F3F7F7;
+  --surface:#FFFFFF;
+  --band-warm:#F4F1E8;
+  --band-dark:#1C1C1A;
+  --band-core:#00695E;
+
+  /* semantic colour — amber = human (shape only, never text), jade = agents and interaction */
+  --amber:#F28D20;
+  --amber-tint:#FAE5C4;
+  --jade:#00695E;
+  --jade-deep:#004E45;
+  --jade-tint:#C7E2D8;
+  --error:#B3261E;
+
+  /* text */
+  --ink:#1C1C1A;
+  --text:#3A3A38;
+  --text-secondary:#6A6A66;
+  --text-on-dark:#F4F1E8;
+  --text-secondary-on-dark:#B9B9B4;
+  --line:#D6E1DE;
+  --line-on-dark:#3A3A38;
+
+  /* product roles — light defaults; every product screen (§3a, DI 2026-10-19; scope §4a, DI 2026-11-24) */
+  --product-ground:var(--bg);
+  --product-surface:var(--surface);
+  --product-module:var(--bg);
+  --product-ink:var(--ink);
+  --product-text:var(--ink);
+  --product-text-secondary:var(--text-secondary);
+  --product-line:var(--line);
+  --product-control-line:var(--text-secondary);
+  --product-link:var(--jade);
+  --product-link-hover:var(--jade-deep);
+  --product-focus:var(--jade);
+  --product-button:var(--jade);
+  --product-button-hover:var(--jade-deep);
+  --product-button-label:var(--text-on-dark);
+
+  /* the only third-party colours: the LinkedIn glyph (WEB-CANON §9a) */
+  --brand-linkedin:#0A66C2;
+  --brand-linkedin-deep:#004182;
+
+  /* marketing type — Mulish only; 14px floor, 18px body (product screens: §4a below) */
+  --font:'Mulish',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --type-0:0.875rem;    /* 14px */
+  --type-1:1.125rem;    /* 18px */
+  --type-2:1.375rem;    /* 22px */
+  --type-3:1.75rem;     /* 28px */
+  --type-3-dense:1.5rem; /* 24px, H3 on dense inner pages */
+  --type-4:2.25rem;     /* 36px */
+  --type-5:3rem;        /* 48px */
+  --type-6:4rem;        /* 64px */
+  --type-display:clamp(2.5rem, 4.4vw, var(--type-6));
+  --type-h2-landing:clamp(1.875rem, 3.2vw, var(--type-5));
+  --leading-body:1.6;
+  --leading-lede:1.5;
+  --leading-heading:1.2;
+  --leading-display:1.08;
+  --tracking-display:-0.03em;
+  --tracking-heading:-0.02em;
+  --tracking-eyebrow:0.12em;
+  --weight-body:400;
+  --weight-heading:700;
+  --weight-display:800;
+
+  /* product UI type — WEB-CANON.md §4a (DI, 2026-11-24) */
+  --type-ui-small:0.875rem;  /* 14px */
+  --type-ui-body:1rem;       /* 16px */
+  --type-ui-lede:1.125rem;   /* 18px */
+  --type-ui-h3:1.125rem;     /* 18px */
+  --type-ui-h2:1.25rem;      /* 20px */
+  --type-ui-h1:1.5rem;       /* 24px */
+  --type-ui-figure:1.75rem;  /* 28px */
+  --leading-ui-body:1.5;
+  --leading-ui-heading:1.25;
+
+  /* space — 8px step */
+  --space-1:8px;
+  --space-2:16px;
+  --space-3:24px;
+  --space-4:32px;
+  --space-5:48px;
+  --space-6:64px;
+  --space-7:96px;
+  --space-8:128px;
+  --section:var(--space-7);
+  --section-major:var(--space-8);
+  --container:1200px;
+  --gutter:clamp(24px, 4vw, 40px);
+  --measure:65ch;
+  --measure-lede:52ch;
+  --measure-heading:20ch;
+
+  /* shape and motion */
+  --radius:6px;
+  --radius-sm:3px;
+  --motion-fast:150ms;
+  --motion-base:240ms;
+  --easing:cubic-bezier(0.2,0.7,0.2,1);
+  --shadow-menu:0 18px 48px rgba(28,28,26,0.08);
+}
+
+/* Resolved product scheme only. The host resolves Light / Dark / System before first paint.
+ * Palette and marketing tokens above keep their values; logos keep their own colours. */
+:root[data-product-theme="dark"]{
+  --product-ground:var(--band-dark);
+  --product-surface:var(--line-on-dark);
+  --product-module:var(--band-dark);
+  --product-ink:var(--text-on-dark);
+  --product-text:var(--text-on-dark);
+  --product-text-secondary:var(--text-secondary-on-dark);
+  --product-line:var(--line-on-dark);
+  --product-control-line:var(--text-secondary-on-dark);
+  --product-link:var(--text-on-dark);
+  --product-link-hover:var(--text-on-dark);
+  --product-focus:var(--text-on-dark);
+  --product-button:var(--surface);
+  --product-button-hover:var(--text-on-dark);
+  --product-button-label:var(--ink);
+}
+
+@media (max-width:1024px){
+  :root{
+    --section:var(--space-6);   /* 64px */
+    --section-major:80px;
+  }
+}
+
+@media (max-width:640px){
+  :root{
+    --section:var(--space-5);   /* 48px */
+    --section-major:56px;
+  }
+}

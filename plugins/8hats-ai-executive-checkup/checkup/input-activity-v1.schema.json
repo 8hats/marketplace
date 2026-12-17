@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Checkup input_activity_v1 (rev 1): aggregate activity counts per request",
+  "description": "Optional root block of the Share-4 upload. Numbers and nulls only: no content, dates, names, ids or file paths. Structural shape only; cross-field invariants (sums, histogram totals, medians, week sums) are enforced by input_activity.valid and the Cabinet validator input-activity.ts.",
+  "$defs": {
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000000
+    },
+    "series": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "active",
+        "blocks",
+        "calls",
+        "clock_minutes",
+        "empty",
+        "hist",
+        "median_calls_x2",
+        "no_calls",
+        "omit_ppm",
+        "root_minutes",
+        "starts"
+      ],
+      "properties": {
+        "starts": {
+          "$ref": "#/$defs/count"
+        },
+        "empty": {
+          "$ref": "#/$defs/count"
+        },
+        "active": {
+          "$ref": "#/$defs/count"
+        },
+        "root_minutes": {
+          "$ref": "#/$defs/count"
+        },
+        "clock_minutes": {
+          "$ref": "#/$defs/count"
+        },
+        "calls": {
+          "$ref": "#/$defs/count"
+        },
+        "blocks": {
+          "$ref": "#/$defs/count"
+        },
+        "no_calls": {
+          "$ref": "#/$defs/count"
+        },
+        "median_calls_x2": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/count"
+            }
+          ]
+        },
+        "hist": {
+          "type": "array",
+          "maxItems": 2048,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/count"
+              },
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100000000
+              }
+            ],
+            "items": false,
+            "minItems": 2
+          }
+        },
+        "omit_ppm": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            ]
+          }
+        }
+      }
+    },
+    "week": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "occupied",
+        "overlap",
+        "session_minutes"
+      ],
+      "properties": {
+        "occupied": {
+          "$ref": "#/$defs/count"
+        },
+        "overlap": {
+          "$ref": "#/$defs/count"
+        },
+        "session_minutes": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "all_calls",
+    "classified",
+    "excluded",
+    "g10",
+    "g30",
+    "g60",
+    "marked",
+    "partial",
+    "rev",
+    "weeks",
+    "window"
+  ],
+  "properties": {
+    "rev": {
+      "const": 1
+    },
+    "partial": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "marked": {
+      "$ref": "#/$defs/count"
+    },
+    "excluded": {
+      "$ref": "#/$defs/count"
+    },
+    "all_calls": {
+      "$ref": "#/$defs/count"
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "no_prior_input",
+        "occupied",
+        "other_input",
+        "overlap",
+        "past_gap",
+        "peak",
+        "session_minutes"
+      ],
+      "properties": {
+        "occupied": {
+          "$ref": "#/$defs/count"
+        },
+        "session_minutes": {
+          "$ref": "#/$defs/count"
+        },
+        "overlap": {
+          "$ref": "#/$defs/count"
+        },
+        "peak": {
+          "$ref": "#/$defs/count"
+        },
+        "no_prior_input": {
+          "$ref": "#/$defs/count"
+        },
+        "past_gap": {
+          "$ref": "#/$defs/count"
+        },
+        "other_input": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "weeks": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/week"
+          }
+        }
+      ]
+    },
+    "classified": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "g10",
+            "g30",
+            "g60",
+            "human",
+            "other",
+            "unknown"
+          ],
+          "properties": {
+            "human": {
+              "$ref": "#/$defs/count"
+            },
+            "unknown": {
+              "$ref": "#/$defs/count"
+            },
+            "other": {
+              "$ref": "#/$defs/count"
+            },
+            "g10": {
+              "$ref": "#/$defs/series"
+            },
+            "g30": {
+              "$ref": "#/$defs/series"
+            },
+            "g60": {
+              "$ref": "#/$defs/series"
+            }
+          }
+        }
+      ]
+    },
+    "g10": {
+      "$ref": "#/$defs/series"
+    },
+    "g30": {
+      "$ref": "#/$defs/series"
+    },
+    "g60": {
+      "$ref": "#/$defs/series"
+    }
+  }
+}

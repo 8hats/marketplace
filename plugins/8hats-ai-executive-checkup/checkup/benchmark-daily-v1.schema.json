@@ -1,0 +1,1233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Benchmark Board daily export v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "au-benchmark-daily-1"
+    },
+    "source_schema": {
+      "const": "au-raw-skeleton-2"
+    },
+    "tool_version": {
+      "const": "2026-12-17-7.25"
+    },
+    "parser_rev": {
+      "const": "benchmark-events-2"
+    },
+    "method_rev": {
+      "const": "benchmark-daily-2"
+    },
+    "role_tree": {
+      "const": "role_tree_v2"
+    },
+    "role_group": {
+      "enum": [
+        "founder_ceo",
+        "fractional_advisor",
+        "executive_ops",
+        "product_growth_revenue",
+        "people_ld_education",
+        "builder",
+        "investor_researcher",
+        "other"
+      ]
+    },
+    "role_sub": {
+      "enum": [
+        "founder_solo_preseed",
+        "founder_seed_early",
+        "founder_growth_scale",
+        "founder_agency_services",
+        "md_country_head",
+        "fractional_cfo",
+        "fractional_cmo",
+        "fractional_coo",
+        "fractional_cto",
+        "fractional_cpo",
+        "fractional_chro",
+        "management_consultant",
+        "executive_advisor",
+        "exec_coo_cos",
+        "exec_strategy_pmo",
+        "exec_cio_ciso_it",
+        "exec_finance_legal",
+        "exec_gr_expansion",
+        "pgr_product",
+        "pgr_marketing_growth",
+        "pgr_sales_bd_partnerships",
+        "ple_hr_talent",
+        "ple_ld_edtech",
+        "ple_academic_dean",
+        "builder_tech_founder",
+        "builder_indie",
+        "builder_ai_systems",
+        "ir_investor_vc",
+        "ir_researcher_analyst",
+        "other_unspecified"
+      ]
+    },
+    "role_confirmed": {
+      "const": true
+    },
+    "start_date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "format": "date"
+    },
+    "window_days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60
+    },
+    "day_policy": {
+      "enum": [
+        "local",
+        "utc"
+      ]
+    },
+    "zone_revision": {
+      "const": 1
+    },
+    "provider": {
+      "enum": [
+        "all",
+        "claude",
+        "codex",
+        "antigravity",
+        "gemini",
+        "kimi",
+        "other"
+      ]
+    },
+    "sdk_mode": {
+      "enum": [
+        "interactive",
+        "sdk_included",
+        "unknown"
+      ]
+    },
+    "mixed_history": {
+      "type": "boolean"
+    },
+    "provider_breakdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "claude": {
+          "$ref": "#/$defs/projection"
+        },
+        "codex": {
+          "$ref": "#/$defs/projection"
+        },
+        "antigravity": {
+          "$ref": "#/$defs/projection"
+        },
+        "gemini": {
+          "$ref": "#/$defs/projection"
+        },
+        "kimi": {
+          "$ref": "#/$defs/projection"
+        },
+        "other": {
+          "$ref": "#/$defs/projection"
+        }
+      },
+      "required": []
+    },
+    "screening": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "redacted": {
+          "const": 0
+        },
+        "dropped": {
+          "const": 0
+        }
+      },
+      "required": [
+        "redacted",
+        "dropped"
+      ]
+    },
+    "run": {
+      "$ref": "#/$defs/run"
+    },
+    "daily_buckets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/day"
+      },
+      "minItems": 1,
+      "maxItems": 60
+    },
+    "window_stats": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/stats"
+      },
+      "minItems": 0,
+      "maxItems": 192
+    },
+    "concurrency": {
+      "$ref": "#/$defs/concurrency"
+    }
+  },
+  "required": [
+    "schema",
+    "source_schema",
+    "tool_version",
+    "parser_rev",
+    "method_rev",
+    "role_tree",
+    "start_date",
+    "window_days",
+    "day_policy",
+    "zone_revision",
+    "provider",
+    "sdk_mode",
+    "mixed_history",
+    "provider_breakdown",
+    "screening",
+    "run",
+    "daily_buckets",
+    "window_stats",
+    "concurrency"
+  ],
+  "dependentRequired": {
+    "role_group": [
+      "role_confirmed"
+    ],
+    "role_confirmed": [
+      "role_group"
+    ],
+    "role_sub": [
+      "role_group"
+    ]
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "role_group"
+        ],
+        "properties": {
+          "role_group": {
+            "const": "founder_ceo"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "role_sub": {
+            "enum": [
+              "founder_solo_preseed",
+              "founder_seed_early",
+              "founder_growth_scale",
+              "founder_agency_services",
+              "md_country_head"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "role_group"
+        ],
+        "properties": {
+          "role_group": {
+            "const": "fractional_advisor"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "role_sub": {
+            "enum": [
+              "fractional_cfo",
+              "fractional_cmo",
+              "fractional_coo",
+              "fractional_cto",
+              "fractional_cpo",
+              "fractional_chro",
+              "management_consultant",
+              "executive_advisor"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "role_group"
+        ],
+        "properties": {
+          "role_group": {
+            "const": "executive_ops"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "role_sub": {
+            "enum": [
+              "exec_coo_cos",
+              "exec_strategy_pmo",
+              "exec_cio_ciso_it",
+              "exec_finance_legal",
+              "exec_gr_expansion"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "role_group"
+        ],
+        "properties": {
+          "role_group": {
+            "const": "product_growth_revenue"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "role_sub": {
+            "enum": [
+              "pgr_product",
+              "pgr_marketing_growth",
+              "pgr_sales_bd_partnerships"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "role_group"
+        ],
+        "properties": {
+          "role_group": {
+            "const": "people_ld_education"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "role_sub": {
+            "enum": [
+              "ple_hr_talent",
+              "ple_ld_edtech",
+              "ple_academic_dean"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "role_group"
+        ],
+        "properties": {
+          "role_group": {
+            "const": "builder"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "role_sub": {
+            "enum": [
+              "builder_tech_founder",
+              "builder_indie",
+              "builder_ai_systems"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "role_group"
+        ],
+        "properties": {
+          "role_group": {
+            "const": "investor_researcher"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "role_sub": {
+            "enum": [
+              "ir_investor_vc",
+              "ir_researcher_analyst"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "role_group"
+        ],
+        "properties": {
+          "role_group": {
+            "const": "other"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "role_sub": {
+            "enum": [
+              "other_unspecified"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "ratio": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "d": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "covered": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "eligible": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reason": {
+          "enum": [
+            null,
+            "no_data",
+            "partial",
+            "unsupported"
+          ]
+        }
+      },
+      "required": [
+        "n",
+        "d",
+        "covered",
+        "eligible",
+        "reason"
+      ]
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "labelled": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "tasks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "active_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "quality": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed"
+          ]
+        },
+        "batch_cap_hit": {
+          "type": "boolean"
+        },
+        "labeled_span_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "labeled_tasks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "items",
+        "labelled",
+        "tasks",
+        "sessions",
+        "active_days",
+        "quality",
+        "batch_cap_hit",
+        "labeled_span_days",
+        "labeled_tasks"
+      ]
+    },
+    "day": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "day_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 59
+        },
+        "scan": {
+          "enum": [
+            "complete",
+            "partial",
+            "missing"
+          ]
+        },
+        "labels": {
+          "enum": [
+            "complete",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "author_known": {
+          "type": "boolean"
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tasks": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "estimated_starts": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "session_starts": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "active_seconds": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "person_turns": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "agent_events": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tool_calls": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "active_minutes": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "minutes_ge2": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "peak_concurrent": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "overnight_autonomous_minutes": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "overnight_attended_minutes": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tokens": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tokens_cache_read": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "tokens_output": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "labeled_tasks": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "explicitly_accepted": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "touched_code_tasks": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "known_tokens": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "coding_tasks": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "non_coding_tasks": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mixed_tasks": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "unknown_tasks": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "tasks",
+            "estimated_starts",
+            "session_starts",
+            "active_seconds",
+            "person_turns",
+            "agent_events",
+            "tool_calls",
+            "active_minutes",
+            "minutes_ge2",
+            "peak_concurrent",
+            "overnight_autonomous_minutes",
+            "overnight_attended_minutes",
+            "tokens",
+            "tokens_cache_read",
+            "tokens_output",
+            "labeled_tasks",
+            "explicitly_accepted",
+            "touched_code_tasks",
+            "known_tokens",
+            "coding_tasks",
+            "non_coding_tasks",
+            "mixed_tasks",
+            "unknown_tasks"
+          ]
+        },
+        "quality": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "all": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sent_back": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "no_proof": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "short_brief": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "closed_solo": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "sustained": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "trifle": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "reminders": {
+                  "$ref": "#/$defs/ratio"
+                }
+              },
+              "required": [
+                "sent_back",
+                "no_proof",
+                "short_brief",
+                "closed_solo",
+                "sustained",
+                "trifle",
+                "reminders"
+              ]
+            },
+            "coding": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sent_back": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "no_proof": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "short_brief": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "closed_solo": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "sustained": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "trifle": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "reminders": {
+                  "$ref": "#/$defs/ratio"
+                }
+              },
+              "required": [
+                "sent_back",
+                "no_proof",
+                "short_brief",
+                "closed_solo",
+                "sustained",
+                "trifle",
+                "reminders"
+              ]
+            },
+            "non_coding": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sent_back": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "no_proof": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "short_brief": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "closed_solo": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "sustained": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "trifle": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "reminders": {
+                  "$ref": "#/$defs/ratio"
+                }
+              },
+              "required": [
+                "sent_back",
+                "no_proof",
+                "short_brief",
+                "closed_solo",
+                "sustained",
+                "trifle",
+                "reminders"
+              ]
+            },
+            "mixed": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sent_back": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "no_proof": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "short_brief": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "closed_solo": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "sustained": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "trifle": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "reminders": {
+                  "$ref": "#/$defs/ratio"
+                }
+              },
+              "required": [
+                "sent_back",
+                "no_proof",
+                "short_brief",
+                "closed_solo",
+                "sustained",
+                "trifle",
+                "reminders"
+              ]
+            },
+            "unknown": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sent_back": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "no_proof": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "short_brief": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "closed_solo": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "sustained": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "trifle": {
+                  "$ref": "#/$defs/ratio"
+                },
+                "reminders": {
+                  "$ref": "#/$defs/ratio"
+                }
+              },
+              "required": [
+                "sent_back",
+                "no_proof",
+                "short_brief",
+                "closed_solo",
+                "sustained",
+                "trifle",
+                "reminders"
+              ]
+            }
+          },
+          "required": [
+            "all",
+            "coding",
+            "non_coding",
+            "mixed",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "day_offset",
+        "scan",
+        "labels",
+        "author_known",
+        "counts",
+        "quality"
+      ]
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "end_offset_exclusive": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "span_days": {
+          "enum": [
+            1,
+            7,
+            14,
+            30
+          ]
+        },
+        "stretch_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "p50_sec": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "p90_sec": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task_max_median_sec": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repeat": {
+          "$ref": "#/$defs/ratio"
+        },
+        "reason": {
+          "enum": [
+            null,
+            "no_data"
+          ]
+        }
+      },
+      "required": [
+        "end_offset_exclusive",
+        "span_days",
+        "stretch_count",
+        "p50_sec",
+        "p90_sec",
+        "task_max_median_sec",
+        "repeat",
+        "reason"
+      ]
+    },
+    "projection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/run"
+        },
+        "daily_buckets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/day"
+          },
+          "minItems": 1,
+          "maxItems": 60
+        },
+        "window_stats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stats"
+          },
+          "minItems": 0,
+          "maxItems": 192
+        },
+        "concurrency": {
+          "$ref": "#/$defs/concurrency"
+        }
+      },
+      "required": [
+        "run",
+        "daily_buckets",
+        "window_stats",
+        "concurrency"
+      ]
+    },
+    "concurrency": {
+      "type": "object",
+      "properties": {
+        "active_minutes_union": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "active_minutes_ge2_sessions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "peak_concurrent_sessions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "overnight_autonomous_minutes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overnight_attended_minutes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "longest_hands_off_system_min": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "parallel_share_pct": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "active_minutes_union",
+        "active_minutes_ge2_sessions",
+        "peak_concurrent_sessions",
+        "overnight_autonomous_minutes",
+        "overnight_attended_minutes",
+        "longest_hands_off_system_min",
+        "parallel_share_pct"
+      ]
+    }
+  }
+}
