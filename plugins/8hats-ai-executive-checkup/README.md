@@ -22,11 +22,17 @@ The report needs a labelling worker: your AI agent starts a helper, on the model
 
 ## What the Checkup reads, runs and sends
 
-**Reads:** [TO BE FILLED BEFORE RELEASE: files, folders and settings read, and the period covered]
+**Reads.** The Checkup runs on your computer. It reads the 14 full days before today of your AI agent histories in their standard folders: Claude Code (`~/.claude`), Codex (`~/.codex`), Antigravity and Gemini CLI (`~/.gemini`), Kimi Code (`~/.kimi-code`, `~/.kimi`) and agents run in Paseo (`~/.paseo`). It also looks at your instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`), agent memory files, a few agent settings, skills and enabled plugins, and whether your session folders hold code projects. From these it keeps counts, sizes and yes/no answers, not their text or names.
 
-**Runs:** [TO BE FILLED BEFORE RELEASE: programs and commands run, including any optional step and its condition]
+**Runs.** It runs `claude --version` and `codex --version`. If it cannot tell your time zone from this computer or your Paseo schedules, it reads `git config user.email` and the time-zone offsets of your own commits from the last 60 days in projects your sessions used, and keeps only the offset. It opens the report, and later the sign-in page, in your browser. After you sign in, it uses system tools to read your computer's system ID.
 
-**Sends:** [TO BE FILLED BEFORE RELEASE: what is sent, where, when, and which consent it needs]
+**Labelling.** Your own AI agent labels short excerpts of your sessions with a helper on the model the Checkup instructions name. The working copies of the excerpts are deleted when the report is ready.
+
+**Sends.** Nothing, unless you say yes to sharing at the end and approve the exact file preview. Then you sign in to 8Hats Lab in your browser. To recognise your computer in your account, the Checkup sends a one-way code made from your computer's system ID, your user name on that computer and a value linked to your 8Hats account, together with a public key for that computer. The system ID and your user name never leave your computer. The upload goes only to app.8hats.ai.
+
+**Optional check.** If you have installed the separate 8Hats Lab cross-validation client, the Checkup can offer to send a few scrubbed excerpts to an external model for an accuracy check. It asks you separately and shows what it would send.
+
+**Writes.** A work folder and a results folder where your agent creates them, including the local HTML report. After you sign in, it also writes `~/.8hats/device.json`.
 
 ## Examples
 
