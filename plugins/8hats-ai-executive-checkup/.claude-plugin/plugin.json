@@ -1,0 +1,18 @@
+{
+  "name": "8hats-ai-executive-checkup",
+  "displayName": "8Hats AI Executive Checkup",
+  "version": "1.0.0",
+  "description": "See how powerful your AI agent is, and how you work with it. This skill downloads the free 8Hats AI Executive Checkup from 8hats.ai and runs it on your computer.",
+  "author": {
+    "name": "8Hats Lab",
+    "url": "https://8hats.ai"
+  },
+  "homepage": "https://8hats.ai/checkup",
+  "repository": "https://github.com/8hats/marketplace",
+  "license": "SEE LICENSE IN LICENSE",
+  "icon": "./.claude-plugin/icon.png",
+  "privacyPolicyUrl": "https://8hats.ai/privacy",
+  "documentationUrl": "https://8hats.ai/checkup",
+  "keywords": ["checkup", "ai-agent", "founders", "leaders", "executives", "non-coding", "productivity"],
+  "skills": "./skills/"
+}
