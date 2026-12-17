@@ -1,6 +1,4 @@
-/* Vendored from 8hats/design-system, tokens/web-8hats-lab.css at commit cd6eeba474053b62dc44a921a365dcf073da3518 (origin/main, 26 November 2026).
-   Do not edit here: copy the file again at a new pinned commit and change report.DESIGN_SYSTEM_COMMIT; test_diagnose.py
-   fails when this copy and the pinned commit differ. The memo inlines everything below this comment. */
+/* 8Hats Lab design tokens. The memo inlines everything below this comment. */
 /*
  * 8Hats Lab — web tokens. Canon since 2026-09-08.
  * Source of truth: web/WEB-CANON.md §3, §3a, §4a. Edit the canon first, then this file; they must match.

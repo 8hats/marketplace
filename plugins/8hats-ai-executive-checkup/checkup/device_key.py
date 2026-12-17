@@ -153,7 +153,7 @@ def native_inputs():
 def fingerprint(salt, system, arch, identity, account):
     """sha256 of compact JSON ["8hats-machine-v2", account salt, os, arch, lower(machine id), sha256(NFC(user))]: the same
     computer and account give the same code; another account (another salt) gives an unrelated one. The salt goes in as the
-    unpadded base64url string Cabinet returns from device/token (Cabinet #499 tests, one-device-key*.database.test.ts),
+    unpadded base64url string Cabinet returns from device/token (as the Cabinet's tests do),
     so Base and the Checkup name the same machine the same way."""
     if (not isinstance(salt, bytes) or len(salt) != 32 or system not in ('linux', 'macos', 'windows')
             or arch not in ('x64', 'arm64') or not isinstance(identity, str)
@@ -175,7 +175,7 @@ def machine_fingerprint(account_salt):
         return None
 
 
-# ---- the machine proof (Cabinet #499 machine-proof.ts, 8hats-proof-v1) ----
+# ---- the machine proof (Cabinet machine proof, 8hats-proof-v1) ----
 PROOF_TAG = '8hats-proof-v1'
 
 

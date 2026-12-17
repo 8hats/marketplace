@@ -811,8 +811,7 @@ def unlock_html(pkg, example):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Share from the Short report (DRIVING-PORTRAIT «Share from Short and Detailed», SPEC-for-Fable «Share card», brief
-# BRIEF-short-share). 8Hats edition only. The person previews the card image and
+# Share from the Short report. 8Hats edition only. The person previews the card image and
 # an editable post, then copies each with its own action; PNG download and text selection are the fallbacks. Nothing is
 # published and the page makes no network call: the PNG is drawn in the browser from the inline SVG.
 # The card carries exactly: the product heading, «I took the 8Hats AI Executive Checkup», the observed peak, daily
@@ -865,7 +864,7 @@ def share_driver(pkg, brand):
 
 def driver_html(pkg, example, brand):
     """The unnumbered teaser after the readings, with the one existing link to the detailed report (its portrait).
-    Personal reports only: the public sample is unchanged (UPDATE 4)."""
+    Personal reports only: the public sample is unchanged."""
     d = None if example else share_driver(pkg, brand)
     if not d:
         return ''
@@ -979,7 +978,7 @@ def share_html(pkg, example, brand):
     driver = share_driver(pkg, brand)
     post = share_post(r, example, driver)
     sample = f'<p class="badge room"><i></i>{SHARE_SAMPLE}</p>' if example else ''
-    # UPDATE 4: one prominent «Share on LinkedIn» button. Its click only opens the preview below
+    # One prominent «Share on LinkedIn» button. Its click only opens the preview below
     # (native <details>, works without scripts); it never opens LinkedIn or publishes anything.
     return (head + withheld + '<div class="share-live">'
             '<p class="small">Show three readings from this report on LinkedIn. You see the card and the post first.</p>'
@@ -1101,7 +1100,7 @@ def page(pkg, *, readings, lead, assistants, period, window_note, notices, notes
     """Render the report. `notices` is ready HTML (scan and sample banners); `notes` is plain text about limits.
 
     `readings` and `lead` (the old 1–5 dial scores) are accepted for the shared interface and not shown (2.1-R1: no grade).
-    The 8Hats edition renders the Clay Pit Crew kit page instead (basic_report_data.kit_page).
+    The 8Hats edition renders the report kit page instead (basic_report_data.kit_page).
     """
     if brand.get('name') == '8Hats Lab':
         import basic_report_data
@@ -1124,13 +1123,13 @@ def page(pkg, *, readings, lead, assistants, period, window_note, notices, notes
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="diagnostic-report-copy" content="{copy_rev}">
-<meta name="design-system" content="8hats/design-system@{report.DESIGN_SYSTEM_COMMIT}">
+<meta name="design-system" content="8Hats Lab design system {report.DESIGN_SYSTEM_COMMIT}">
 <title>{brand["name"]} · {head}</title>
 <style>{fonts}{report.design_tokens()}{CSS}{SHARE_CSS if share else ''}</style></head><body>
-<header class="mast"><div class="wrap between"><div class="row">{site_link(SITE + "/", "logo", f'<img class="logo" alt="{brand["name"]}" width="{brand["width"]}" src="{logo(brand["logo"])}">')}{by}<span class="local">8Hats Checkup · Local Read-Only Report{' · Example' if example else ''}</span></div>
+<header class="mast"><div class="wrap between"><div class="row">{site_link(SITE + "/", "logo", f'<img class="logo" alt="{brand["name"]}" width="{brand["width"]}" src="{logo(brand["logo"])}">')}{by}<span class="local">8Hats AI Executive Checkup · Local Read-Only Report{' · Example' if example else ''}</span></div>
 <p class="trust">{SHIELD_ICON}No chat text in the Checkup upload</p></div></header>
 <main class="wrap">
-<div class="head between"><div><h1 id="checkup">Your 8Hats Checkup</h1>{f'<p>{esc(context)}</p>' if context else ''}{f'<p class="small">{esc(scope)}</p>' if scope else ''}{notices}{f'<p class="small">{esc(notes)}</p>' if notes else ''}<div class="small history">{report.assistant_history_html(pkg)}</div></div>
+<div class="head between"><div><h1 id="checkup">Your 8Hats AI Executive Checkup</h1>{f'<p>{esc(context)}</p>' if context else ''}{f'<p class="small">{esc(scope)}</p>' if scope else ''}{notices}{f'<p class="small">{esc(notes)}</p>' if notes else ''}<div class="small history">{report.assistant_history_html(pkg)}</div></div>
 </div>
 <section class="hero" id="hero" aria-label="How often your sessions overlapped">
 <div class="card dialcard">{frequency_html(pkg)}</div>

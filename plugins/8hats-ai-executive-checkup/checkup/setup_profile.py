@@ -57,16 +57,16 @@ FIELDS = ('agent surfaces harness_version telemetry_coverage models model_switch
           'os_family shell computer').split()
 FIELDS_716 = tuple(k for k in FIELDS if k != 'computer')   # the setup block of 7.10–7.16 share files (no computer)
 # 7.17: what is installed on this computer, in the exact shape of
-# the 8Hats agent kit's `check --json` (its «Computer check JSON», agent-kit PR #39) without its two HEAD
+# the 8Hats agent kit's computer check JSON, without its two HEAD
 # probes: the diagnostic adds no network traffic, so `reachable` is null for every site (unknown).
 COMPUTER_TOOLS = ('git', 'gh', 'glab', 'python3', 'node')
-REACHABLE_HOSTS = ('github.com', 'app.8hats.ai', 'app.agentscoworking.com')   # kit lead 27.11 16:59 SGT (#39 round 3): + the connector's host
+REACHABLE_HOSTS = ('github.com', 'app.8hats.ai', 'app.agentscoworking.com')   # + the connector's host
 CONNECTOR_HOST = 'app.agentscoworking.com'
 CHOICE_DEFAULTS = {'task_record': 'github', 'connector': True, 'session_block': True, 'weekly_checkup': True,
                    'updates': True, 'team': False, 'paseo': False}     # kit CHOICE_DEFAULTS, format 8hats-onboarding-choices-1
 PROBE_SECONDS = 3
 # 7.20: does the person's AI assistant see its instructions? The kit's own names
-# (the 8hats/agent-kit source, layer_targets): the instruction block and layer markers in <root>/CLAUDE.md and <root>/AGENTS.md, roles
+# (the kit's layer_targets): the instruction block and layer markers in <root>/CLAUDE.md and <root>/AGENTS.md, roles
 # <root>/agents/8hats-*.md (Claude only), skills <root>/skills/8hats-*/SKILL.md.
 KIT_START, KIT_END = '<!-- 8hats-kit:start -->', '<!-- 8hats-kit:end -->'
 KIT_MARKER_RE = re.compile(r'<!-- 8hats-(?:kit|layer:([^\s:>]+)):(start|end) -->')
@@ -359,7 +359,7 @@ CODEX_EXEC_CALLS = 64    # tools.exec_command calls read per Codex exec call
 
 def _ambiguous_js(source):
     """True when a template literal interpolates (`${`): a nested literal inside it can end the scan's idea of the
-    string early and expose words as live code (Codex r4 on #1864). Such source gives no evidence at all."""
+    string early and expose words as live code. Such source gives no evidence at all."""
     return any(match.group(0).startswith('\x60') and '${' in match.group(0) for match in CODEX_EXEC_SCAN.finditer(source))
 
 
@@ -451,7 +451,7 @@ SCAFFOLD_COMMAND = re.compile(
 # Conservative shell reading. A successful call proves its commands ran and succeeded only when its line is plain simple
 # commands joined by && alone. Anything else (comments, ; || | & redirections, subshells, here-docs, substitutions,
 # escapes, operators inside quotes) gives no evidence at all: the result is unknown, never engineering.
-# Codex r4 on #1864: any $-expansion (an operand such as "$@" after `set --`) and the builtins that end the shell or
+# Any $-expansion (an operand such as "$@" after `set --`) and the builtins that end the shell or
 # change its arguments (exit, return, set, exec) give no evidence either.
 _UNSAFE_SHELL = re.compile(r'[#;|<>()`{}\\\r\n$]')
 _FLOW_BUILTINS = frozenset(('exit', 'return', 'set', 'exec'))
@@ -755,7 +755,7 @@ class SessionCounter:
     def _instruction_text(self, text):
         """A logged instruction text: recorded, and seen when it holds the kit's start marker."""
         if not (isinstance(text, str) and text.strip()):
-            return                                  # a path without logged text is no evidence (code review r2)
+            return                                  # a path without logged text is no evidence
         self.delivery['instructions_recorded'] = True
         if KIT_START in text:
             self.delivery['kit_block_seen'] = True
@@ -1248,7 +1248,7 @@ def _version(text, major_only=False):
 
 
 def computer_check():
-    """Port of agent-kit computer_check without the HEAD probes. Only yes/no and version numbers are kept: no
+    """Port of the 8Hats agent kit computer check without the HEAD probes. Only yes/no and version numbers are kept: no
     executable paths, user names, proxy addresses, tokens or raw probe output. Each probe has a 3-second limit."""
     system = platform.system()
     os_name = 'windows' if system.lower().startswith('win') else 'macos' if system == 'Darwin' else 'linux'
@@ -1431,7 +1431,7 @@ def valid_binding(doc):
     assistants = doc['assistants']
     return ((fp is None or (type(fp) is str and re.fullmatch(r'[0-9a-f]{64}', fp) is not None))
             and doc['os'] in ('linux', 'macos', 'windows') and major(doc['os_major'])
-            and (doc['os'] != 'linux' or doc['os_major'] is None)            # Cabinet #494: null on Linux
+            and (doc['os'] != 'linux' or doc['os_major'] is None)            # null on Linux
             and doc['arch'] in ('x64', 'arm64') and doc['runner'] in BINDING_RUNNERS
             and type(assistants) is dict and assistants.keys() == {key for key, _ in BINDING_ASSISTANTS}
             and all(type(row) is dict and row.keys() == {'present', 'major'} and type(row['present']) is bool
@@ -1964,7 +1964,7 @@ def environment_check(home, provider, sessions, *, bounded=False):
 
 
 # checkup-kimi-1 (contract D3): Kimi values reach the upload only after Cabinet confirms consumer deployment (on since
-# Cabinet #506 is live, 17.12). Off: a run with Kimi or Paseo-timeline sessions keeps its report local and offers no upload
+# the Cabinet is live, 17.12). Off: a run with Kimi or Paseo-timeline sessions keeps its report local and offers no upload
 # (steps._after_report, flow share-check).
 KIMI_UPLOAD = True
 
@@ -2409,7 +2409,7 @@ def build_profile(sessions, window, provider, sdk_included=False, home=None, tz=
     """Exact local values. No paths, message text or call IDs are retained by counters."""
     days = max(1, (dt.date.fromisoformat(window['end_date']) - dt.date.fromisoformat(window['start_date'])).days)
     rows = [s['setup_counter'] for s in sessions if 'setup_counter' in s]
-    # Claude writes «<synthetic>» turns (no model call, zero tokens); they are not a model the person used (7.10 lead check on real logs)
+    # Claude writes «<synthetic>» turns (no model call, zero tokens); they are not a model the person used
     turns = [t for r in rows for t in r['turns'] if t.get('model') != '<synthetic>']
     n, nt = len(sessions), len(turns)
     values = {k: None for k in FIELDS}
@@ -2903,7 +2903,7 @@ def validate_setup(obj, computer=True, environment=True, delivery=True):
         if not isinstance(row, dict) or set(row) != {'value', 'reason'}:
             errors.append('setup.' + key + ': expected value and reason')
         elif row['value'] is None:
-            if not (_enum('not_supported') if key == 'computer' else _enum(*REASONS))(row['reason']):   # 7.17 r1: the snapshot could not run
+            if not (_enum('not_supported') if key == 'computer' else _enum(*REASONS))(row['reason']):   # 7.17: the snapshot could not run
                 errors.append('setup.' + key + ': null needs a reason')
         elif row['reason'] is not None or not check(row['value']):
             errors.append('setup.' + key + ': value not allowed')
@@ -2932,7 +2932,7 @@ SHARE_KEYS = {'telemetry_coverage', 'fast_mode_share', 'cache_hit_share', 'night
 
 
 def _fmt(key, value):
-    """A person-readable value: shares as percents, numbers rounded, maps and lists as short phrases (7.10 lead review)."""
+    """A person-readable value: shares as percents, numbers rounded, maps and lists as short phrases."""
     def num(v, share=False):
         if isinstance(v, bool):
             return 'yes' if v else 'no'
@@ -3063,7 +3063,7 @@ def setup_html(profile, coarse=False):
             continue
         tag = '' if coarse else {'host snapshot': ' (read from this computer)', 'estimate': ' (estimate)'}.get(profile.get('certainty', {}).get(key), '')
         if key in ('reasoning_output_share', 'rate_limit_pressure', 'lines_changed_week'):
-            tag += ' (compare within provider)'   # Q14c, both views (code review r4)
+            tag += ' (compare within provider)'   # Q14c, both views
         text = _fmt_computer(value) if key == 'computer' and _computer(export_computer(value) or {}) else _fmt(key, value)
         rows.append('<tr><td>' + html.escape(label + tag) + '</td><td>' + html.escape(text) + '</td></tr>')
     source = profile if coarse else profile.get('values', {})
@@ -3074,6 +3074,6 @@ def setup_html(profile, coarse=False):
             'These setup readings come from your counted sessions and local checks. The names of your own skills, projects and repositories '
             'stay on this computer. A file you choose to share holds counts, bands and fixed categories.')
     tail = ('<p class="setup-missing">Not in your logs: ' + html.escape(', '.join(missing)) + '.</p>') if missing else ''
-    if True:     # Q14c: provider-specific fields compare only within one provider (both views, code review r4)
+    if True:     # Q14c: provider-specific fields compare only within one provider (both views)
         tail += '<p class="setup-missing">Reasoning share of output, rate limits hit and lines changed per week: compare within provider only.</p>'
     return ('<section class="setup"><h2>Your setup</h2><p>' + html.escape(note) + '</p><table>' + ''.join(rows) + '</table>' + tail + '</section>')

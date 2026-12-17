@@ -14,7 +14,7 @@ from au_dials_v2 import display as dial_display
 from au_metrics import performance_score, score, subscription_observations
 from au_signs import REPORT_SIGN_DESCRIPTIONS, REPORT_SIGN_NAMES, SHORT_BRIEF_LIMIT, SIGN_NAMES, SIGNS
 
-HEAD = '8Hats Checkup'
+HEAD = '8Hats AI Executive Checkup'
 # The local copy can evolve without changing the Cabinet's wire revision.
 LOCAL_REPORT_COPY_REV = 'au_ateam_report_15'   # report v2: the five-dial page; 13: Checkup wording, private comparison; 14: no add-on names, machine binding (7.24); 15: Checkup 2.1 frequency dials, no comparison
 SERVER_REPORT_FEATURES = (
@@ -1314,6 +1314,8 @@ def history_scope(pkg):
 
 
 SETUP_ONLY_REASON = 'No AI sessions were found. This report records your setup.'   # written by flow.py
+SCAN_ONLY_REASON = ('No labelling model was available, so the estimates that need labels are not shown. '
+                    'The other readings come from the scan.')                    # written by flow.py (7.25 scan-only)
 EMPTY_REPORT_LINE = ('No AI conversations were found on this computer, so the five signs are empty. '
                      'This report shows your setup only.')
 
@@ -1346,6 +1348,9 @@ def scan_banner(pkg):
     reasons = pkg.get('scan_reasons')
     if not reasons:
         return ''
+    if reasons == [SCAN_ONLY_REASON]:
+        # 7.25 scan-only (no labelling model): a calm line, not «Incomplete scan … run a fresh scan».
+        return f'<p role="status">{esc(SCAN_ONLY_REASON)}</p>'
     if (pkg.get('counts') or {}).get('sessions') == 0:
         # T11 (Slava: an empty report did not say why). Page wording only; the package keeps flow's reason.
         shown = [EMPTY_REPORT_LINE if reason == SETUP_ONLY_REASON else reason for reason in reasons]
@@ -1550,7 +1555,7 @@ def render(pkg, share_bytes=None, example=False, style=None):
     fonts = logo = ''
     measured_intro = history_scope({} if example else pkg)
     incomplete = bool(pkg.get('scan_reasons'))
-    headline_title = 'One adjustment worth trying' if lead else 'Your 8Hats Checkup'
+    headline_title = 'One adjustment worth trying' if lead else 'Your 8Hats AI Executive Checkup'
     gap_copy = (f'<b>{esc(kicker)}</b> · ' if kicker else '') + esc(headline)
     disclosure = 'Nothing is sent until you ask your AI assistant to send it: counts, dates, tool versions, setup details.'
     private = 'No project names, message text or ratings.' if ASK_SELF_RATINGS else 'No project names or message text.'
@@ -1580,7 +1585,7 @@ def render(pkg, share_bytes=None, example=False, style=None):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="diagnostic-report-copy" content="{LOCAL_REPORT_COPY_REV}">
-<meta name="design-system" content="8hats/design-system@{report.DESIGN_SYSTEM_COMMIT}">
+<meta name="design-system" content="8Hats Lab design system {report.DESIGN_SYSTEM_COMMIT}">
 <title>8Hats Lab · {HEAD}</title>
 <style>{fonts}{report.design_tokens()}{report.CSS}{report.SHORT_CSS}{GAUGE_CSS}{LAMP_CSS}{CSS}{SCORECARD_CSS}{DISCLOSURE_CSS}{TASK_AUDIT_CSS if audit else ''}</style></head><body><main class="au-page">
 <header class="au-header"><b class="au-brand">8Hats Lab</b>

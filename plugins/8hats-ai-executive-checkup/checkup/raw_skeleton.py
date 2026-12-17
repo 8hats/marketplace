@@ -10,7 +10,7 @@ import re
 LEGACY_SCHEMA = 'au-raw-skeleton-1'
 SCHEMA = 'au-raw-skeleton-2'
 # kimi (checkup-kimi-1): the observed_activity_v1 family key. FAMILIES are the values a session or task row may carry;
-# PROVIDERS are the fixed breakdown keys on the wire; kimi since the checkup-kimi-1 gate opened (Cabinet #506 deployed).
+# PROVIDERS are the fixed breakdown keys on the wire; kimi since the checkup-kimi-1 gate opened (the Cabinet has deployed it).
 PROVIDERS = ('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'other')
 FAMILIES = ('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'other')
 CLASSES = ('read', 'edit', 'bash', 'search', 'subagent', 'mcp', 'other')
@@ -268,7 +268,7 @@ def document(state, labels, *, domain_tasks=None, coverage=None):
             if not flags[-1] and labels.get(flags[0], {}).get('author', 'person') == 'person':
                 own[int(key)] = flags
         ignored = set(staged['ignored'])
-        # Exported session counts never default an unresolved author to the person (Codex r1 on #1867): a session
+        # Exported session counts never default an unresolved author to the person: a session
         # with an unlabelled, unconfirmed person-role turn has no human-turn count.
         sure = set(staged.get('confirmed_humans', ()))
         unresolved = any(labels.get(flags[0], {}).get('author') is None and pos not in sure for pos, flags in own.items())

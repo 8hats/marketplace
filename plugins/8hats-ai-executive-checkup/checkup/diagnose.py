@@ -227,7 +227,7 @@ def read_codex(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None)
     ignored = set()
     import paseo_author as pa
     # Both representations of a person's message belong to the logical turn, so the Paseo join decides before the
-    # reader picks event_msg or response_item (Codex r1 on #1867).
+    # reader picks event_msg or response_item.
     senders = pa.codex_turns(rows, lambda row: is_codex_user_item(row) or is_codex_user_event(row))
     for index, d in enumerate(rows):
         p = d.get('payload') or {}
@@ -238,7 +238,7 @@ def read_codex(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None)
             # a sub-agent's thread (e.g. the guardian auto-review, fed the parent's history as a user message) is not the person's
             sub = sub or p.get('parent_thread_id') or (isinstance(p.get('source'), dict) and 'subagent' in p['source'])
             # Automation (harness-reading HR-01/HR-06): exec runs whatever the originator, guardian reviews and spawned
-            # threads. Their user turns are known agent turns: never the person's, never unknown (Codex r2 on #1867).
+            # threads. Their user turns are known agent turns: never the person's, never unknown.
             automated = automated or bool(sub) or p.get('source') == 'exec' or origin in CODEX_AUTOMATION_ORIGINATORS \
                 or p.get('thread_source') in ('guardian_review', 'subagent')
             continue
@@ -285,7 +285,7 @@ def read_codex(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None)
         lookback = getattr(setup_counter, 'benchmark_lookback', None)
         since = getattr(setup_counter, 'benchmark_since', None)
         if lookback is not None and since is not None:
-            # The Codex overnight lookback is built here, after the per-turn join (Codex r2/r3 on #1867): one entry per
+            # The Codex overnight lookback is built here, after the per-turn join: one entry per
             # person message the reader itself would keep — the event copy when the rollout has one, else the user
             # response items — then the same attribution: automation and joined agent turns drop out, a typed join or
             # the provider's human mark is the person, anything else is unknown.
@@ -845,7 +845,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 if skew and stats is not None:
                     stats['clock_skew'] = True        # a warning only: the events are sorted just below
                     _warn(stats, 'clock_skew_sessions')
-                # source: the log file, in memory only; it keeps a session's identity across two reads (Codex r5 on #1867)
+                # source: the log file, in memory only; it keeps a session's identity across two reads
                 session = {'provider': prov, 'is_sdk': is_sdk, 'events': sorted(ev, key=lambda e: e[0]),
                            'clock_skew': skew, 'source': str(f)}
                 if counter is not None:
@@ -868,7 +868,7 @@ def _warn(stats, key):
 
 def _unread_until(stats, f):
     """The latest instant a skipped or partly read file could hold activity: its mtime ('unknown' when even that fails).
-    The days before it are partial in the daily buckets, never complete zeros (#1932 r1 P1)."""
+    The days before it are partial in the daily buckets, never complete zeros."""
     if stats is None or stats.get('unreadable_until') == 'unknown':
         return
     try:

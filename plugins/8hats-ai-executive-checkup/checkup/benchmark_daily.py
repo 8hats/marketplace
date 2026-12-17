@@ -448,7 +448,7 @@ def _build(state, labels, *, days, policy, role, calibrated, local_night=False, 
     from measurement_window import scan_loss
     bad_scan = scan_loss(dict(state, partial_dates=False))    # a lost store only; the cut window is per day below
     first = lo + timedelta(microseconds=1) if measurement and not measurement.half_open else lo
-    # #1932 r1 P1: a skipped or partly read file may hold activity on any day up to its mtime (every day when unknown):
+    # A skipped or partly read file may hold activity on any day up to its mtime (every day when unknown):
     # those days are partial, never complete zeros. The other days stay complete.
     until = state.get('unreadable_until')
     unread = (float('inf') if until == 'unknown' else datetime.fromisoformat(until).timestamp() if until else None)
@@ -825,7 +825,7 @@ def window_outcomes(state, task_log, dates, exact=None):
     rng = random.Random(_h('stratified-day-v1-ci90', sampling['eligible_n'], sampling['labelled_n'], *ordered))
     draws_y, draws_z = [], []
     for _ in range(BOOTSTRAP_REPS):
-        # Census dates (every unit drawn, k = K) have no sampling error and stay fixed (Codex r3 on #1882).
+        # Census dates (every unit drawn, k = K) have no sampling error and stay fixed.
         y, z = estimate({day: strata[day] if day in census else [rng.choice(strata[day]) for _ in strata[day]]
                          for day in ordered})
         draws_y.append(y)

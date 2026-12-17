@@ -834,7 +834,7 @@ def _valid_sampling(block, start, days):
             or not all(_telemetry_count(block[k]) for k in ('eligible_n', 'labelled_n', 'labelling_cap', 'labelled_dates'))
             or block['labelled_n'] > block['eligible_n']
             or (block['sampling'] == 'all') != (block['labelled_n'] == block['eligible_n'])
-            # The cap is a target for stratified-day-v1 (whole session-days, Codex r2 on #1882): labelled_n may pass it.
+            # The cap is a target for stratified-day-v1 (whole session-days): labelled_n may pass it.
             or (block['sampling'] != 'all' and block['labelled_n'] >= block['eligible_n'])
             or type(block['per_day']) is not list or len(block['per_day']) != days):
         return False

@@ -3,7 +3,9 @@
 The steps are in AGENT-INSTRUCTIONS.md. The code lives in diagnose.py and the modules next to it; this file only starts it.
 """
 import sys
-from pathlib import Path
+
+sys.dont_write_bytecode = True     # 7.25: no __pycache__ in the package folder, also when started without -B
+from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 

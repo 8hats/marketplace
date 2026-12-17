@@ -114,7 +114,7 @@ def for_package(pkg):
     coverage = (pkg.get('measures') or {}).get('coverage') or {}
     if full.get('window_days') != 14 or pkg.get('scan_reasons'):
         return None
-    # Every app's history must be read (SPEC-for-cabinet AI-DRIVER; lead 17.12): a partial or unreadable app history
+    # Every app's history must be read (Cabinet rule): a partial or unreadable app history
     # withholds the type, as in the basic report's data layer.
     history = pkg.get('assistant_history') or {}
     if any(isinstance(v, dict) and v.get('status') in ('partial', 'unreadable') for v in history.values()):

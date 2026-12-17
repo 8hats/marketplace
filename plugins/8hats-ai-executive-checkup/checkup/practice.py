@@ -27,7 +27,7 @@ MAX_CHARS = 65536
 # duration_s; grader A1-1 is implied by set A1 + rev 1), sent only for status 'scored' — an invalid output is left out,
 # never sent as zero. 'v1.1': the whole local block, grader and status included. grader and status always stay in
 # practice.json on this computer.
-PRACTICE_SHAPE = 'v1.1'      # Cabinet v1.1 live (#505, 16.12.2026); 'live-v1' for the older Cabinet
+PRACTICE_SHAPE = 'v1.1'      # Cabinet v1.1 live (16.12.2026); 'live-v1' for the older Cabinet
 LIVE_KEYS = ('rev', 'set', 'correct', 'assigned', 'passed', 'duration_s')
 MAX_DURATION_S = 86400
 # Parser policy A1-1 (frozen): a reply over MAX_CHARS characters is invalid before parsing; then one surrounding markdown

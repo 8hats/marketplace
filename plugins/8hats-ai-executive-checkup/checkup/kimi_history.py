@@ -183,7 +183,7 @@ def _visible(origin):
 
 
 # Event types this version recognises. An event of any other type is «unknown»: a file with events but none recognised is
-# unsupported, and recognised events beside unknown ones make the session partial (review r1 on #1909), never empty.
+# unsupported, and recognised events beside unknown ones make the session partial, never empty.
 LEGACY_TYPES = frozenset(('TurnBegin', 'TurnEnd', 'SteerInput', 'StepBegin', 'StepRetry', 'StepInterrupted', 'ContentPart',
                           'ToolCall', 'ToolCallPart', 'ToolResult', 'StatusUpdate', 'CompactionBegin', 'CompactionEnd',
                           'ApprovalRequest', 'ApprovalResponse', 'SubagentEvent'))

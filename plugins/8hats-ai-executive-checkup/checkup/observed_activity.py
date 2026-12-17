@@ -15,9 +15,9 @@ from datetime import datetime, time, timedelta
 import input_activity as ia
 
 KEY = 'observed_activity_v1'
-# Release gate (metrics lead, 16.12.2026). Off: the block is computed for the local package only; it is never offered,
+# Release gate (16.12.2026). Off: the block is computed for the local package only; it is never offered,
 # never written into the upload and any file carrying it fails the share check. On since Cabinet confirmed the consumer
-# live with the staff projection fix (Cabinet #503 on production).
+# live with the staff projection fix (on production).
 OBSERVED_UPLOAD = True
 # The private business breakdown stays null unless it is expressly authorized for upload.
 OBSERVED_BUSINESS = False
@@ -28,7 +28,7 @@ KEYS = ('rev', 'multi_app', 'five', 'tool_minutes', 'tool_multi', 'peak_minutes'
 DAY_ROWS = ('Session overlap', 'Across apps', 'Five or more sessions', 'Tool activity in two or more sessions',
             'After your input (10+ active minutes)')
 APPS = ('claude', 'codex', 'antigravity')               # Claude Code, Codex, Antigravity
-# Session-reader provider families (raw_skeleton_v1 'provider'). Kimi counts as its own family (metrics lead parity
+# Session-reader provider families (raw_skeleton_v1 'provider'). Kimi counts as its own family (parity,
 # 17.12); it has no slot in the three-slot `apps` of rev 1 and is never put under another slot.
 FAMILIES = frozenset(('claude', 'codex', 'antigravity', 'gemini', 'kimi'))
 MAX_DAY_MINUTES = 1500                                  # the longest local date (DST fall back plus margin)

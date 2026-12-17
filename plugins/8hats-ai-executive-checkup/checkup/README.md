@@ -22,7 +22,7 @@ sessions used, and keeps only the offset.
 
 ## Labelling
 Your own AI agent labels short excerpts of your messages with the worker model it names. The excerpts stay in the work
-folder and are deleted when the report is ready.
+folder and are deleted when the report is ready or the run ends.
 
 ## What it sends
 Nothing, unless at the end you say yes to sharing and approve the exact results file you are shown. Then you sign in to

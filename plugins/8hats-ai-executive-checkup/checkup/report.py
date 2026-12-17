@@ -97,7 +97,7 @@ T = {
         'pace': 'Pace, no better or worse: about {v} min of AI assistant work per task you kept, and {m7} min between your messages (median). Read them next to the share sent back.',
         'method_eyebrow': 'Not just metrics', 'method_h': 'How 8Hats raises your personal AI assistant',
         # skills too, and the subscription link instead of the price
-        # 7.9: the WhatsApp training is not built yet (agent-kit#6), so it is a
+        # the WhatsApp training is not built yet, so it is a
         # can-do on request; none of the three examples is installable today
         'method_skills': 'We can also build training packages for your work on request — for example, reading the WhatsApp messages you choose, keeping your conversations with people from every channel in one place, or finding new clients through outreach.',
         'method_details': 'Learn the details',
@@ -246,11 +246,11 @@ T['en'] = _en_quotes(T['en'])
 MONTHS = {'en': ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
           'ru': ['', '', '', '', '', '', '', '', '', '', '', '']}
 
-# 7.13: every colour, type size and space below comes from the design-system tokens,
+# 7.13: every colour, type size and space below comes from the design tokens,
 # inlined at report time from TOKENS_FILE, a copy of the design system's web tokens (8Hats Lab) at the pinned commit. Type sizes
 # use the product roles (--type-ui-*, --leading-ui-*), as the account's app kit (style B) does. No hex, rgb or pixel font size
 # here: the tests fail on any, and on a copy that differs from the pinned commit.
-DESIGN_SYSTEM_COMMIT = 'cd6eeba474053b62dc44a921a365dcf073da3518'   # 8hats/design-system origin/main, 26.11.2026
+DESIGN_SYSTEM_COMMIT = 'cd6eeba474053b62dc44a921a365dcf073da3518'   # the design system, 26.11.2026
 TOKENS_FILE = 'design-tokens.css'   # shipped in the package (build_package.COMMON)
 TYPE_ROLES = ('--type-ui-small', '--type-ui-body', '--type-ui-lede', '--type-ui-h3', '--type-ui-h2', '--type-ui-h1', '--type-ui-figure')
 
@@ -401,7 +401,7 @@ header .eyebrow{white-space:nowrap;letter-spacing:0}
 
 
 # Where the person stands, drawn as in the account. The levels and the marker follow
-# ai-native-app apps/assessment-web/src/lib/assessment-results/levels.ts and progress.ts (main b69b44a), so the memo and the
+# the account's own level table and progress marker, so the memo and the
 # account say the same.
 LEVELS = {'good': 'Good', 'between': 'Typical', 'attention': 'Needs attention', 'unknown': 'Not enough data yet', 'count': 'A count, no zone'}
 BANDS = {'M2': (.10, .25), 'M4': (.05, .15)}
@@ -583,9 +583,9 @@ def actions_needed(m):
 
 # 7.13: the short first screen (the mocks in feedback-wagner-2026-11-25). The old action cards and «Potential we see» left the page: the short screen
 # carries them («One thing to do today», «What you could win back»). The rest of the memo stays below as «All numbers».
-# 7.15 (the one-click import, the app pull request 179): both calls open the 8Hats account with this run's share file in the URL fragment (never sent to a
+# 7.15 (the one-click import): both calls open the 8Hats account with this run's share file in the URL fragment (never sent to a
 # server; nothing is saved before the person clicks Save there). The call button adds next=call: the account opens the calendar
-# itself, so the memo carries no calendar link. The contract: 8hats/ai-native-app#179 at be06149.
+# itself, so the memo carries no calendar link.
 # 7.15: the line under «Your results», one constant (neutral). The first mention
 # of the assistant on the page says «personal AI assistant». The title section's cap is 25 words.
 TITLE_LINE = ('These measures cover rework, claims of completion without proof, and time your AI assistant works on its own.')
@@ -632,7 +632,7 @@ S = {
     'one_for': 'Paste this to your AI assistant — it adds the rule to its standing instructions and confirms.',
     'wrap': 'Add this rule to your standing instructions (CLAUDE.md or AGENTS.md; in a chat app, your custom instructions) so you '
             'follow it in every session, then tell me where you saved it. The rule: ',
-    # variant 7 (too little data, mostly chat): the catalog's chat wrapper and lead, not the CLAUDE.md/AGENTS.md one (code review r1)
+    # variant 7 (too little data, mostly chat): the catalog's chat wrapper and lead, not the CLAUDE.md/AGENTS.md one
     'one_for_chat': 'Paste this to your AI assistant.',
     'wrap_chat': 'Save this rule in the standing instructions of the project you work in, not this Checkup folder (CLAUDE.md for '
                  'Claude Code, AGENTS.md for Codex), and tell me which file you used. The rule:\n\n',
@@ -664,7 +664,7 @@ S = {
                      'never your messages or file names.',
     'detail_upload_manual': 'Opens your 8Hats account, where you upload diagnostic-share.json from the folder on the computer where '
                             'the Checkup ran.',   # a file too long for a link (decision 6)
-    # code review r1: an example memo (build_package --example) has no share file of the reader's
+    # an example memo (build_package --example) has no share file of the reader's
     'call_example': 'This is an example. Run the Checkup on your own computer to get your results and book the call from your '
                     'account.',
     'call_plain': 'You book it in your free 8Hats account.', 'detail_upload_plain': 'Opens your 8Hats account.',
@@ -684,7 +684,7 @@ SAME_STEP = {'M4': ('Give your AI assistant a standing rule: no “done”', 'Yo
 
 
 def short_window(start, end):
-    """«27 Oct – 26 Nov 2026», as in the approved mock (one line on a phone). 7.15 (code review r1): the end year only, also when
+    """«27 Oct – 26 Nov 2026», as in the approved mock (one line on a phone). 7.15: the end year only, also when
     the window crosses New Year («20 Dec – 19 Jan 2026»), so the title section never grows past its cap of 25 words."""
     a, b = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
     mon = lambda d: MONTHS['en'][d.month - 1][:3]
@@ -929,7 +929,7 @@ def calls_html(share=None, example=False, results_url=None, *, pkg=None):
     esc = html.escape
     call_text = S['call_example'] if example and share is None else 'Pick a time in the calendar. No account needed. Booking sends none of your Checkup data.'
     # 7.22: the upload line names the file, where it is and what it holds; a memo
-    # without a share file of this run (the package's example, code review r1) keeps the 7.21 line, which names no file
+    # without a share file of this run (the package's example) keeps the 7.21 line, which names no file
     upload_text = ('Your results are in your 8Hats account.' if results_url else
                    'Optional, with a free account.' if example else
                    'Optional. Free account. Counts, dates, versions, setup. Nothing is sent until you ask your AI assistant to send it.')
@@ -1271,7 +1271,7 @@ def build(pkg, lang='en', share_bytes=None, example=False):
                      f"<div class=\"notes\"><h3 class=\"eyebrow\">{esc(t['notes_h'])}</h3>{notes_html}</div>"
                      f"<h2>{esc(t['more_h'])}</h2><p>{esc(t['more'])}</p>"
                      f"<p class=\"offer\">{esc(t['offer'])} <a href=\"mailto:{CONTACT}\">{CONTACT}</a></p>")
-    meta = f'<meta name="design-system" content="8hats/design-system@{DESIGN_SYSTEM_COMMIT}">'
+    meta = f'<meta name="design-system" content="8Hats Lab design system {DESIGN_SYSTEM_COMMIT}">'
     style = f"<style>{fonts}{design_tokens()}{CSS}{SHORT_CSS if v6 else ''}</style>"
     if v6:   # 7.13: the short first screen, then everything else of the memo under «All numbers»
         return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

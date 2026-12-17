@@ -13,7 +13,7 @@ CONFIRMED = frozenset((
     ('claude-code', 'moonshot'),      # Claude Code on a Kimi Code subscription (checkup-kimi-2)
     ('codex', 'openai'),
     ('antigravity', 'google'),
-    ('antigravity', 'anthropic'),     # Antigravity with a Claude model (lead update 5, 17.12)
+    ('antigravity', 'anthropic'),     # Antigravity with a Claude model
     ('gemini-cli', 'google'),
     ('kimi-code', 'moonshot'),
 ))

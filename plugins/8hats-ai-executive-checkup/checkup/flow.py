@@ -73,7 +73,7 @@ VERSION_717 = '2026-12-05-7.17'  # 7.17: setup.computer — what is installed on
 VERSION_716 = '2026-12-04-7.16'  # 7.16: the memo in the app's side panel with a clickable link; first words and a time estimate; share file shape as 7.10
 VERSION_715 = '2026-12-03-7.15'  # 7.15: a one-paragraph start and the locked memo structure; share file shape as 7.10
 VERSION_714 = '2026-12-02-7.14'  # 7.14: three first-screen text fixes from the 7.13 persona read-back; share file shape as 7.10
-VERSION_713 = '2026-12-01-7.13'  # 7.13: the short memo on design-system tokens; share file shape as 7.10
+VERSION_713 = '2026-12-01-7.13'  # 7.13: the short memo on design tokens; share file shape as 7.10
 VERSION_712 = '2026-11-30-7.12'  # 7.12: upload by the person's 8Hats key when present; share file shape as 7.10
 VERSION_711 = '2026-11-29-7.11'  # 7.11: a quiet run; share file shape as 7.10
 VERSION_710 = '2026-11-28-7.10'  # 7.8: the optional work_potential block for the account (Q12i/Q12k). Minor names
@@ -112,11 +112,7 @@ HANDOFF_TTL_NS = 30 * 60 * 10**9
 HANDOFF_PRE_REPORT_TTL_NS = 2 * 3600 * 10**9
 UPLOADED_FILE = 'uploaded.json'     # in checkup-out: the upload went through (measurement, results page); no secret
 LINK_RESULT_FILE = 'link-result.json'   # in checkup-out: the last link / upload outcome (code, state or error, time); no secret
-UNCERTAIN_FILE = 'upload-uncertain.json'   # in checkup-out (7.12 review r1): a key upload whose outcome is unknown (time, sha256)
-KEY_ROUTE_FILE = 'key-route.json'   # in checkup-out (7.12): 8Hats refused the upload by the person's key (why, when); never the key
-# 7.12: the person's 8Hats key, as the training package stores it (agent-kit: key_path, read_key, KEY_RE):
-# $EIGHTHATS_KIT_HOME/agent-key, else ~/.8hats-kit/agent-key. Read only there; never printed, written or put in any file.
-KIT_KEY_RE = re.compile(r'^ak_8hats_[A-Za-z0-9_-]{8,200}$')
+UNCERTAIN_FILE = 'upload-uncertain.json'   # in checkup-out: an upload whose outcome is unknown (time, sha256)
 DEVICE_AUTH_FILE = 'device-auth.json'
 DEVICE_PUSH_KEY_FILE = 'device-push-key.json'
 DEVICE_PUSH_KEY_LOCK = 'device-push-key.lock'
@@ -126,7 +122,7 @@ MAX_DIAGNOSTIC_BYTES = 1_048_576
 
 
 def _link_result(out, code, **kw):
-    """Keep what the app last answered about the one-time link, so next can lead on from it (code review P2 r1)."""
+    """Keep what the app last answered about the one-time link, so next can lead on from it."""
     rec = dict(code=code, at=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'), **kw)
     (Path(out) / LINK_RESULT_FILE).write_text(json.dumps(rec), encoding='utf-8')
     if kw.get('state') in ('cancelled', 'expired') or kw.get('error') in ('cancelled', 'expired', 'not_found'):
@@ -239,7 +235,7 @@ def _gate(out, *steps, work=None):
         sys.exit('This run has stopped. Nothing was sent by this command.')
     for step in steps:
         if answered(out, step) != 'yes':
-            nxt = _cmd(work, out, 'next') if work else f'python3 {_q(HERE / "checkup.py")} next'
+            nxt = _cmd(work, out, 'next') if work else f'python3 -B {_q(HERE / "checkup.py")} next'
             sys.exit(f'not yet: the person has not said yes to «{step}». Run {nxt}. Nothing was sent.')
 
 
@@ -258,7 +254,7 @@ def detect_agent(env=None):
 
 def sdk_host(env=None):
     env = os.environ if env is None else env
-    return env.get('CLAUDE_CODE_ENTRYPOINT') in d.SDK_CLAUDE or bool(env.get('PASEO_AGENT_ID'))   # review r3 P3: not any PASEO_*
+    return env.get('CLAUDE_CODE_ENTRYPOINT') in d.SDK_CLAUDE or bool(env.get('PASEO_AGENT_ID'))   # not any PASEO_*
 
 
 def history_problem(unreadable):
@@ -356,7 +352,7 @@ def resolve_tz(spec):
         name = _local_zone_name()
         if name:
             return None, name
-        offset = dt.datetime.now().astimezone().utcoffset()   # review r3 P3: the system converts each timestamp (keeps DST)
+        offset = dt.datetime.now().astimezone().utcoffset()   # the system converts each timestamp (keeps DST)
         return None, _offset_label(offset)
     s = re.sub(r'^(posix|right)/', '', spec.strip())
     if s.upper() in ('UTC', 'GMT', 'Z'):
@@ -819,8 +815,8 @@ lines written by 8Hats; label them like any other.
    Start the worker with BOTH parameters: in Claude Code `model: "sonnet"` and `effort: "medium"` (this instruction
    explicitly requests medium effort), and name the effort you actually passed in that line.
    The same model and effort label the calibration and every batch; never the parent model in its place.
-4. Run `python3 {diagnose} status --work {work} --out {out}`. Redo only the batches it lists, until it says «all labelled».
-5. Then run `python3 {diagnose} next --work {work} --out {out}`: it says what comes next.
+4. Run `python3 -B {diagnose} status --work {work} --out {out}`. Redo only the batches it lists, until it says «all labelled».
+5. Then run `python3 -B {diagnose} next --work {work} --out {out}`: it says what comes next.
 
 In these commands `python3` stands for the Python command that ran `prepare` (on Windows often `py` or `python`).
 
@@ -862,7 +858,7 @@ def shell_for(work=None, env=None, platform=None):
 
 def recorded_agent(work, out, flag=None):
     """The agent of this run: the --agent given now, else the one the run recorded (its batches, its preview, the person's
-    answer); None when nothing is recorded yet and only the environment can tell (code review P2 r3)."""
+    answer); None when nothing is recorded yet and only the environment can tell."""
     if flag:
         return flag
     agent = (_try_json(Path(work) / 'state.json') or {}).get('agent')     # the batches: final for this run
@@ -899,7 +895,7 @@ def _q(p, shell=None):
 
 def _cmd(work, out, *args):
     """A command line to print: this package, both run folders, quoted for the run's shell (steps.cmd). Every command but next
-    refuses to run without both folders, so every printed one carries them (P7 code review r1)."""
+    refuses to run without both folders, so every printed one carries them."""
     import steps
     return steps.cmd(Path(work).resolve(), Path(out).resolve(), *args)
 
@@ -975,7 +971,7 @@ def _label_sample(items, sessions, tz=None, seed=''):
     SAMPLE_UNIT_MAX items when longer, before the draw). Each date d with K_d session-days chooses
     k_d = max(2, round(quota_d / mean session-day size)), at most K_d, up front, draws them by simple random sampling
     without replacement in an order seeded from the run, and labels them fully, so every session-day of d has inclusion
-    probability exactly k_d / K_d (Codex r2 on #1882); a date with one session-day takes it with certainty.
+    probability exactly k_d / K_d; a date with one session-day takes it with certainty.
     benchmark_daily.window_outcomes weights by K_d / k_d. The cap is a target: the overshoot is small and recorded. Each
     chosen session-day also labels the next eligible item of its session (its closer), which carries the outcome of its
     last task. Never newest-first. Returns (selected items in chronological order, per-session first labelled event or
@@ -1106,7 +1102,7 @@ def _mark_omitted(staged_sessions, sessions, all_items, its):
 
 
 def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts):
-    """The Share-4 counters' own continuous read (Codex r1-r3 on #1867).
+    """The Share-4 counters' own continuous read.
 
     The counters cover the 14 completed UTC days before the scan end, which begin before the local window. They are
     built from one read of [first UTC day, scan end] and keep every session and day that read scans, whatever the
@@ -1127,7 +1123,7 @@ def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_start
     stats = {}
     wide = d.read_sessions(Path(a.home), start, hi, False, a.include_sdk, providers=providers, stats=stats,
                            keep_text=True)
-    # One-to-one matching (Codex r4 and r5 on #1867): both reads carry the log file each session came from (in memory
+    # One-to-one matching: both reads carry the log file each session came from (in memory
     # only), so a crossing session is matched to the run copy read from the same file, never to another session with the
     # same event times and roles. Only sessions without a source fall back to the session id, then to times and roles;
     # every run session is consumed at most once.
@@ -1378,7 +1374,7 @@ def cmd_prepare(a):
           + (f"; first, a check of the labelling on {_n(len(cal_keys[0]), 'line')} written by 8Hats" if cal_keys else ''))
     if info['sdk_sessions'] and not a.include_sdk:
         print(f"not counted: {_n(info['sdk_sessions'], 'session')} run through the Agent SDK")
-    print(f'next: run python3 {_q(HERE / "checkup.py")} next --work {_q(work)} --out {_q(out)}')
+    print(f'next: run python3 -B {_q(HERE / "checkup.py")} next --work {_q(work)} --out {_q(out)}')
 
 
 def _batch_problem(want, lines):
@@ -1422,7 +1418,7 @@ def load_labels(work, state):
     labels, problems = {}, {}
     for name in state['batches']:
         units = work / 'units' / name
-        if not units.exists():                # code review P1 r1: a lost batch must not pass as labelled
+        if not units.exists():                # a lost batch must not pass as labelled
             problems[name] = (f'the batch file units/{name} is missing, so its lines cannot be labelled: delete this work folder '
                               'and run prepare again')
             continue
@@ -1450,7 +1446,7 @@ def load_labels(work, state):
 KIMI_MODELS = ('kimi-k2.5', 'kimi-k2.6', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed')
 WORKER_MODELS = {'claude-code': ('claude-sonnet-',), 'codex': ('gpt-6.2-sol',), 'kimi-code': KIMI_MODELS}
 KIMI_WORKER_HINT = 'on a Kimi Code subscription, the Kimi model it is set to: k3.1-pro or kimi-for-coding'
-# Wire hold (checkup-kimi-2): lifted 17.12. Cabinet #518 is live and accepts
+# Wire hold (checkup-kimi-2): lifted 17.12. The Cabinet is live and accepts
 # every id of KIMI_MODELS (also with `[1m]`) for product `claude-code`; an unknown id becomes `other` there and is never
 # refused. So every Kimi id leaves the machine as itself. The empty tuple is kept as the one switch should a hold return.
 KIMI_WIRE_HOLD = ()
@@ -1458,6 +1454,9 @@ LABEL_MODELS = ('gpt-6.2-sol', 'gpt-6-luna')
 LABELLER_UNAVAILABLE = 'unavailable'
 NO_WORKER = ('The labelling model could not be used, so the estimates that need labels (tasks, outcomes and the '
              'labelled measures) are unavailable for this run. No labels were made up.')
+#
+SCAN_ONLY_REASON = ('No labelling model was available, so the estimates that need labels are not shown. '
+                    'The other readings come from the scan.')   # read by au_report.scan_banner
 
 
 def _labeller_line(work):
@@ -1616,7 +1615,7 @@ def work_potential(state, sessions, items, labels, reliable):
         tasks = d.tasks_of(items, own)
         tasks_count = len(tasks)
         affected = sum(any(label['kind'] in ('sent_back', 'took_over') for label in task) for task in tasks)
-    # half-up rounding, as JavaScript's Math.round in the memo's calculator and the account (code review r3 P1)
+    # half-up rounding, as JavaScript's Math.round in the memo's calculator and the account
     half_up = lambda x, nd=0: math.floor(x * 10 ** nd + 0.5) / 10 ** nd
     effective_days = days
     sampling = state.get('label_sampling') or {}
@@ -1662,10 +1661,13 @@ def cmd_report(a):
     answers = steps.answers(a.out)
     au_run.require_ratings(answers)
     state = _state(work)
-    if labeller_unavailable(work) and not state.get('setup_only'):      # E17: next offers a problem report instead
+    # 7.25 scan-only: no labelling worker. The run still ends with a report from the scan; every reading that needs labels
+    # stays unavailable (null, never a made-up zero) and the stage is recorded for our analysis.
+    scan_only = labeller_unavailable(work) and not state.get('setup_only')
+    if scan_only:
         _rr('stage', work, 'label', 'skipped:no_worker')
         _rr('calibration', work, 'none')
-        sys.exit(NO_WORKER + ' Nothing was sent.')
+        print(NO_WORKER + ' The report shows the scan results.')
     if not (work / 'units').exists():
         if getattr(a, 'benchmark_role', None):
             import benchmark_daily
@@ -1686,19 +1688,19 @@ def cmd_report(a):
             print('Benchmark role confirmed in the local export.')
             return 0
         sys.exit('the text was already deleted: this run has been reported; see the output folder')
-    cal = calibration_result(work, state)
+    cal = None if scan_only else calibration_result(work, state)
     if cal is not None and not cal.get('passed'):  # spec v2 step 5a: no numbers from a labelling that failed its check
         _rr('stage', work, 'label', 'failed:batches_incomplete' if cal.get('pending') else 'failed:calibration_failed')
         sys.exit('not reported: ' + (f"label {cal['pending']} first ({cal['problem']})" if cal.get('pending') else
                  "the labelling check before the batches did not pass twice, so the numbers would not be comparable") +
                  '. Run ' + _cmd(work, a.out, 'next') + '. Nothing was sent.')
-    all_labels, problems = load_labels(work, state)
+    all_labels, problems = ({}, {}) if scan_only else load_labels(work, state)
     if problems:                              # finding 14: no memo from part of the labels, and the batches stay to fix them
         _rr('stage', work, 'label', 'failed:batches_incomplete')
         sys.exit('not reported, nothing deleted: ' + '; '.join(f'{k}: {v}' for k, v in sorted(problems.items()))
                  + ' — redo those batches as TASK.md says, then run status and report again')
     lab = labeller(work)
-    if not lab and not state.get('setup_only'):       # E10
+    if not lab and not state.get('setup_only') and not scan_only:       # E10
         _rr('stage', work, 'label', 'failed:no_known_model')
         sys.exit('labels/LABELLER.txt ' + labeller_problem(_labeller_line(work)) + ': write one line with your product and '
                  'the worker model, then run report again')
@@ -1794,7 +1796,7 @@ def cmd_report(a):
         pkg['control'] = control
         pkg['quality'] = 'provisional' if not check['passed'] or drift else 'ok'
         pkg['drift'] = drift
-    if state.get('setup_only'):
+    if state.get('setup_only') or scan_only:
         pkg.update(calibration={'pair': 0, 'pair_of': 0, 'retry': 0}, control=control)
     pkg['work_potential'] = work_potential(state, sessions, its, labels,
                                             complete and check['passed'] and not drift)
@@ -1823,7 +1825,9 @@ def cmd_report(a):
         reasons.append('Some history records could not be read.')
     if state.get('partial_dates'):
         reasons.append('The selected window or a session crosses a measurement boundary.')
-    if missing:
+    if scan_only:
+        reasons.append(SCAN_ONLY_REASON)
+    elif missing:
         reasons.append('Some messages are missing labels.')
     if reasons:
         pkg.update(quality='provisional', incomplete_coverage=True, scan_reasons=reasons)
@@ -1903,8 +1907,9 @@ def cmd_report(a):
     pending_handoff = None if regenerating else active_handoff(out)
     # 7.15: the memo's two calls carry the share file's own bytes (the one-click import), so it is made after the file
     d.report_html(report_context(pkg, work, out), out / 'report.html', a.lang, (out / 'diagnostic-share.json').read_bytes())
-    _rr('stage', work, 'label', 'skipped:setup_only' if state.get('setup_only') else 'ok')
-    _rr('calibration', work, 'none' if state.get('setup_only') else
+    _rr('stage', work, 'label', 'skipped:setup_only' if state.get('setup_only') else
+        'skipped:no_worker' if scan_only else 'ok')        # 7.25 scan-only: kind stays 'full' (closed KINDS), the stage tells
+    _rr('calibration', work, 'none' if state.get('setup_only') or scan_only else
         'verified' if check['passed'] and (cal is None or cal.get('passed')) else 'unverified')
     _rr('stage', work, 'build', 'ok')
     _rr('finish', work, out, 'setup_only' if state.get('setup_only') else 'full', TOOL_VERSION)
@@ -1941,8 +1946,8 @@ def cmd_report(a):
         else:
             (out / HANDOFF_FILE).unlink(missing_ok=True)
     steps.write_next_steps(out)
+    shutil.rmtree(work / 'units', ignore_errors=True)     # directory edition: on every route
     if not a.keep_text:
-        shutil.rmtree(work / 'units', ignore_errors=True)
         au_run.clean(work, out, state, answers, ANSWERS_FILE)
     print(report_completion(out / 'report.html'))
     return 0
@@ -1951,7 +1956,7 @@ def cmd_report(a):
 def cmd_choose(a):
     """The number the person chooses to watch: one of two the diagnostic counts, or their own measure.
     It goes into the memo; the file for the detailed report gets only its fixed code."""
-    if a.carry_forward and a.choice not in CHOICES_V8:      # review code-r1: A_works_on_own is a valid stored choice in v8
+    if a.carry_forward and a.choice not in CHOICES_V8:      # A_works_on_own is a valid stored choice in v8
         print(f'The stored choice {a.choice} is no longer offered.')
         return 0
     out = Path(a.out).resolve()
@@ -2048,7 +2053,7 @@ REPORT_READY = {
     False: 'Your report is ready. Open it here: [Open your report]({link})',
 }
 REPORT_READY_SIGNS = 'It shows your five dials and the #1 rule to add first. '
-REPORT_READY_LOCAL = 'Nothing has been uploaded to 8Hats.'   # texts2 r1
+REPORT_READY_LOCAL = 'Nothing has been uploaded to 8Hats.'
 
 
 def report_ready(path, opened, signs=False):
@@ -2123,7 +2128,7 @@ def check_result(out):
 # share-check: the option 2 file must match this schema exactly — known keys, known nesting, known value types. Unknown
 # keys or text in any other place fail the check.
 NUM, INT, BOOL = 'num', 'int', 'bool'
-INT_REQ = 'int!'   # an integer that may not be null (7.8 work_potential; review code-r1)
+INT_REQ = 'int!'   # an integer that may not be null (7.8 work_potential)
 MEASURE_FIELDS = {'numerator': INT, 'denominator': INT, 'share': NUM, 'ci95': 'ci', 'enough': BOOL, 'median_minutes': NUM,
                   'longest_minutes': NUM, 'count': INT, 'accepted': INT, 'settled': INT, 'agent_active_minutes_total': NUM,
                   'tokens_total': INT, 'agent_active_minutes_per_settled': NUM, 'labelled': INT, 'items': INT, 'complete': BOOL,
@@ -2307,7 +2312,7 @@ def check_share(obj, schema=None, path='', problems=None):
             total = obj.get('monthly_minutes')
             if isinstance(total, (int, float)) and not isinstance(total, bool) and not setup.numeric(total):
                 invalid('monthly_minutes')
-            nights = obj.get('nights')     # code review r4: night counts non-negative, observed ≤ complete
+            nights = obj.get('nights')     # night counts non-negative, observed ≤ complete
             if isinstance(nights, dict):
                 obs, comp = nights.get('observed'), nights.get('complete')
                 for key, value in (('observed', obs), ('complete', comp)):
@@ -2403,7 +2408,7 @@ SETUP_GROUPS = (('which AI assistant and where you run it', ('agent', 'surfaces'
                 ('settings such as permission mode and sandbox', ('permission_modes', 'sandbox')),
                 ("this computer: the operating system and processor type, which of Git, GitHub CLI, GitLab CLI, Python and\n"
                  "    Node.js are installed and their version numbers, whether Claude Code and Codex are installed, and yes/no for a\n"
-                 "    GitHub CLI sign-in and an HTTPS proxy", ('computer',)))   # 7.17 (review r1: assistants without versions)
+                 "    GitHub CLI sign-in and an HTTPS proxy", ('computer',)))   # 7.17
 
 
 def setup_bullet(obj):
@@ -2467,7 +2472,7 @@ now; you can also delete them there. The run is saved as a measurement point: th
 Run the Checkup again in two weeks: your account compares runs two weeks apart and shows how your numbers changed.
 If you would rather not, there are two other ways:
   - open {app} to upload this file: {path}
-    diagnostic-share.json is the single numbers-only file Cabinet needs. I can reveal it in Finder or Explorer.
+    diagnostic-share.json is the single numbers-only file your 8Hats account needs. I can reveal it in Finder or Explorer.
   - or send the email below with this file attached: copy it into a new email in your mail program, attach the file,
     check it and send it yourself; then we reply by email with a more detailed report, free of charge.
 
@@ -2475,7 +2480,7 @@ Emailing the file does not skip the account: we reply to the same address with a
 in your 8Hats account once you sign in with that email.
 ---------- email to copy ----------
 To: {to}
-Subject: 8Hats Checkup — detailed report
+Subject: 8Hats AI Executive Checkup — detailed report
 Attachment: diagnostic-share.json
 
 Hello 8Hats team,
@@ -2599,7 +2604,7 @@ def cmd_share_check(a):
     if problems and a.work and Path(a.work).is_dir():      # E11/E20: next offers the problem report instead; never a new folder
         _rr('stage', a.work, 'build', 'failed:share_check_failed')
     if preview:
-        if problems:      # review r1 P1: kept as a failed check, so next offers the problem report (owner: finish the path)
+        if problems:      # kept as a failed check, so next offers the problem report (owner: finish the path)
             (f.parent / CHECKED_FILE).unlink(missing_ok=True)
             (f.parent / CHECK_RAN_FILE).write_text(json.dumps({'sha256': hashlib.sha256(data).hexdigest(), 'passed': False}),
                                                    encoding='utf-8')
@@ -2695,7 +2700,7 @@ def manual_upload_file(out, lang='en'):
     if lang == 'ru':
         return ('')
     return (f'File: {path}\n'
-            'diagnostic-share.json is the single numbers-only file Cabinet needs. '
+            'diagnostic-share.json is the single numbers-only file your 8Hats account needs. '
             'I can reveal it in Finder or Explorer.')
 
 
@@ -2731,11 +2736,11 @@ def _device_base():
 
 def _same_origin(url, base):
     if not isinstance(url, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
-        return False            # review r5: urlsplit drops tabs and newlines silently; never accept them
+        return False            # urlsplit drops tabs and newlines silently; never accept them
     try:
-        url.encode('utf-8')     # review r5: an unpaired surrogate is not an address
+        url.encode('utf-8')     # an unpaired surrogate is not an address
         u, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(base)
-    except (ValueError, UnicodeError):   # review r4/r5: an unparseable address is simply not ours
+    except (ValueError, UnicodeError):   # an unparseable address is simply not ours
         return False
     return u.scheme == b.scheme and u.netloc == b.netloc
 
@@ -2772,8 +2777,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _call(method, url, body=None, secret=None, raw=None, headers=None, content_type=None):
-    """One request to the 8Hats app: (HTTP status or None, the JSON answer as a dict). No retries. raw: bytes sent as they are
-    (7.12: the checked file itself, for the upload by key)."""
+    """One request to the 8Hats app: (HTTP status or None, the JSON answer as a dict). No retries. raw: bytes sent as they are."""
     data = raw if raw is not None else None if body is None else json.dumps(body).encode('utf-8')
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header('Accept', 'application/json')
@@ -2790,7 +2794,7 @@ def _call(method, url, body=None, secret=None, raw=None, headers=None, content_t
             status, headers = r.status, r.headers
             try:
                 answer = r.read()
-            except (http.client.HTTPException, OSError, ValueError) as e:     # 7.12 review r2: the answer broke off after sending
+            except (http.client.HTTPException, OSError, ValueError) as e:     # the answer broke off after sending
                 return None, {'error': 'network', 'detail': f'the answer broke off: {e!r}', 'before_send': False}
     except urllib.error.HTTPError as e:
         status, headers = e.code, e.headers
@@ -2800,7 +2804,7 @@ def _call(method, url, body=None, secret=None, raw=None, headers=None, content_t
             answer = b''
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:     # no network, TLS, timeout
         why = getattr(e, 'reason', e)
-        # 7.12 review r1: only failures that certainly come before the request leaves count as «not sent»; a timeout or a
+        # only failures that certainly come before the request leaves count as «not sent»; a timeout or a
         # dropped connection may come after the server received it
         before = isinstance(why, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError, ValueError))
         return None, {'error': 'network', 'detail': str(why), 'before_send': before}
@@ -3054,12 +3058,12 @@ def _device_token(base):
     token = rec.get('token')
     if not _valid_device_token(token):
         return None
-    # Cabinet #499: a token is bind-only until device/bind succeeded; an unbound token is never used for uploads.
+    # Cabinet rule: a token is bind-only until device/bind succeeded; an unbound token is never used for uploads.
     import device_key
     stored = rec.get('machine_fingerprint')
     if not device_key.valid_fingerprint(stored) or device_key.machine_fingerprint(rec.get('account_salt')) != stored:
         return None
-    # every request after bind is signed with the machine key (Cabinet #499 machine proof): no key, no token
+    # every request after bind is signed with the machine key (Cabinet machine proof): no key, no token
     if device_key.decode32(rec.get('signing_seed')) is None or not _valid_device_id(rec.get('device_id')):
         return None
     return token
@@ -3070,7 +3074,7 @@ def _valid_device_id(value):
 
 
 def _device_proof(method, url, body, idempotency_key=''):
-    """The X-8Hats-* machine proof for one request with the bound device token (Cabinet #499 machine-proof.ts), or None
+    """The X-8Hats-* machine proof for one request with the bound device token (Cabinet machine proof), or None
     when device.json has no usable machine key."""
     import device_key
     rec = setup.read_device()
@@ -3082,7 +3086,7 @@ def _device_proof(method, url, body, idempotency_key=''):
     return device_key.proof_headers(seed, method, url, body, device_id, fp, idempotency_key)
 
 
-DEVICE_SCOPES = ('diagnostics:write', 'packages:read', 'cross_validate:run')
+DEVICE_SCOPES = ('diagnostics:write', 'packages:read')
 MACHINE_PROOF_NEXT = 'Signing in again does not fix this, so no new sign-in was started.'
 
 
@@ -3106,7 +3110,7 @@ def _save_device_token(base, token, *, scopes=None, device_id=None, account_salt
 
 def _replace_link(base, r):
     """The Cabinet's /connect?replace=<id> page from a 409 replace_required answer, as a full URL on `base`, or None.
-    Cabinet #499 sends replace_path (relative); its hotfix adds replace_url (absolute), which is read first."""
+    The Cabinet sends replace_path (relative); its hotfix adds replace_url (absolute), which is read first."""
     for key in ('replace_url', 'replace_path', 'url', 'connect_url', 'next'):
         value = r.get(key) if isinstance(r, dict) else None
         if isinstance(value, str):
@@ -3120,7 +3124,7 @@ def _replace_link(base, r):
 
 
 REPLACE_FILE = 'device-replace.json'      # private, in out: the replace page, the code and when the 10-minute wait began
-REPLACE_SECONDS, REPLACE_STEP = 600, 5    # UPDATE 6 (Cabinet root cause 17.12): wait for Replace, then keep the report local
+REPLACE_SECONDS, REPLACE_STEP = 600, 5    # wait for Replace, then keep the report local
 
 
 def _replace_state(out):
@@ -3144,7 +3148,7 @@ def replace_say(url):
 
 
 def _replace_wait(a, out, st, *, first=False):
-    """UPDATE 6: a 409 replace_required does not end the run. Show the replace page, then retry device/bind with the
+    """A 409 replace_required does not end the run. Show the replace page, then retry device/bind with the
     SAME sign-in token (the Cabinet answers an idempotent 200 once the person clicked Replace), every REPLACE_STEP
     seconds, for at most REPLACE_SECONDS from the first 409. On timeout nothing is sent, the report stays local and the
     run report counts replace_pending."""
@@ -3203,7 +3207,7 @@ def _device_bind(base, token):
     fp = device_key.machine_fingerprint(doc.get('account_salt'))
     if fp is None:
         return ('failed', {'error': 'no_machine_fingerprint'})
-    # review r1 P1: a retry after replace_required must send the SAME public key (Cabinet's idempotent 200 compares it;
+    # a retry after replace_required must send the SAME public key (Cabinet's idempotent 200 compares it;
     # a new key gives 409 binding_changed), so the key of the first bind is kept in the private device file until bound
     seed = device_key.decode32(doc.get('bind_seed')) if isinstance(doc.get('bind_seed'), str) else None
     seed = seed if seed is not None and len(seed) == 32 else os.urandom(32)
@@ -3224,7 +3228,7 @@ def _device_bind(base, token):
         return ('failed', {'status': status, **(r if isinstance(r, dict) else {})})
     doc.pop('bind_seed', None)
     doc.update(machine_fingerprint=fp, signing_seed=device_key.encode(seed))
-    # Cabinet #499: a known machine attaches the sign-in to its EXISTING device, whose id the bind answer gives;
+    # Cabinet rule: a known machine attaches the sign-in to its EXISTING device, whose id the bind answer gives;
     # the machine proof must name that id (the sign-in row from device/token is closed).
     if isinstance(r, dict) and _valid_device_id(r.get('device_id')):
         doc['device_id'] = r['device_id']
@@ -3311,7 +3315,7 @@ def _device_metadata(payload_obj):
         'scopes': list(DEVICE_SCOPES),
         'device_label': device_label,
         'diagnostic_format': fmt,
-        'device_bind': True,                 # Cabinet #499: the token is bind-only until POST device/bind
+        'device_bind': True,                 # Cabinet rule: the token is bind-only until POST device/bind
     }
     if os_val:
         meta['os'] = os_val
@@ -3512,7 +3516,7 @@ def cmd_link(a):
                 print('expired: the device code expired. Run link again if the person still wants to share.')
                 _link_result(out, dst['user_code'], state='expired', route='agent-device')
                 return 1
-            if outcome == 'replace_required':       # UPDATE 6: wait for Replace with the same token, no new sign-in
+            if outcome == 'replace_required':       # wait for Replace with the same token, no new sign-in
                 rst = {'base': base, 'url': info, 'user_code': dst['user_code'],
                        'started': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
                 _write_private(out / REPLACE_FILE, rst)
@@ -3606,33 +3610,6 @@ def cmd_link(a):
     return 0
 
 
-def _kit_key():
-    """Directory edition: keys already on this computer are never looked for or used; the person signs in explicitly."""
-    return None
-
-
-def key_route(out):
-    """7.12: the upload can go by the person's 8Hats key: a key is on this computer and 8Hats has not refused it in this run."""
-    return _kit_key() is not None and not (Path(out) / KEY_ROUTE_FILE).exists()
-
-
-FALLBACK = 'next, the 8Hats page opens instead, where the person signs in and clicks Allow.'
-
-
-def _key_refused(out, why, sent=False):
-    """8Hats will not take the file by this key: say so in one sentence and record it, so `next` takes the link path."""
-    gone = '8Hats did not keep the file' if sent else 'nothing was sent'
-    said = {'consent': ("the person's 8Hats account does not allow uploads from their AI assistant (the permission to save "
-                        f'Checkups from it is off), so {gone}; '),
-            'invalid_key': f'8Hats did not accept the 8Hats key on this computer (it may have been revoked), so {gone}; ',
-            'no_account': f'8Hats found no account for the 8Hats key on this computer, so {gone}; '}
-    print(said.get(why, f'8Hats did not let the 8Hats key on this computer upload to the account, so {gone}; ') + FALLBACK)
-    rec = {'refused': why, 'at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
-    (Path(out) / KEY_ROUTE_FILE).write_text(json.dumps(rec), encoding='utf-8')
-    (Path(out) / LINK_RESULT_FILE).unlink(missing_ok=True)
-    return 0
-
-
 FREE_LIMIT_ERRORS = ('free_monthly_limit', 'free_limit')
 
 
@@ -3650,57 +3627,6 @@ def _free_limit_message(response):
     return 'You have already used your free Checkup upload for the current 14-day window.'
 
 
-def _refusal(status, r):
-    """Why a 401/403/404 answer means the key path is closed for this run, or None when it is another problem."""
-    e = r.get('error')
-    if status == 401:
-        return 'invalid_key'
-    if status == 404:
-        return 'no_account'
-    if status == 403 and e in ('consent_required', 'consent_update_required'):
-        return 'consent'
-    if status == 403 and e not in FREE_LIMIT_ERRORS:        # wrong_scope, no_access, not_signed_in: the link path still works
-        return 'refused'
-    return None
-
-
-def _key_error(status, r, base, sent):
-    """One sentence for a key-path answer that is not a refusal of the key (429, 5xx, no network, a file 8Hats did not take)."""
-    e, mine = r.get('error'), base + '/dashboard/diagnostics'
-    if sent and _key_outcome(status, r) == 'uncertain':
-        why = (f'the connection failed ({r.get("detail")})' if e == 'network' else
-               f'8Hats answered {status} without a receipt' if status is not None and 200 <= status < 300 else f'8Hats answered {status}')
-        return (f'{why} after the file was sent; it may or may not have arrived. Nothing more is sent until the person checks '
-                f'Reports: {mine}')
-    if e == 'network':
-        return f'could not reach 8Hats ({r.get("detail")}); nothing was sent. ' + OTHER_WAYS
-    if status == 429:
-        n = r.get('retry_after_seconds')
-        return (f'8Hats is busy: wait {n if isinstance(n, int) else 60} seconds, then run upload again; '
-                + ('8Hats did not keep the file.' if sent else 'nothing was sent.'))
-    if status == 403 and e in FREE_LIMIT_ERRORS:
-        return _free_limit_message(r) + ' Nothing was saved. ' + OTHER_WAYS
-    if status in (400, 413):
-        problems = r.get('problems') if isinstance(r.get('problems'), list) else []
-        detail = '; '.join(str(x) for x in problems[:3]) or ('file exceeds the upload limit' if status == 413 else e or 'invalid file')
-        return f'8Hats did not accept the file ({detail}); nothing was saved. Do not edit the file by hand. ' + OTHER_WAYS
-    return f'8Hats answered {status}; ' + ('nothing is known to have been saved. ' if sent else 'nothing was sent. ') + OTHER_WAYS
-
-
-def _key_outcome(status, r):
-    """The upload by key, from what came back (7.12 code review r1, r2), in one place:
-    'confirmed'  a 2xx with a result_id: the file is in the account;
-    'uncertain'  it may be there: a dropped, timed-out or broken-off answer after sending, a 2xx without a readable result_id,
-                 a 5xx, or anything else that is not a definite refusal;
-    'not_sent'   it is not in the account: it never left (refused connection, unknown host), or 8Hats answered 4xx."""
-    if status is None:
-        return 'not_sent' if r.get('before_send') else 'uncertain'
-    if 200 <= status < 300:
-        rid = r.get('result_id')
-        return 'confirmed' if isinstance(rid, str) and rid else 'uncertain'
-    return 'not_sent' if 400 <= status < 500 else 'uncertain'
-
-
 def report_context(pkg, work, out, receipt=None):
     if receipt is None:
         receipt = _try_json(Path(out) / UPLOADED_FILE)
@@ -3712,7 +3638,7 @@ def report_context(pkg, work, out, receipt=None):
 
 def refresh_uploaded_report(out, work):
     """Update the local CTA only. Leave the saved package and checked share bytes unchanged."""
-    try:                       # review r4: the whole refresh, reads included, never stops a successful upload
+    try:                       # the whole refresh, reads included, never stops a successful upload
         up = _try_json(out / UPLOADED_FILE)
         if isinstance(up, dict):
             (out / HANDOFF_FILE).unlink(missing_ok=True)
@@ -3724,49 +3650,8 @@ def refresh_uploaded_report(out, work):
         d.report_html(report_context(pkg, work, out, up), out / 'report.html', pkg.get('memo_lang', 'en'),
                       share.read_bytes() if share.is_file() else None)
         _mark_untested(out, work)
-    except Exception as exc:   # review r3 P3: the upload already succeeded; never stop before its success message
+    except Exception as exc:   # the upload already succeeded; never stop before its success message
         print(f'The results were uploaded, but the local report could not be updated: {exc}', file=sys.stderr)
-
-
-def _upload_by_key(a, out, data):
-    """7.12: the checked file goes straight to the person's account with their 8Hats key; no page,
-    no Allow. 8Hats takes it only while the account's permission to save diagnostics from the AI assistant is on."""
-    base, key = _app_base(), _kit_key()
-    status, r = _call('GET', base + '/api/kit/consents', secret=key)
-    if status == 200:
-        given = r.get('store_results')
-        if not (isinstance(given, dict) and given.get('given') is True):
-            return _key_refused(out, 'consent')
-    elif _refusal(status, r):
-        return _key_refused(out, _refusal(status, r))
-    else:
-        _print_upload_message(_key_error(status, r, base, sent=False), out)
-        _link_result(out, None, route='key', error=r.get('error') if isinstance(r.get('error'), str) else f'http {status}')
-        return 1
-    status, r = _call('POST', base + '/api/assessment-results/agent', secret=key, raw=data)   # the checked bytes, unchanged
-    outcome = _key_outcome(status, r)
-    if outcome != 'confirmed':
-        if outcome == 'not_sent' and status is not None and _refusal(status, r):
-            return _key_refused(out, _refusal(status, r), sent=True)
-        _print_upload_message(_key_error(status, r, base, sent=True), out)
-        if outcome == 'uncertain':          # no automatic resend: the person's look at Reports decides (no read API by key)
-            _write_private(out / UNCERTAIN_FILE, {'at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'),
-                                                  'sha256': hashlib.sha256(data).hexdigest()})
-            _link_result(out, None, route='key', error='uncertain')
-            return 1
-        _link_result(out, None, route='key', error=r.get('error') if isinstance(r.get('error'), str) else f'http {status}')
-        return 1
-    first = r.get('is_baseline') is True                  # the first stored run is measurement 1; later ones the answer does not count
-    (out / LINK_RESULT_FILE).unlink(missing_ok=True)
-    receipt = _result_receipt(r, base)
-    url = receipt['results_url']
-    _write_private(out / UPLOADED_FILE, {'measurement': 1 if first else None, **receipt, 'route': 'key'})
-    refresh_uploaded_report(out, a.work)
-    import steps
-    steps.write_next_steps(out)
-    print("uploaded with the person's 8Hats key to their 8Hats account" + (': measurement 1, their starting point for later runs'
-          if first else '') + '. Their results page: ' + url)
-    return 0
 
 
 def _read_or_create_push_key(key_file, payload_sha256):
@@ -3950,7 +3835,7 @@ def _upload_by_device(a, out, data, obj):
 
 
 def cmd_upload(a):
-    """Sends the checked file once: by Device Flow token when stored, else agent-key when present, else one-time link;
+    """Sends the checked file once: by Device Flow token when stored, else one-time link;
     only the person's «yes» in the conversation leads here."""
     out = Path(a.out).resolve()
     pkg = _try_json(out / 'diagnostic-package.json')
@@ -3962,7 +3847,7 @@ def cmd_upload(a):
     if upload_hold(a.work):
         sys.exit(UPLOAD_HOLD)
     up = _try_json(out / UPLOADED_FILE)
-    if isinstance(up, dict) and not _link_state(out) and not _device_auth_state(out) and (device_route(out) or key_route(out)):
+    if isinstance(up, dict) and not _link_state(out) and not _device_auth_state(out) and device_route(out):
         res = up.get('results_url') if isinstance(up.get('results_url'), str) else _app_base() + '/dashboard/diagnostics'
         refresh_uploaded_report(out, a.work)
         print(f"already uploaded to the person's 8Hats account; nothing more was sent. Their results page: {res}")
@@ -3987,8 +3872,6 @@ def cmd_upload(a):
     text, obj = _checked_file(out)
     if use_device:
         return _upload_by_device(a, out, text.encode('utf-8'), obj)
-    if not st and key_route(out):          # 7.12: a link already made stays the way; otherwise the key, when 8Hats takes it
-        return _upload_by_key(a, out, text.encode('utf-8'))
     if not st:
         sys.exit(f'no link yet: run {_cmd(a.work, out, "link")} first. Nothing was sent.')
     base = _app_base()

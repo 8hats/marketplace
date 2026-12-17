@@ -4,8 +4,7 @@ package.
 Design-independent on purpose: a fixed page template (the checkup-report kit) fills itself from this document. Headings
 and layout belong to the template; this module only decides values, units, caveats and states.
 
-Rules (requirements in the lead's brief «basic report», sources SPEC-for-Fable «Computation and labels»,
-DRIVING-PORTRAIT, SPEC-for-cabinet STATES/SHARE/UNTESTED-SETUP):
+Rules:
 - every block stands on its own: a measured zero stays 0; missing or conflicting data is status «not_measured» with a
   short reason; the document never fails as a whole;
 - no dates or day counts (the 14-date window stays in code), nothing about time saved, no model names (LLM provider names
@@ -22,6 +21,7 @@ import sys
 
 import au_report
 import au_report_v2 as v2
+import report
 
 SCHEMA = 'checkup-basic-report-1'
 TITLE = '8Hats AI Executive Checkup'
@@ -172,7 +172,8 @@ def readings(pkg):
                           else 'No business work was read for this report.')
     sampling = _get(pkg, 'benchmark_daily', 'sampling') or {}
     read, eligible = sampling.get('labelled_n'), sampling.get('eligible_n')
-    output['read'] = ({'read': read, 'eligible': eligible} if _whole(read, eligible) and eligible and read <= eligible
+    # The kit refuses read == 0 with eligible > 0; nothing read means the sampling line is unavailable (never refuse).
+    output['read'] = ({'read': read, 'eligible': eligible} if _whole(read, eligible) and 0 < read <= eligible
                       else None)
     return {'power': power, 'usage': usage, 'output': output}, {'active': active, 'partial': partial,
                                                                 'session_minutes': sm if active else None,
@@ -221,7 +222,7 @@ def scan(pkg):
 
 
 def share(pkg, example, brand, flagged, ctx, r):
-    """The #1922 card and post, or why sharing is off. The card fields come from au_report_v2.share_readings."""
+    """The card and post, or why sharing is off. The card fields come from au_report_v2.share_readings."""
     why = ('sample' if example else 'edition' if brand.get('name') != '8Hats Lab' else 'untested_setup' if flagged
            else 'partial_history' if ctx['partial'] else 'no_daily_activity' if r['usage']['value'] is None else None)
     if why:
@@ -256,7 +257,7 @@ def build(pkg, *, example=False, brand=None):
     brand = brand or {'name': '8Hats Lab'}
     r, ctx = readings(pkg)
     notice = untested(pkg)
-    # Driver gate (SPEC-for-cabinet AI-DRIVER): also every app's history must be read; driver_type checks only the window.
+    # Driver gate: also every app's history must be read; driver_type checks only the window.
     driver = None if example or notice['provisional'] or ctx['partial'] else v2.share_driver(pkg, brand)
     href, label = v2.cta_target(pkg, example)
     doc = {
@@ -283,8 +284,8 @@ def build(pkg, *, example=False, brand=None):
 
 
 # ------------------------------------------------------------------------------------------------ kit adapter
-# The page comes from the Clay Pit Crew kit (8hats/design-system#28,
-# documents/checkup-report, input format checkup-report-input-v1). kit_input maps the local package onto that format
+# The page comes from the report kit
+# (checkup-report, input format checkup-report-input-v1). kit_input maps the local package onto that format
 # and lists every field it cannot fill, with the reason. It never invents, pads or zero-fills a value: a missing field
 # stays missing, and the caller renders the per-block «Not measured» states.
 KIT_FORMAT = 'checkup-report-input-v1'
@@ -430,9 +431,9 @@ def short_input(pkg, *, example=False, brand=None):
 
 # The kit accepts a plain phrase only; the owner's naming rule is «8Hats Lab», never bare «8Hats».
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
-KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (8hats/design-system#28 at KIT_SHA)
+KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = '9465a8addd5cd520568058e78ba0464217e6924b'
+KIT_SHA = '13868e549eef898b018d2208aff1d9d7e261ae36'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
@@ -470,11 +471,12 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     note = ('Example only · No upload. The next screen uses illustrative data.' if example else
             'Your report is saved in your account.' if results else
             'Review the exact file with your AI agent before you approve the upload. You can also keep this report local.')
-    found = None if example else scan(pkg)          # the kit has no scan notice; ours keeps flow's reasons visible
-    status = ('' if not found else f'<p class="nt" role="status">{escape(found["text"])}</p>' if found['kind'] == 'setup_only'
-              else au_report.scan_banner(pkg).replace('<p role="status">', '<p class="nt" role="status">', 1))
+    # The kit has no scan notice: ours keeps flow's reasons visible, and a run without conversations gets the
+    # owner-approved T11 sentence (au_report.EMPTY_REPORT_LINE). The history line is what the chat walkthrough reads.
+    status = '' if example else au_report.scan_banner(pkg).replace('<p role="status">', '<p class="nt" role="status">', 1)
+    history = '' if example else report.assistant_history_html(pkg)
     slot = ('<section class="local-next" aria-label="Detailed report request"><div class="w">'
-            + status + f'<p class="nt">{escape(note)}</p>'
+            + status + history + f'<p class="nt">{escape(note)}</p>'
             + (f'<p class="nt">{escape(v2.PRIVACY)}</p>' if not example and not results else '')
             + v2.upload_html(pkg, example) + '</div></section>')
     head = (f'<meta name="referrer" content="no-referrer"><meta name="diagnostic-report-copy" content="{escape(copy_rev)}">'
@@ -489,6 +491,7 @@ SLOT_CSS = """
 .local-next .detail-request{margin-top:8px}.local-next .detail-request summary{cursor:pointer;font-weight:700}
 .local-next textarea{display:block;width:100%;margin-top:8px;padding:12px;font:inherit;border-radius:6px}
 .local-next .later a,.local-next .detail-request a{font-weight:700}
+.local-next .assistant-history{font-size:15px}
 @media print{.local-next{display:none}}
 """
 

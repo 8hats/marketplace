@@ -184,7 +184,7 @@ def failed(work, name, exc_or_code):
     save(work, rr)
 
 
-UPLOAD_CODES = ('replace_pending',)   # local only: run-report-1 has no upload stage (contract open point, UPDATE 6)
+UPLOAD_CODES = ('replace_pending',)   # local only: run-report-1 has no upload stage (contract open point)
 
 
 def upload(work, code):
@@ -311,7 +311,7 @@ def _rows(rows, limit):
 
 
 def model_code(name):
-    """Review r1 P2: a model id in the uploaded block comes only from the closed model list (flow.MODELS, the same list
+    """A model id in the uploaded block comes only from the closed model list (flow.MODELS, the same list
     the labeller codes use); any other id becomes 'other'. The raw id stays only in the local accumulator."""
     try:
         import flow

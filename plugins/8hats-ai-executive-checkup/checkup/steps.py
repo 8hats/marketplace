@@ -46,7 +46,7 @@ OPTIONS = {
     'sdk': {'yes': 'Include them', 'no': 'Leave them out', 'unknown': 'Not sure'},
     'zone': {'unknown': 'Not sure', 'no': 'Enter time zone'},
     'consent': {'yes': "Yes, let's go", 'no': 'No'},   # 7.15
-    'offer': {'yes': 'Yes, upload my results', 'no': 'Not now'},   # T2; texts2 r1: no «anonymized»
+    'offer': {'yes': 'Yes, upload my results', 'no': 'Not now'},   # T2; no «anonymized»
     'allow': {'yes': 'Yes, upload it', 'no': 'No'},
     'upload_problem': {'retry': 'Try again', 'other': 'Use another way'},
     'upload_uncertain': {'there': 'File is there', 'retry': 'Retry upload', 'other': 'Use another way'},
@@ -93,7 +93,7 @@ ORDER = ('agent', 'sdk', 'zone', 'zone_name', 'consent', *au_run.RATING_STEPS, '
 # texts2: the three benefits, then the question; names wording follows what the share file really carries.
 DETAILED_REPORT_QUESTION = ('Want your detailed report? It adds what this computer alone can’t show: your two weeks side by '
                             'side, activity after your input, your business results separately, and how your numbers change from '
-                            'one run to the next. To build it, your results file needs to be uploaded to your 8Hats account.')   # texts2 r1: agrees with BENEFIT
+                            'one run to the next. To build it, your results file needs to be uploaded to your 8Hats account.')   # agrees with BENEFIT
 DETAILED_REPORT_OPTIONS = (
     ('Yes, upload my results', 'Counts, dates and setup details, without skill, plugin and connector names. No message text, code or file contents. You see the exact file before it is sent.'),   # 7.24
     ('Not now', 'Nothing is uploaded. The button in your report lets you do it any time later.'),
@@ -119,14 +119,14 @@ KEY_SAY = ('I have your 8Hats key on this computer, so I upload the checked file
            'you sign in and click Allow.')   # 7.12: the upload by the person's key
 MINE = 'https://app.8hats.ai/dashboard/diagnostics'
 UNSURE_Q = ('The upload may have reached your 8Hats account. Please check Reports (' + MINE + '): if the file is there, '
-            'we are done; if not, shall I try again?')       # 7.12 review r1: a key upload whose outcome is unknown
+            'we are done; if not, shall I try again?')       # a key upload whose outcome is unknown
 UNSURE_SENT = ('The checked results file may already be in your 8Hats account: check Reports ('
                + MINE + ') before you try uploading again.')
 # T12: the opening is the first SAY of a run, printed by the
 # program once, so the agent shows it instead of a one-sentence paraphrase. Urgent fix (three live 7.24
 # runs showed a paraphrase and no image): shorter text with no "counting your sessions" line for the agent to retell, and the
 # image as a public https line inside the same SAY, so one block is copied as is. Change the wording only on an owner decision.
-OPENING_SAY = '**Your AI setup is entering the 8Hats Pit Lane.**\n\nEveryone has the same AI engines (Claude, Codex, Gemini). What makes the difference is the **pit-lane setup**: standing rules, clear instructions, proof checks and telemetry.\n\nThe Checkup runs **on this computer**. It reads your AI agent histories from the last 14 days and a few setup files, and your own AI agent labels short excerpts of your messages. The Checkup sends nothing to 8Hats unless, at the end, you say yes to sharing a results file you have seen.\n\n**What you get:**\n- **Five frequency dials**: how often your AI agents work in parallel, across apps, with tools and on their own after your input, plus one rule to try, ready to copy-paste in 10 seconds;\n- **How much of your AI subscription you’re actually using**;\n- if you choose to share, **a free private detailed report** in your 8Hats Lab account.\n\nThe full report needs a labelling worker model in your AI agent (for example a Sonnet subagent in Claude Code). If none can run, you get a scan-only report: the counts from your histories, without the estimates that need labels.'
+OPENING_SAY = '**The 8Hats AI Executive Checkup**\n\nEveryone has access to the same AI models. What makes the difference is **how your AI agents are set up**: standing rules, clear instructions, proof checks and telemetry.\n\nThe Checkup runs **on this computer**. It reads your AI agent histories from the last 14 days and a few setup files, and your own AI agent labels short excerpts of your messages. The Checkup sends nothing to 8Hats unless, at the end, you say yes to sharing a results file you have seen.\n\n**What you get:**\n- **Five frequency dials**: how often your AI agents work in parallel, across apps, with tools and on their own after your input, plus one rule to try, ready to copy-paste in 10 seconds;\n- **How much of your AI subscription you’re actually using**;\n- if you choose to share, **a free private detailed report** in your 8Hats Lab account.\n\nThe full report needs a labelling worker: a helper model that your AI agent starts for the labelling (a subagent). If none can run, you get a scan-only report: the counts from your histories, without the estimates that need labels.'
 OPENING_MESSAGE = OPENING_SAY    # text only: no image
 OPENING_FILE = 'opening-shown.json'   # in the work folder: the opening was printed for this run (= flow.OPENING_FILE)
 NO_RECORDED_UPLOAD = 'This run has no record of an upload to 8Hats.'
@@ -173,13 +173,13 @@ def _shell(work, out):
 
 def _python(shell='bash'):
     """The Python command to print: its short name when the command line resolves it to this interpreter, else its path,
-    which PowerShell runs only with its call operator."""
+    which PowerShell runs only with its call operator. Always with -B: the package folder gets no bytecode (7.25)."""
     exe = Path(sys.executable)
     for name in dict.fromkeys((exe.name, exe.stem, 'python3', 'python')):
         found = shutil.which(name)
         if found and Path(found).resolve() == exe.resolve():
-            return flow.executable_word(name, shell)
-    return flow.executable_word(exe, shell)
+            return flow.executable_word(name, shell) + ' -B'
+    return flow.executable_word(exe, shell) + ' -B'
 
 
 def cmd(work, out, *args):
@@ -457,8 +457,9 @@ def compute(work, out, *, handoff=False):
                      _do('Then run next.'))
     if not (out / "report.html").is_file():
         if not state.get('setup_only') and not flow.labeller(work):
-            if flow.labeller_unavailable(work):          # E3 (7.25): not scored; a consented problem report is offered
-                return _problem_report(work, out, 'no-worker', ans, pkg, lang)
+            if flow.labeller_unavailable(work):          # 7.25 scan-only: the run still ends with a report from the scan
+                scan_args = ('--lang', 'ru') if lang == 'ru' and 'ru' in flow.d.memo_langs() else ()
+                return _step('memo', _run(cmd(work, out, 'report', *scan_args)), _do('Then run next.'))
             line = flow._labeller_line(work)
             again = f' The current line {flow.labeller_problem(line)}.' if line else ''
             return _step('label', _do(f"Write one line into {work / 'labels' / 'LABELLER.txt'}: your product and the worker model "
@@ -518,8 +519,11 @@ PROBLEM_DONE = {
     'problem-sent': 'This run sent a problem report to 8Hats. It was ' + run_report.NOT_SCORED + '. Your local files are in {out}.',
     'problem-kept': ('Nothing was sent. This run was ' + run_report.NOT_SCORED + '. The problem report stays on this computer, '
                      'in {out}.'),
+    'problem-local': 'Nothing was sent. This run was ' + run_report.NOT_SCORED + '. Your local files are in {out}.',
 }
 RUN_REPORT_Q = 'May I send 8Hats a problem report about this run, so they can fix it?'
+RUN_REPORT_SEND_Q = 'Send this exact problem report to 8Hats?'      # the separate yes after the preview (directory review P1-2)
+RUN_REPORT_SEND = {'yes': 'Yes, send this report', 'no': 'Not now'}
 
 
 def _history_stop(work, pv):
@@ -538,20 +542,37 @@ def _problem_report(work, out, why, ans, pkg, lang):
     untested = support_matrix.notices(run_report.load(work))
     if untested:
         said += '\n\n' + '\n'.join(untested)
+    closing = mixed_closing_block(pkg) if why == 'share-failed' else None
+    if not run_report.OPEN_UPLOAD:
+        # directory review P1-2: while sending is off, nothing is offered; the problem is kept locally and counted,
+        # and the run ends with the local files (owner: finish the whole path)
+        try:
+            run_report.settle(work, out, flow)
+            run_report.finish(work, out, 'problem_report', flow.TOOL_VERSION)
+        except Exception:
+            pass
+        return _step('done', _say(said + '\n\n' + PROBLEM_DONE['problem-local'].format(out=out), lang), closing,
+                     done='problem-kept')
     value = run_report.offer(out, ans).get('value')
     if value is None:
-        return _step('share', _say(said, lang), mixed_closing_block(pkg) if why == 'share-failed' else None, _ask(work, out, 'run_report_offer', RUN_REPORT_Q, OPTIONS['run_report_offer'], lang=lang),
+        return _step('share', _say(said, lang), closing, _ask(work, out, 'run_report_offer', RUN_REPORT_Q, OPTIONS['run_report_offer'], lang=lang),
                      _do('Record only the person’s explicit choice with its command, then run next.'))
-    closing = mixed_closing_block(pkg) if why == 'share-failed' else None
     if value == 'no':
         return _step('done', _say(PROBLEM_DONE['problem-kept'].format(out=out)), closing, done='problem-kept')
     if value == 'want':
-        return _step('share', _run(cmd(work, out, 'run-report', '--preview')),
-                     _do('If the preview fails or has no Preview ID, stop without recording yes or sending. Otherwise show its '
-                         'one-line disclosure and exact local file link, not the contents. Replace PREVIEW_ID in the following '
-                         'command with the ID from stderr of this same preview.'),
-                     _run(cmd(work, out, 'answer', 'run_report_offer', 'yes', '--preview', 'PREVIEW_ID')),
-                     _do('Then run next.'))
+        previewed = (flow._try_json(out / run_report.PREVIEW_FILE) or {}).get('sha256')
+        data = run_report.document_bytes(out)
+        if not previewed or data is None or run_report.digest(data) != previewed:
+            return _step('share', _run(cmd(work, out, 'run-report', '--preview')),
+                         _do('If the preview fails or has no Preview ID, stop without sending. Otherwise show its one-line '
+                             'disclosure and exact local file link, not the contents. Then run next: it asks the person '
+                             'whether to send this exact file. Do not record yes yourself.'))
+        ask = _ask(work, out, 'run_report_offer', RUN_REPORT_SEND_Q, RUN_REPORT_SEND, lang=lang)
+        for choice in ask['questions'][0]['options']:
+            if choice['value'] == 'yes':
+                choice['answer'] = cmd(work, out, 'answer', 'run_report_offer', 'yes', '--preview', previewed)
+        return _step('share', ask, _do('Ask after the person has seen the preview. Record only their explicit choice '
+                                       'with its command, then run next.'))
     if isinstance(flow._try_json(out / run_report.UPLOADED_FILE), dict):
         return _step('done', _say(PROBLEM_DONE['problem-sent'].format(out=out)), closing, done='problem-sent')
     result = flow._try_json(out / run_report.RESULT_FILE)
@@ -562,7 +583,7 @@ def _problem_report(work, out, why, ans, pkg, lang):
 
 def _preview_blocks(work, out, lang):
     return (_run(cmd(work, out, 'share-check', '--preview', *(('--lang', 'ru') if lang == 'ru' else ()))),
-            _do('If the preview fails, do not record yes: run next, which offers a problem report instead. '
+            _do('If the preview fails, do not record yes: run next, which ends the run with the local report. '
                 'If it has no Preview ID, stop without recording yes or uploading. '
                 'Otherwise show the three summary lines and the exact local file link. Keep the file contents out of chat. '
                 'Replace PREVIEW_ID in the following command with the ID from stderr of this same preview. '
@@ -587,7 +608,7 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
     if handoff and offer == 'no':
         return _step('offer', _run(cmd(work, out, 'answer', 'offer', 'reconsider')),
                      _do(f'Then run {_handoff_next(handoff)} for the pasted request.'))
-    if offer != 'no' and flow.check_result(out) is False:     # review r1 P1: a failed preview check → problem report
+    if offer != 'no' and flow.check_result(out) is False:     # a failed preview check → problem report
         return _problem_report(work, out, 'share-failed', ans, pkg, lang)
     if offer is None:
         if handoff:
@@ -623,7 +644,7 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
     if (out / flow.UPLOADED_FILE).exists() or _value(ans, 'allow') == 'no' or _value(ans, 'upload_problem') == 'other':
         return _after_share(work, out, ans, pkg)
     unsure = flow._try_json(out / flow.UNCERTAIN_FILE)
-    if isinstance(unsure, dict):              # 7.12 review r1: never resend on its own; the person's look at Reports decides
+    if isinstance(unsure, dict):              # never resend on its own; the person's look at Reports decides
         said = ans.get('upload_uncertain') or {}
         if said.get('for') != unsure.get('at'):
             return _step('share', _do('Tell the person what the last command printed.'),
@@ -649,7 +670,7 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
         return _step('share', _do('Tell the person what the last command printed.'),
                      _ask(work, out, 'upload_problem', 'The file did not go up this time. Shall I try again? You can upload it yourself in Reports at https://app.8hats.ai/dashboard/diagnostics. First review the exact file in a fresh preview and say yes again before uploading.', OPTIONS['upload_problem'], lang=lang))
     rep = flow._replace_state(out)
-    if rep and not dauth:     # UPDATE 6: the account has another computer; wait for Replace with the same sign-in
+    if rep and not dauth:     # the account has another computer; wait for Replace with the same sign-in
         say = _say(REPLACE_SAY[lang].format(url=rep['url']) if lang in REPLACE_SAY else flow.replace_say(rep['url']), lang)
         if handoff:
             return _step('share', say, _run(cmd(work, out, 'link', '--check')),
@@ -658,9 +679,6 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
                      _do('Show the SAY as a separate short message, the link first. While waiting, repeat link --wait '
                          'without asking for status until it prints allowed or a final status. Then run next.'))
     if not link and not dauth and flow.device_route(out):
-        return _step('share', _say(KEY_SAY + ' ' + NETWORK_PERMISSION.format(what='the upload')), _run(cmd(work, out, 'upload')),
-                     _do('Tell the person what it printed. Then run next.'))
-    if not link and not dauth and flow.key_route(out):      # 7.12: the person's 8Hats key is here: the file goes straight up, no page, no Allow
         return _step('share', _say(KEY_SAY + ' ' + NETWORK_PERMISSION.format(what='the upload')), _run(cmd(work, out, 'upload')),
                      _do('Tell the person what it printed. Then run next.'))
     link_say = LINK_SAY[lang]
@@ -729,7 +747,7 @@ def _after_share(work, out, ans, pkg, *, repeat=False):
 def next_steps_text(out):
     out = Path(out).resolve()
     ans = answers(out)
-    lines = [f'8Hats Checkup (version {report.DISPLAY_VERSION})',
+    lines = [f'8Hats AI Executive Checkup (version {report.DISPLAY_VERSION})',
              f'Report: {out / "report.html"}', '', _sent(out)]
     mixed = mixed_labelled(flow._try_json(out / 'diagnostic-package.json') or {})
     if mixed:
@@ -812,7 +830,7 @@ def opening_sent(work):
 def opening_step(same_command=False, work=None, out=None):
     then = 'Then run this same next command again, with the same options.' if same_command else 'Then run next.'
     sent = (cmd(work, out, 'answer', 'opening', 'sent') if work is not None and out is not None
-            else 'python3 checkup.py answer opening sent')
+            else 'python3 -B checkup.py answer opening sent')
     # Company 7.23: the opening is the agent's FIRST chat message, before any narration; next does not go on
     # until the agent records that it was sent. 7.25: the image line is part of the SAY (https); the packaged file is opened
     # once with the image tool as the fallback (earlier chats showed the picture only that way; a double picture is better
@@ -859,6 +877,8 @@ def cmd_next(a):
     # The pasted intent replaces the optional question, not the normal Allow polling.
     pasted = handoff or (offer is None and flow.active_handoff(out) is not None)
     s = compute(a.work, a.out, handoff=True) if pasted else compute(a.work, a.out)
+    if s['step'] == 'done' or (out / 'report.html').is_file():
+        shutil.rmtree(Path(a.work) / 'units', ignore_errors=True)     # directory edition: excerpts never stay
     if s['step'] == 'done':
         marker.unlink(missing_ok=True)
     elif handoff:
@@ -1035,7 +1055,7 @@ def _belongs(rel, p, kind):
 
 def _not_ours(raw, kind):
     """Why `reset` must not touch this folder, or None: a plain folder, reached through no link, holding nothing but this
-    run's own files at any depth (code review P2 r1, r2)."""
+    run's own files at any depth."""
     if not raw.exists() and not raw.is_symlink():
         return None
     if raw.resolve() != raw:
