@@ -166,6 +166,9 @@ def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_js
         in_window = event_window.contains(timestamp)
     else:
         in_window = timestamp is None or lo <= timestamp < hi
+    index_lo = getattr(evidence, 'index_lo', None)
+    if timestamp is not None and index_lo is not None and lo is not None and index_lo <= timestamp < lo:
+        evidence.boundary_hit = True
     if in_window:
         evidence.dropped_lines += 1
 

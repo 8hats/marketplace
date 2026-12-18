@@ -71,7 +71,7 @@ The optional activity counts cover days with each of these five patterns.
 
 Scale & autonomy readings include peak activity and elapsed time between inputs. Elapsed time can include waits.
 
-For cabinet integration testing only, `python3 checkup.py share-v3 --preview` prints the aggregate-only v3 result to stdout. It never replaces the upload file or sends data. This test format is not accepted by the upload command.
+For integration testing only, `python3 checkup.py share-v3 --preview` prints the aggregate-only v3 result to stdout. It never replaces the upload file or sends data. This test format is not accepted by the upload command.
 
 ## Files in this checkout
 
@@ -85,7 +85,7 @@ For cabinet integration testing only, `python3 checkup.py share-v3 --preview` pr
 - The scoped AI activity and business job counts `activity_projection.py`.
 - The aggregate activity counts per request `input_activity.py` and their numeric schema `input-activity-v1.schema.json`.
 - The local report builder `basic_report_data.py` and its `checkup-report/` templates.
-- The optional observed activity counts `observed_activity.py` (sent only after a separate yes).
+- The optional observed activity counts `observed_activity.py` (computed locally; this build never sends them).
 - The AI driver type `driver_type.py` and its fixed wording `driver-copy.json` and `driver-card-lines.json` (local only, never sent).
 - `LICENSE.txt` — the licence under which you may read and run this software
 - `8hats-lab-primary.svg` — logo embedded in the offline report

@@ -641,9 +641,11 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
     if lr.get('state') == 'cancelled':        # they clicked Cancel on the page: nothing was sent
         return _after_share(work, out, ans, pkg)
     problem = lr.get('error') not in (None, 'expired', 'not_allowed_yet', 'cancelled')
+    if problem and flow.is_non_retryable_error(lr):
+        return _after_share(work, out, ans, pkg)
     if problem and (ans.get('upload_problem') or {}).get('for') != lr.get('at'):
         return _step('share', _do('Tell the person what the last command printed.'),
-                     _ask(work, out, 'upload_problem', 'The file did not go up this time. Shall I try again? You can upload it yourself in Reports at https://app.8hats.ai/dashboard/diagnostics. First review the file in a fresh preview and say yes again before uploading.', OPTIONS['upload_problem'], lang=lang))
+                     _ask(work, out, 'upload_problem', 'The file did not go up this time. Shall I try again? You can also upload it yourself in your 8Hats account → Reports at https://app.8hats.ai/dashboard/diagnostics.', OPTIONS['upload_problem'], lang=lang))
     rep = flow._replace_state(out)
     if rep and not dauth:     # the account has another computer; wait for Replace with the same sign-in
         say = _say(REPLACE_SAY[lang].format(url=rep['url']) if lang in REPLACE_SAY else flow.replace_say(rep['url']), lang)
@@ -705,8 +707,10 @@ def _after_share(work, out, ans, pkg, *, repeat=False):
     url = up.get('results_url') if isinstance(up, dict) else None
     trusted = isinstance(url, str) and flow._same_origin(url, flow._app_base())
     confirmed = not isinstance(up, dict) and _value(ans, 'upload_uncertain') == 'there'
+    lr = flow._try_json(out / flow.LINK_RESULT_FILE) or {}
     blocks = []
     done_state = 'no-offer' if _value(ans, 'offer') == 'no' else 'complete'
+    manual_shown = False
     if trusted:
         lines = (['Your results were already received.'] if repeat else []) + [
             FINAL_SAY['en'][bool(up.get('results_exact'))].format(url=url)]
@@ -722,16 +726,27 @@ def _after_share(work, out, ans, pkg, *, repeat=False):
         blocks.append(_say(CONFIRMED_IN_REPORTS_SAY))
         blocks.append(_do('Do not resend. Not for the chat: ' + _sent(out)))
     elif _value(ans, 'offer') == 'yes' and (out / flow.UNCERTAIN_FILE).exists():
-        blocks.append(_say(UNSURE_SENT + ' If it is not there, you can try again. ' + flow.OTHER_WAYS))
+        manual_shown = True
+        blocks.append(_say(UNSURE_SENT + ' If it is not there, you can try again. ' + flow.OTHER_WAYS + '\n'
+                           + flow.manual_upload_file(out, 'en')))
+    elif _value(ans, 'offer') == 'yes' and flow.is_non_retryable_error(lr):
+        manual_shown = True
+        label = flow.upload_error_label(lr)
+        note = (f'The upload was rejected by the server ({label}), so retrying automatically will not help.'
+                if label else 'The upload was rejected by the server, so retrying automatically will not help.')
+        blocks.append(_say(note + '\n' + flow.OTHER_WAYS + '\n' + flow.manual_upload_file(out, 'en')))
     elif _value(ans, 'offer') == 'yes':
-        blocks.append(_say(NO_RECORDED_UPLOAD + ' ' + flow.OTHER_WAYS))
+        manual_shown = True
+        blocks.append(_say(NO_RECORDED_UPLOAD + ' ' + flow.OTHER_WAYS + '\n' + flow.manual_upload_file(out, 'en')))
     else:
         blocks.append(_say('Your report is ready: ' + (out / 'report.html').as_uri() + '\n' + CLOSING_NEXT_LOCAL + '\n'
                            + SHARE_LATER['en']))
-    if not trusted and not confirmed:
+    if not trusted and not confirmed and not manual_shown:
         blocks.append(_do('Not for the chat; say it only if the person asks where the file is: '
                           + flow.manual_upload_file(out, 'en')))
-    blocks.append(_do('End the run with the SAY above only: no commands, file paths, batch counts or other technical details.'))
+    blocks.append(_do('End the run with the SAY above only: no commands, batch counts or other technical details.'
+                      if manual_shown else
+                      'End the run with the SAY above only: no commands, file paths, batch counts or other technical details.'))
     return _step('done', *blocks, mixed_closing_block(pkg), done=done_state)
 
 
