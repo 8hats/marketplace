@@ -127,6 +127,53 @@ DEVICE_USER_CODE_RE = re.compile(r'[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}')
 MAX_DIAGNOSTIC_BYTES = 1_048_576
 
 
+SAFE_ERROR_CODE_RE = re.compile(r'^[A-Za-z0-9._-]{1,48}$')
+
+
+def _safe_error_code(r):
+    if isinstance(r, dict):
+        for key in ('error', 'code'):
+            val = r.get(key)
+            if isinstance(val, str) and SAFE_ERROR_CODE_RE.fullmatch(val):
+                return val
+    return None
+
+
+def _http_error_fields(status, r=None, *, retryable=None):
+    fields = {}
+    if isinstance(status, int):
+        fields['http_status'] = status
+    code = _safe_error_code(r)
+    if code:
+        fields['error_code'] = code
+    if retryable is None:
+        retryable = not (isinstance(status, int) and 400 <= status < 500 and status not in (408, 429))
+    fields['retryable'] = bool(retryable)
+    return fields
+
+
+def is_non_retryable_error(lr):
+    if not isinstance(lr, dict) or lr.get('error') in (None, 'expired', 'not_allowed_yet', 'cancelled', 'insufficient_scope'):
+        return False
+    if lr.get('retryable') is False:
+        return True
+    status = lr.get('http_status')
+    return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)
+
+
+def upload_error_label(lr):
+    if not isinstance(lr, dict):
+        return None
+    status = lr.get('http_status')
+    code = lr.get('error_code')
+    if not (isinstance(code, str) and SAFE_ERROR_CODE_RE.fullmatch(code)):
+        raw_err = lr.get('error')
+        code = raw_err if isinstance(raw_err, str) and SAFE_ERROR_CODE_RE.fullmatch(raw_err) else None
+    if isinstance(status, int) and 400 <= status < 600:
+        return f'HTTP {status}: {code}' if code else f'HTTP {status}'
+    return code
+
+
 def _link_result(out, code, **kw):
     """Keep what the app last answered about the one-time link, so next can lead on from it."""
     rec = dict(code=code, at=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'), **kw)
@@ -1480,7 +1527,10 @@ def cmd_prepare(a):
     state['au_providers'] = profiles
     state['au_provider_order'] = [s['provider'] for s in sessions]
     (work / 'state.json').write_text(json.dumps(state), encoding='utf-8')
-    (work / SCAN_INDEX_FILE).unlink(missing_ok=True)
+    try:
+        (work / SCAN_INDEX_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
     shutil.copy(HERE / 'CLASSIFY.md', work / 'CLASSIFY.md')
     persons = sum(1 for i in its if i['person'])
     ends = len(its) - persons
@@ -1627,7 +1677,8 @@ def labeller_problem(line):
         if product == 'claude-code':
             return f'names no Sonnet worker model ({KIMI_WORKER_HINT}); the labelling needs it, not the parent model'
         return f'names no {want[0]} worker model; the labelling needs it, not the parent model'
-    if not want and not any(ANY_MODEL_RE.fullmatch(p) and any('a' <= c <= 'z' for c in p) and p not in _LABELLER_NON_MODEL_WORDS
+    if not want and not any(ANY_MODEL_RE.fullmatch(p) and any('a' <= c <= 'z' for c in p)
+                            and p.rstrip('._-') not in _LABELLER_NON_MODEL_WORDS
                             for p in parts):
         return 'names no valid model id'
     return None
@@ -1688,7 +1739,11 @@ def labeller_codes(text):
     tokens = [x.lower() for x in MODEL_RE.findall(text or '')]
     model = next((x for x in tokens if _wire_model(x)), 'other')
     prod_text = ' '.join(x for x in tokens if not _wire_model(x))
-    product = next((code for key, code in PRODUCTS if key in prod_text), 'other')
+    product = next((code for key, code in PRODUCTS if key in prod_text), None)
+    if product is None:
+        product = ('claude-code' if model.startswith('claude-') else
+                   'kimi-code' if model in KIMI_MODELS else
+                   'gemini-cli' if model.startswith('gemini-') else 'other')
     return product, 'other' if model in KIMI_WIRE_HOLD else model
 
 
@@ -2637,7 +2692,7 @@ result and delete it at any time. The run is saved as a measurement point: the f
 Run the Checkup again in two weeks: your account compares runs two weeks apart and shows how your numbers changed.
 If you would rather not, there are two other ways:
   - open {app} to upload this file: {path}
-    diagnostic-share.json is the single numbers-only file Cabinet needs. I can reveal it in Finder or Explorer.
+    diagnostic-share.json is the single file your 8Hats account needs (summary counts and basic setup details — no chats or file contents). I can reveal it in Finder or Explorer.
   - or send the email below with this file attached: copy it into a new email in your mail program, attach the file,
     check it and send it yourself; then we reply by email with a more detailed report, free of charge.
 
@@ -2858,13 +2913,14 @@ def cmd_share_check(a):
         print(text)
     return 1 if problems else 0
 
-OTHER_WAYS = ('You can upload it yourself in Reports at https://app.8hats.ai/dashboard/diagnostics. First review the file in a fresh preview and say yes again before uploading.')
+OTHER_WAYS = ('You can upload it yourself in your 8Hats account → Reports at https://app.8hats.ai/dashboard/diagnostics.')
 
 
 def manual_upload_file(out, lang='en'):
     path = Path(out).resolve() / 'diagnostic-share.json'
     return (f'File: {path}\n'
-            'diagnostic-share.json is the single numbers-only file Cabinet needs. '
+            'diagnostic-share.json is the single file your 8Hats account needs '
+            '(summary counts and basic setup details — no chats or file contents). '
             'I can reveal it in Finder or Explorer.')
 
 
@@ -3169,14 +3225,18 @@ def _link_error(status, r, base, sent=False):
     if e == 'expired':
         return f'the link expired (it works for 30 minutes); {gone}. Run link again if the person still wants to share.'
     if e == 'invalid_file':
-        return f'8Hats did not accept the file ({r.get("detail")}); nothing was saved. Do not edit the file by hand. ' + OTHER_WAYS
+        code = _safe_error_code({'error': r.get('detail')})
+        detail = f' ({code})' if code else ''
+        return f'8Hats did not accept the file{detail}; nothing was saved. Do not edit the file by hand. ' + OTHER_WAYS
     if status == 403 and e in FREE_LIMIT_ERRORS:
         return _free_limit_message(r) + ' Nothing was saved. ' + OTHER_WAYS
     if e == 'quota':
         return 'this 8Hats account has reached its limit of Checkups for now; nothing was saved. ' + OTHER_WAYS
     if e == 'rate_limited':
         return f'8Hats is busy: wait {r.get("retry_after_seconds")} seconds, then run link again.'
-    return f'8Hats answered {status}; ' + ('nothing is known to have been saved. ' if sent else 'nothing was sent. ') + OTHER_WAYS
+    code = _safe_error_code(r)
+    why = f'8Hats answered {status} ({code})' if code else f'8Hats answered {status}'
+    return f'{why}; ' + ('nothing is known to have been saved. ' if sent else 'nothing was sent. ') + OTHER_WAYS
 
 
 ASK = '«You are signed in. May I upload the checked file to your account now?»'
@@ -3325,7 +3385,8 @@ def _replace_wait(a, out, st, *, first=False):
         if outcome != 'replace_required':
             (Path(out) / REPLACE_FILE).unlink(missing_ok=True)
             print('this computer could not be registered with 8Hats; nothing was sent. Run link again later. ' + OTHER_WAYS)
-            _link_result(out, code, error='bind_failed', route='agent-device')
+            bstatus = info.get('status') if isinstance(info, dict) else None
+            _link_result(out, code, error='bind_failed', route='agent-device', **_http_error_fields(bstatus, info))
             return 1
         if _replace_left(st) <= 0:
             (Path(out) / REPLACE_FILE).unlink(missing_ok=True)
@@ -3607,7 +3668,8 @@ def _start_device_link(a, out, obj, base):
     if kind != 'ok':
         _, status, r = res
         _print_upload_message(_link_error(status, r, base), out)
-        _link_result(out, None, route='agent-device', error=r.get('error') if isinstance(r.get('error'), str) else f'http {status}')
+        fields = _http_error_fields(status, r)
+        _link_result(out, None, route='agent-device', error=fields.get('error_code') or f'http {status}', **fields)
         return 1
     st = res[1]
     (out / LINK_RESULT_FILE).unlink(missing_ok=True)
@@ -3677,15 +3739,17 @@ def cmd_link(a):
                 return _replace_wait(a, out, rst, first=True)
             if outcome == 'failed':
                 print(f'this computer could not be registered with 8Hats; nothing was sent. Run link again later. ' + OTHER_WAYS)
-                _link_result(out, dst['user_code'], error='bind_failed', route='agent-device')
+                bstatus = info.get('status') if isinstance(info, dict) else None
+                _link_result(out, dst['user_code'], error='bind_failed', route='agent-device', **_http_error_fields(bstatus, info))
                 return 1
             if outcome == 'limit_reached':
                 print(f'device limit reached: revoke an old device at {base}/dashboard/account, then run link again.')
-                _link_result(out, dst['user_code'], error='device_limit_reached', route='agent-device')
+                _link_result(out, dst['user_code'], error='device_limit_reached', route='agent-device', **_http_error_fields(403, info, retryable=False))
                 return 1
             status = info.get('status') if isinstance(info, dict) else None
             print(_link_error(status, info if isinstance(info, dict) else {}, base))
-            _link_result(out, dst['user_code'], error=info.get('error') if isinstance(info, dict) and isinstance(info.get('error'), str) else f'http {status}', route='agent-device')
+            fields = _http_error_fields(status, info if isinstance(info, dict) else {})
+            _link_result(out, dst['user_code'], error=fields.get('error_code') or f'http {status}', route='agent-device', **fields)
             return 1
         st = _link_state(out)
         if not st:
@@ -3727,7 +3791,8 @@ def cmd_link(a):
                 (out / LINK_FILE).unlink(missing_ok=True)
             return 0 if state in ('waiting', 'allowed', 'used') else 1
         _print_upload_message(_link_error(status, r, base), out)
-        _link_result(out, st['code'], error=r.get('error') if isinstance(r.get('error'), str) else f'http {status}')
+        fields = _http_error_fields(status, r)
+        _link_result(out, st['code'], error=fields.get('error_code') or f'http {status}', **fields)
         return 1
     _gate(out, 'offer', work=a.work)
     _, obj = _checked_file(out)
@@ -3739,7 +3804,8 @@ def cmd_link(a):
     code, url, secret = r.get('code'), r.get('url'), r.get('secret')
     if status != 201 or not all(isinstance(v, str) and v for v in (code, url, secret)):
         _print_upload_message(_link_error(status, r, base), out)
-        _link_result(out, None, error=r.get('error') if isinstance(r.get('error'), str) else f'http {status}')
+        fields = _http_error_fields(status, r)
+        _link_result(out, None, error=fields.get('error_code') or f'http {status}', **fields)
         return 1
     if not _same_origin(url, base) or code not in url:
         _print_upload_message('8Hats answered with a page on another address; nothing was opened and nothing was sent. ' + OTHER_WAYS, out)
@@ -3961,7 +4027,7 @@ def _upload_by_device(a, out, data, obj):
             # one failed machine proof stops here: no new sign-in, so it can never loop
             _print_upload_message(f'8Hats did not accept this computer\'s key ({err}); nothing was saved. '
                                   + MACHINE_PROOF_NEXT + ' ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error='machine_proof')
+            _link_result(out, None, route='agent-device', error='machine_proof', **_http_error_fields(status, r, retryable=False))
             return 1
         if status == 401:
             _clear_device_token()
@@ -3983,27 +4049,33 @@ def _upload_by_device(a, out, data, obj):
             return 1
         if status == 403 and err in FREE_LIMIT_ERRORS:
             _print_upload_message(_free_limit_message(r) + ' Nothing was saved. ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error=err)
+            _link_result(out, None, route='agent-device', error=err, **_http_error_fields(status, r, retryable=False))
             return 1
         if status in (400, 413):
-            problems = r.get('problems') if isinstance(r.get('problems'), list) else []
-            detail = '; '.join(str(x) for x in problems[:3]) or ('file exceeds the upload limit' if status == 413 else err or 'invalid file')
+            fields = _http_error_fields(status, r, retryable=False)
+            detail = 'file exceeds the upload limit' if status == 413 else (fields.get('error_code') or 'invalid file')
             _print_upload_message(f'8Hats did not accept the file ({detail}); nothing was saved. Do not edit the file by hand. ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error=err if isinstance(err, str) else f'http {status}')
+            _link_result(out, None, route='agent-device', error=fields.get('error_code') or f'http {status}', **fields)
             return 1
         if status == 409 and err == 'idempotency_conflict':
             _print_upload_message('8Hats reported an idempotency conflict (this upload key was already used for different data); nothing was saved. ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error='idempotency_conflict')
+            _link_result(out, None, route='agent-device', error='idempotency_conflict', **_http_error_fields(status, r, retryable=False))
             return 1
         if status == 429:
             wait_s = r.get('retry_after_seconds')
             wait_s = wait_s if isinstance(wait_s, int) else 60
             print(f'8Hats is busy: wait {wait_s} seconds, then run upload again; nothing was saved.')
-            _link_result(out, None, route='agent-device', error='rate_limited')
+            _link_result(out, None, route='agent-device', error='rate_limited', **_http_error_fields(status, r, retryable=True))
+            return 1
+        if isinstance(status, int) and 400 <= status < 500 and status not in (408, 429):
+            fields = _http_error_fields(status, r, retryable=False)
+            label = upload_error_label(fields) or f'HTTP {status}'
+            _print_upload_message(f'8Hats rejected the upload ({label}); nothing was saved. ' + OTHER_WAYS, out)
+            _link_result(out, None, route='agent-device', error=fields.get('error_code') or f'http {status}', **fields)
             return 1
         if status is None and r.get('before_send'):
             _print_upload_message(f'could not reach 8Hats ({r.get("detail")}); nothing was sent. ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error='network')
+            _link_result(out, None, route='agent-device', error='network', **_http_error_fields(None, r, retryable=True))
             return 1
         _write_private(out / UNCERTAIN_FILE, {'at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'),
                                               'sha256': payload_sha256})
@@ -4083,7 +4155,8 @@ def cmd_upload(a):
             uploaded = False
         else:
             _print_upload_message(_link_error(status, r, base, sent=True), out)
-            _link_result(out, st['code'], error=r.get('error') if isinstance(r.get('error'), str) else f'http {status}')
+            fields = _http_error_fields(status, r)
+            _link_result(out, st['code'], error=fields.get('error_code') or f'http {status}', **fields)
             return 1
     else:
         refused = {'waiting': 'not_allowed_yet', 'cancelled': 'cancelled', 'expired': 'expired', 'used': 'already_used'}
@@ -4093,7 +4166,8 @@ def cmd_upload(a):
             if state in ('expired', 'cancelled'):
                 (out / LINK_FILE).unlink(missing_ok=True)
         else:
-            _link_result(out, st['code'], error=r.get('error') if isinstance(r.get('error'), str) else f'http {status}')
+            fields = _http_error_fields(status, r)
+            _link_result(out, st['code'], error=fields.get('error_code') or f'http {status}', **fields)
         return 1
     (out / LINK_FILE).unlink(missing_ok=True)
     (out / LINK_RESULT_FILE).unlink(missing_ok=True)
