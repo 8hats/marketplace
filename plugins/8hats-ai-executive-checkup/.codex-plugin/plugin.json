@@ -1,0 +1,51 @@
+{
+  "name": "8hats-ai-executive-checkup",
+  "version": "7.26.0",
+  "description": "Audit how you use AI agents on your computer with a local HTML report and optional summary upload to your 8Hats account.",
+  "author": {
+    "name": "8Hats Lab",
+    "email": "hello@8hats.ai",
+    "url": "https://8hats.ai"
+  },
+  "homepage": "https://8hats.ai/checkup",
+  "repository": "https://github.com/8hats/marketplace",
+  "license": "Proprietary",
+  "keywords": [
+    "checkup",
+    "ai-agent",
+    "executives",
+    "founders",
+    "productivity",
+    "workflow-audit"
+  ],
+  "skills": "./skills/",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "8Hats AI Executive Checkup",
+    "shortDescription": "Local AI agent usage checkup",
+    "longDescription": "See how you work with AI agents over the preceding 14 full days. Runs locally on your computer using the Python 3.9+ standard library and opens an illustrated local HTML report without requiring an account. You review and confirm the local agent history folders before anything is read. After the local report opens, you can preview the exact summary file (counts and setup metadata only; no chat text, prompts, or file contents) and explicitly choose whether to upload it to your 8Hats account.",
+    "developerName": "8Hats Lab",
+    "category": "Productivity",
+    "capabilities": [
+      "Local AI agent history audit",
+      "Local HTML report without sign-in",
+      "Optional previewed summary upload"
+    ],
+    "websiteURL": "https://8hats.ai/checkup",
+    "supportURL": "https://8hats.ai/checkup",
+    "privacyPolicyURL": "https://8hats.ai/privacy",
+    "termsOfServiceURL": "https://8hats.ai/legal/terms.html",
+    "defaultPrompt": [
+      "Run the 8Hats AI Executive Checkup on my computer."
+    ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "publication": {
+        "release_notes": "Initial OpenAI Plugin Directory submission for 8Hats AI Executive Checkup 7.26.0 (unified illustrated local HTML report, Checkup runtime 2026-12-18-7.26)."
+      }
+    }
+  }
+}

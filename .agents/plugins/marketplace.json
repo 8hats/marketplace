@@ -27,6 +27,18 @@
         "authentication": "ON_USE"
       },
       "category": "Developer Tools"
+    },
+    {
+      "name": "8hats-ai-executive-checkup",
+      "source": {
+        "source": "local",
+        "path": "./plugins/8hats-ai-executive-checkup"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Productivity"
     }
   ]
 }
