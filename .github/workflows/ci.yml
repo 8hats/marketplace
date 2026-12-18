@@ -285,10 +285,7 @@ jobs:
           pattern='ak_8hats_|BEGIN [A-Z ]*PRIVATE KEY|hats8-auth|auth-idp-jwks-keys|SEED_SERVICE_SECRET'
           # Lines that define a key's format and hold no key. Each entry is path:exact line, so
           # any other text in the same file, or the same text elsewhere, still fails.
-          allowed=$(cat <<'ALLOW'
-          ./plugins/8hats-ai-executive-checkup/checkup/flow.py:KIT_KEY_RE = re.compile(r'^ak_8hats_[A-Za-z0-9_-]{8,200}$')
-          ALLOW
-          )
+          allowed=""
           hits=$(grep -RInE "$pattern" . --exclude-dir=.git --exclude-dir=.github --exclude-dir=node_modules |
             while IFS= read -r line; do
               entry=$(printf '%s' "$line" | sed -E 's/^([^:]+):[0-9]+:/\1:/')
