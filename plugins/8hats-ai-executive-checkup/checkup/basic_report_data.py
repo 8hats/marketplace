@@ -1,0 +1,601 @@
+"""Data layer of the local basic (Short) report, 8Hats edition: one JSON document built by the script from the local
+package.
+
+Design-independent on purpose: a fixed page template (the checkup-report kit) fills itself from this document. Headings
+and layout belong to the template; this module only decides values, units, caveats and states.
+
+Rules:
+- every block stands on its own: a measured zero stays 0; missing or conflicting data is status «not_measured» with a
+  short reason; the document never fails as a whole;
+- no dates or day counts (the 14-date window stays in code), nothing about time saved, no model names (LLM provider names
+  only), no comparison, rank, benchmark or prices;
+- the founder's example is a fixed constant approved for that place, never computed.
+
+    python3 basic_report_data.py diagnostic-package.json            # prints the document
+    python3 basic_report_data.py --short-input diagnostic-package.json   # the kit's checkup-short-input-v1
+"""
+from decimal import Decimal
+import json
+from pathlib import Path
+import sys
+
+import au_report
+import au_report_v2 as v2
+import report
+
+SCHEMA = 'checkup-basic-report-1'
+TITLE = '8Hats AI Executive Checkup'
+MISSING = 'Not measured'
+CHECKUP_URL = 'https://8hats.ai/checkup'
+FEEDBACK_URL = 'https://app.8hats.ai/dashboard/feedback?topic=report'
+DATES = 14
+FOUNDER = {'name': '8Hats Lab founder', 'role': 'founder of 8Hats Lab', 'power': 19, 'usage': '36.4', 'usage_unit': 'AI agent-hours',
+           'usage_minutes_per_day': '2184.0', 'output': 143, 'read': 1320, 'eligible': 3738}
+HARNESS_ORDER = (('claude', 'Claude Code'), ('codex', 'Codex'), ('antigravity', 'Antigravity'), ('gemini', 'Gemini CLI'),
+                 ('kimi', 'Kimi Code'))
+HARNESS_NAMES = dict(HARNESS_ORDER)
+PROVIDERS = ('Anthropic', 'OpenAI', 'Google', 'Moonshot AI')
+MAKER = (('claude-', 'Anthropic'), ('gpt-', 'OpenAI'), ('gemini-', 'Google'), ('kimi-', 'Moonshot AI'),
+         ('moonshot-', 'Moonshot AI'))
+PROMPT = {'title': 'Ask how to check the result',
+          'text': 'When you finish, give me the result, one way to verify it and anything you couldn’t check.'}
+RETURN = {'title': 'Come back in 14 days to see your progress',
+          'text': 'Pick one prompt to try. Then run another Checkup on the same setup and compare the two reports.',
+          'url': CHECKUP_URL}
+
+
+def _get(d, *path):
+    for k in path:
+        d = d.get(k) if isinstance(d, dict) else None
+    return d
+
+
+def _whole(*xs):
+    return all(type(x) is int and x >= 0 for x in xs)
+
+
+def _n(x):
+    return f'{x:,}'
+
+
+def _hm(minutes):
+    h, m = divmod(minutes, 60)
+    return (f'{h:,} h {m} min' if m else f'{h:,} h') if h else f'{m} min'
+
+
+def history_partial(pkg):
+    ia = pkg.get('input_activity_v1')
+    statuses = [v.get('status') for v in (pkg.get('assistant_history') or {}).values() if isinstance(v, dict)]
+    return bool((isinstance(ia, dict) and ia.get('partial') == 1) or pkg.get('scan_reasons')
+                or 'partial' in statuses or 'unreadable' in statuses)
+
+
+def harnesses(pkg):
+    history = pkg.get('assistant_history') or {}
+    used = {k for k, v in history.items() if isinstance(v, dict) and _whole(v.get('sessions')) and v['sessions'] > 0}
+    names = [name for key, name in HARNESS_ORDER if key in used]
+    complete = not (used - set(HARNESS_NAMES)) and not history_partial(pkg)
+    return {'names': names, 'complete': complete if names else False}
+
+
+def _families(profile):
+    import setup_profile as sp
+    allow = set(sp.ALLOW['public_model_families'])
+    found, unknown = set(), False
+    rows = _get(profile, 'models', 'value')
+    if isinstance(rows, list):
+        for r in rows:
+            fam = r.get('family') if isinstance(r, dict) else None
+            if isinstance(fam, str) and fam in allow:
+                found.add(fam)
+            else:
+                unknown = True
+    raw = _get(profile, 'values', 'models')
+    if isinstance(raw, dict):
+        for key, amount in raw.items():
+            if not _whole(amount):
+                unknown = True
+            elif amount >= 3:          # a provider with under 3 turns is not named
+                fam = sp.family(key)
+                if fam == 'other':
+                    unknown = True
+                else:
+                    found.add(fam)
+    return found, unknown
+
+
+def providers(pkg):
+    """LLM provider names (makers) from the setup profiles; the families themselves never leave this function."""
+    others = pkg.get('providers') if isinstance(pkg.get('providers'), dict) else {}
+    profiles = [pkg.get('setup')] + [_get(p, 'setup') for p in others.values()]
+    found, unknown = set(), False
+    try:
+        for profile in profiles:
+            if isinstance(profile, dict):
+                fams, odd = _families(profile)
+                found |= fams
+                unknown |= odd
+    except ImportError:
+        return {'names': [], 'complete': False}
+    makers = set()
+    for fam in found:
+        maker = next((m for prefix, m in MAKER if fam.startswith(prefix)), None)
+        if maker:
+            makers.add(maker)
+        else:
+            unknown = True
+    names = [p for p in PROVIDERS if p in makers]
+    return {'names': names, 'complete': bool(names) and not unknown and not history_partial(pkg)}
+
+
+def _reading(value=None, display=None, unit=None, caveat=None, reason=None):
+    if value is None:
+        return {'status': 'not_measured', 'value': None, 'display': MISSING, 'unit': None, 'caveat': None, 'reason': reason}
+    return {'status': 'measured', 'value': value, 'display': display, 'unit': unit, 'caveat': caveat, 'reason': None}
+
+
+USAGE_PARTIAL_CAVEAT = 'Covers only the history we could read — real usage may be higher'   # owner 17.12, exact
+
+
+def readings(pkg):
+    """Power = W.peak; Usage = W.session_minutes/60/14 (one decimal, AI agent-minutes below one hour); Output = B.no_proof.d
+    (a 0 is measured when business groups were seen)."""
+    ia, _ = v2.activity_blocks(pkg)
+    w = (ia or {}).get('window') or {}
+    occ, sm, peak = w.get('occupied'), w.get('session_minutes'), w.get('peak')
+    partial = history_partial(pkg)
+    present = _whole(occ, sm, peak)
+    active = present and occ > 0 and sm >= occ and peak >= 1     # the aggregates agree
+    # Validation drops contradictory windows. Use rejected counts only to explain a missing value.
+    raw = _get(pkg, 'input_activity_v1', 'window')
+    raw_occ, raw_sm = _get(raw, 'occupied'), _get(raw, 'session_minutes')
+    disagree = not active and _whole(raw_occ, raw_sm) and (raw_occ > 0 or raw_sm > 0)
+    idle = 'No active minutes were recorded.'
+    power = (_reading(peak, _n(peak), 'AI chat active in your busiest minute' if peak == 1 else
+                      'AI chats active in your busiest minute',
+                      'The most you used at once' + (' in the history we could read. The real peak may be higher.'
+                                                     if partial else '. It does not show how much your setup can handle.'))
+             if active else _reading(reason=idle))
+    # Partial history changes the note, never the denominator.
+    if active:
+        per_day = Decimal(sm) / DATES
+        hours = per_day / 60
+        number, unit = (v2._fixed(hours), 'AI agent-hours') if hours >= 1 else (v2._fixed(per_day), 'AI agent-minutes')
+        usage = _reading(number, number, f'{unit} per calendar day, every chat added up',
+                         USAGE_PARTIAL_CAVEAT if partial else
+                         'Three chats active for the same 20 minutes make one AI agent-hour'
+                         + (', so a day can pass 24. ' if unit == 'AI agent-hours' else '. ')
+                         + 'This is AI activity, not your working hours.')
+        usage.update(unit_short='h' if unit == 'AI agent-hours' else 'min', minutes_per_day=str(v2._round(per_day)))
+    else:
+        usage = _reading(reason='The activity counts in this report do not agree.' if disagree else idle)
+    business = _get(pkg, 'domain_slices', 'business') or {}
+    claims, gaps, tasks = _get(business, 'no_proof', 'd'), _get(business, 'no_proof', 'n'), business.get('tasks')
+    seen = _whole(tasks) and tasks > 0
+    if seen and _whole(claims) and (gaps is None or (_whole(gaps) and gaps <= claims)):
+        output = _reading(claims, _n(claims), 'time AI said “done” on business tasks' if claims == 1 else
+                          'times AI said “done” on business tasks',
+                          'These are messages, not finished tasks. They do not show whether you used the result.')
+    else:
+        output = _reading(reason='The business counts in this report do not agree.' if seen
+                          else 'No business work was read for this report.')
+    sampling = _get(pkg, 'benchmark_daily', 'sampling') or {}
+    read, eligible = sampling.get('labelled_n'), sampling.get('eligible_n')
+    # The kit refuses read == 0 with eligible > 0; nothing read means the sampling line is unavailable (never refuse).
+    output['read'] = ({'read': read, 'eligible': eligible} if _whole(read, eligible) and 0 < read <= eligible
+                      else None)
+    return {'power': power, 'usage': usage, 'output': output}, {'active': active, 'partial': partial, 'disagree': disagree,
+                                                                'session_minutes': sm if active else None,
+                                                                'occupied': occ if active else None}
+
+
+def takeaway(r, ctx):
+    claims = r['output']['value']
+    if ctx['active']:
+        sm, occ = ctx['session_minutes'], ctx['occupied']
+        head = f'Your AI was active for {_hm(sm)}' + (f' in {_hm(occ)} on the clock.' if sm > occ else '.')
+    else:
+        head = 'Ask AI to show you how to check its work.'
+    sub = ' '.join(x for x in (
+        'This covers only the history we could read.' if ctx['active'] and ctx['partial'] else '',
+        'Chats ran side by side, so their time adds up.' if ctx['active'] and ctx['session_minutes'] > ctx['occupied']
+        else 'You had one chat active at a time.' if ctx['active'] else '',
+        (f'AI said “done” {_n(claims) + " times" if claims != 1 else "once"} on business tasks. That is its own report, '
+         'so ask it to show you how to check. The prompt below does that.') if claims
+        else 'The prompt below asks AI to show you how to check its work.') if x)
+    return {'head': head, 'text': sub}
+
+
+def untested(pkg):
+    """Hook for the support list: `_untested_setup` and optional `_untested_pairs`."""
+    flagged = bool(pkg.get('_untested_setup'))
+    pairs = []
+    for p in (pkg.get('_untested_pairs') or ()) if flagged else ():
+        if isinstance(p, dict):
+            pairs.append({'harness': p.get('harness') if p.get('harness') in HARNESS_NAMES.values() else 'Unknown',
+                          'provider': p.get('provider') if p.get('provider') in PROVIDERS else 'Unknown'})
+    return {'provisional': flagged, 'pairs': pairs,
+            'draft': 'Please review my setup and let me know when I can get a reliable report.'
+                     + ''.join(f'\nHarness: {p["harness"]} · LLM provider: {p["provider"]}' for p in pairs)}
+
+
+def scan(pkg):
+    if not pkg.get('scan_reasons'):
+        return None
+    if (pkg.get('counts') or {}).get('sessions') == 0:
+        return {'kind': 'setup_only', 'text': 'No AI history was found on this computer for this Checkup, so there is '
+                'nothing to measure yet. Run the Checkup again after you have used Claude Code, Codex, Antigravity, '
+                'Gemini CLI or Kimi Code.'}
+    return {'kind': 'incomplete', 'text': 'Part of the history could not be read. Readings that depend on it say Not '
+            'measured. Check log access and timestamps, then run a fresh scan.'}
+
+
+def share(pkg, example, brand, flagged, ctx, r):
+    """The card and post, or why sharing is off. The card fields come from au_report_v2.share_readings."""
+    why = ('sample' if example else 'edition' if brand.get('name') != '8Hats Lab' else 'untested_setup' if flagged
+           else 'partial_history' if ctx['partial'] else 'no_daily_activity' if r['usage']['value'] is None else None)
+    if why:
+        return {'eligible': False, 'withheld': why}
+    sr = v2.share_readings(pkg)
+    driver = v2.share_driver(pkg, brand)          # partial history never reaches here (withheld above)
+    return {'eligible': True, 'withheld': None,
+            'card': {'heading': v2.SHARE_HEADING, 'took': v2.SHARE_TOOK, 'url': v2.SHARE_URL_CARD,
+                     'driver': ({'title': driver['title'], 'line': driver['card_line']} if driver else None),
+                     **{k: (' '.join(x for x in sr[k] if x) if sr[k] else MISSING) for k in ('daily', 'peak', 'claims')},
+                     'claims_note': v2.SHARE_CLAIMS_NOTE, 'parallel_note': v2.SHARE_PARALLEL_NOTE},
+            'post': v2.share_post(sr, False, driver)}
+
+
+def summary(doc):
+    r, s = doc['readings'], doc['setup']
+    rows = [TITLE, doc['kind'] + (' (illustrative data)' if doc['example'] else ''),
+            f'Harnesses{"" if s["harnesses"]["complete"] else " include"}: '
+            + (', '.join(s['harnesses']['names']) or 'Not available in this Checkup'),
+            f'LLM providers{"" if s["providers"]["complete"] else " include"}: '
+            + (', '.join(s['providers']['names']) or 'Not available in this Checkup')]
+    if doc['partial_history']:
+        rows.append('Part of the history is missing.')
+    if doc['notice']['provisional']:
+        rows.append('Provisional: we haven’t tested this setup yet.')
+    rows += ['', *(f'{name.title()}: ' + (f'{x["display"]} {x["unit"]}' if x['status'] == 'measured' else MISSING)
+                   for name, x in r.items()), '', CHECKUP_URL]
+    return '\n'.join(rows)
+
+
+def build(pkg, *, example=False, brand=None):
+    brand = brand or {'name': '8Hats Lab'}
+    r, ctx = readings(pkg)
+    notice = untested(pkg)
+    # Driver gate: also every app's history must be read; driver_type checks only the window.
+    driver = None if example or notice['provisional'] or ctx['partial'] else v2.share_driver(pkg, brand)
+    href, label = v2.cta_target(pkg, example)
+    doc = {
+        'schema': SCHEMA, 'title': TITLE, 'kind': 'Sample Short Report' if example else 'Your Short Report',
+        'example': bool(example),
+        'setup': {'harnesses': harnesses(pkg), 'providers': providers(pkg)},
+        'partial_history': ctx['partial'], 'scan': scan(pkg), 'notice': notice,
+        'readings': r,
+        # One real Checkup next to yours (fixed, approved); left out only on the report it was taken from.
+        'reference': None if pkg.get('_reference_report') is True else FOUNDER,
+        'takeaway': takeaway(r, ctx),
+        'driver': ({'key': driver['key'], 'title': driver['title'], 'teaser': driver['teaser'],
+                    'card_line': driver['card_line']} if driver else None),
+        'share': share(pkg, example, brand, notice['provisional'], ctx, r),
+        'detailed': {'href': href, 'label': label, 'saved': bool(pkg.get('_results_url')),
+                     'locked': ['Parallel work', 'Autonomy', 'Evidence'], 'more_prompts': 7},
+        'prompt': PROMPT,
+        'feedback': None if example else {'url': FEEDBACK_URL,
+                                          'draft': 'My Checkup numbers look off. I can help you investigate. What I expected: '},
+        'return': RETURN,
+    }
+    doc['summary'] = summary(doc)
+    return doc
+
+
+# ------------------------------------------------------------------------------------------------ kit adapter
+# The page comes from the Clay Pit Crew kit
+# (checkup-report, input format checkup-report-input-v1). kit_input maps the local package onto that format
+# and lists every field it cannot fill, with the reason. It never invents, pads or zero-fills a value: a missing field
+# stays missing, and the caller renders the per-block «Not measured» states.
+KIT_FORMAT = 'checkup-report-input-v1'
+KIT_INTERFACES = {'Claude Code', 'Codex', 'Antigravity'}          # Paseo needs proof from the history (not local yet)
+KIT_PROVIDERS = ('OpenAI', 'Anthropic', 'Google')
+
+
+def _current_activity(pkg):
+    if 'agent_activity_v2' in pkg:
+        from activity_projection import valid
+        if valid(pkg['agent_activity_v2']):
+            return {'agent_activity_v2': pkg['agent_activity_v2']}
+    return {}
+
+
+def kit_input(pkg, *, example=False):
+    """(input dict with every field that could be filled, [(field, reason)] for the rest)."""
+    gaps, out = [], {'format': KIT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg)}
+    names = harnesses(pkg)['names']
+    if len(names) == 1 and names[0] in KIT_INTERFACES:
+        out['interface'] = names[0]
+    else:
+        gaps.append(('interface', 'one interface from the kit list is needed; this run used: '
+                     + (', '.join(names) if names else 'none recorded')))
+    prov = providers(pkg)['names']
+    if prov and all(p in KIT_PROVIDERS for p in prov):
+        out['providers'] = [p for p in KIT_PROVIDERS if p in prov]
+    else:
+        gaps.append(('providers', 'no recognised LLM provider in the setup profiles' if not prov
+                     else 'provider outside the kit list: ' + ', '.join(p for p in prov if p not in KIT_PROVIDERS)))
+    sessions = _get(pkg, 'raw_skeleton_v1', 'full_window', 'sessions_total')
+    if _whole(sessions) and sessions > 0:
+        out['chats'] = sessions
+    else:
+        gaps.append(('chats', 'no recorded chats'))
+    flagged = untested(pkg)['provisional']
+    complete = _get(pkg, 'measures', 'coverage', 'complete') is True and not history_partial(pkg)
+    out['scope'] = {'tested': not flagged, 'complete': complete}
+    if flagged or not complete:
+        gaps.append(('scope', ('untested setup' if flagged else '') + (' and ' if flagged and not complete else '')
+                     + ('partial or unread history' if not complete else '')))
+    ia, od = v2.activity_blocks(pkg)
+    if ia and ia.get('partial') == 0 and isinstance(ia.get('classified'), dict) and all(
+            isinstance(ia['classified'].get(k), dict) for k in ('g10', 'g30', 'g60')):
+        w = ia['window']
+        out['input_activity_v1'] = {'partial': 0, 'window': {k: w[k] for k in ('session_minutes', 'occupied', 'overlap', 'peak')},
+                                    'classified': {k: {f: ia['classified'][k][f] for f in ('starts', 'active', 'hist', 'calls',
+                                                                                            'median_calls_x2', 'no_calls')
+                                                       if f in ia['classified'][k]} for k in ('g10', 'g30', 'g60')}}
+    else:
+        gaps.append(('input_activity_v1', 'activity counts missing, invalid, partial or unclassified'))
+    if od and _whole(od.get('five')):
+        out['five_plus_minutes'] = od['five']
+    else:
+        gaps.append(('five_plus_minutes', 'observed activity counts missing or invalid'))
+    gaps.append(('daily_session_minutes', 'not recorded by the local package (only two weekly sums); the kit uses it '
+                 'for the busiest day on the detailed report'))
+    st = _get(pkg, 'raw_skeleton_v1', 'stretch_distribution') or {}
+    if _whole(st.get('count')) and st['count'] > 0 and all(type(st.get(k)) in (int, float) for k in ('p50', 'p90')) \
+            and 0 <= st['p50'] <= st['p90'] and not pkg.get('scan_reasons'):
+        out['runs'] = {'count': st['count'], 'p50_seconds': st['p50'], 'p90_seconds': st['p90']}
+    else:
+        gaps.append(('runs', 'no complete run history'))
+    ds = pkg.get('domain_slices') or {}
+    try:
+        out['domain_slices'] = {k: {'tasks': ds[k]['tasks'], 'sent_back': {q: ds[k]['sent_back'][q] for q in ('n', 'd')},
+                                    **({'no_proof': {q: ds[k]['no_proof'][q] for q in ('n', 'd')}} if k == 'business' else {})}
+                                for k in ('all', 'business', 'engineering')}
+    except (KeyError, TypeError):
+        gaps.append(('domain_slices', 'task groups missing'))
+    bz = (od or {}).get('business') if od else None
+    if isinstance(bz, list) and len(bz) == 5 and _whole(*bz):
+        out['business_flags'] = dict(zip(('change_only', 'takeover_only', 'both', 'after_completion_claim',
+                                          'explicitly_accepted'), bz))
+    else:
+        gaps.append(('business_flags', 'the private business breakdown is not recorded locally'))
+    q = _get(pkg, 'benchmark_daily', 'quality_2x2', 'business') or {}
+    both = q.get('both_n', q.get('both_returned_and_no_proof_n'))
+    cells = {'outcome_d': q.get('outcome_d'), 'checked_n': q.get('checked_n'), 'clean_n': q.get('clean_n'),
+             'returned_only_n': q.get('returned_only_n'), 'no_proof_only_n': q.get('no_proof_only_n'),
+             'both_returned_and_no_proof_n': both}
+    if _whole(*cells.values()):
+        out['business_quality'] = cells
+    else:
+        gaps.append(('business_quality', 'business task start check missing'))
+    sm = _get(pkg, 'benchmark_daily', 'sampling') or {}
+    unread = _get(pkg, 'au_signs', 'canonical', 'trace_coverage', 'unreadable_tasks')
+    if _whole(sm.get('labelled_n'), sm.get('eligible_n'), unread) and 0 < sm['labelled_n'] <= sm['eligible_n']:
+        out['message_sampling'] = {'read': sm['labelled_n'], 'eligible': sm['eligible_n'], 'unreadable_tasks': unread}
+    else:
+        gaps.append(('message_sampling', 'messages read or eligible not reported'))
+    return out, gaps
+
+
+# ------------------------------------------------------------------------------------------------ short input
+# checkup-short-input-v1, the kit's input for the local Short report. The kit owns every
+# heading, caveat and reason text; the package sends numbers, fixed names and reason codes only.
+# Fields marked «proposed» were asked of the kit (detailed link, driver gate) and may be renamed.
+SHORT_FORMAT = 'checkup-short-input-v1'
+REASONS = ('no_activity', 'partial_history', 'no_business_work', 'counts_disagree', 'not_read')
+SHORT_HARNESSES = ('Claude Code', 'Codex', 'Antigravity', 'Gemini CLI', 'Kimi Code', 'Unknown')
+SHORT_PROVIDERS = ('Anthropic', 'OpenAI', 'Google', 'Moonshot AI', 'Unknown')
+
+
+def short_input(pkg, *, example=False, brand=None):
+    brand = brand or {'name': '8Hats Lab'}
+    r, ctx = readings(pkg)
+    ia, _ = v2.activity_blocks(pkg)
+    partial = ctx['partial']
+    if r['power']['status'] == 'measured':
+        power = {'value': r['power']['value']}
+    else:
+        power = {'reason': 'not_read' if pkg.get('counts', {}).get('sessions') == 0 else 'no_activity'}
+    if r['usage']['status'] == 'measured':
+        usage = {'session_minutes': ctx['session_minutes']}
+    else:
+        usage = {'reason': 'counts_disagree' if ctx['disagree'] else 'no_activity'}
+    business = _get(pkg, 'domain_slices', 'business') or {}
+    if r['output']['status'] == 'measured':
+        read = r['output']['read'] or {}
+        output = {'value': r['output']['value'], 'read': read.get('read'), 'eligible': read.get('eligible'),
+                  'without_category': None, 'business_groups': business.get('tasks')}
+    else:
+        seen = _whole(business.get('tasks')) and business['tasks'] > 0
+        output = {'reason': 'counts_disagree' if seen else 'no_business_work'}
+    notice = untested(pkg)
+    href, label = v2.cta_target(pkg, example)
+    g30 = _get(ia, 'classified', 'g30') if ia else None
+    sessions = _get(pkg, 'raw_skeleton_v1', 'full_window', 'sessions_total')
+    driver_allowed = bool(not example and not notice['provisional'] and not partial
+                          and brand.get('name') == '8Hats Lab' and v2.share_driver(pkg, brand))
+    return {
+        'format': SHORT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
+        'interface': None,                       # Paseo needs proof from the history; none locally yet
+        'harnesses': harnesses(pkg), 'providers': providers(pkg),
+        'chats': sessions if _whole(sessions) and sessions > 0 else None,
+        # An unflagged run counts as tested (the package reads only tested stores; the run report's list adds the flag).
+        'setup': ({'status': 'untested', 'pairs': notice['pairs'] or [{'harness': 'Unknown', 'provider': 'Unknown'}]}
+                  if notice['provisional'] else {'status': 'tested', 'pairs': []}),
+        'partial_history': partial,
+        'activity': ({'window': {k: ia['window'][k] for k in ('session_minutes', 'occupied', 'overlap', 'peak')},
+                      'classified': ({'g30': {'starts': g30['starts'], 'hist': g30['hist']}}
+                                     if isinstance(g30, dict) and 'starts' in g30 and 'hist' in g30 else None)}
+                     if ia and ctx['active'] else None),
+        'power': power, 'usage': usage, 'output': output,
+        'show_multiplier': False,                # no matched Stage 1 reference
+        'detailed': kit_detailed(href, label),
+        'driver_allowed': driver_allowed,
+    }
+
+
+# The kit accepts a plain phrase only; the owner's naming rule is «8Hats Lab», never bare «8Hats».
+KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
+KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
+KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
+KIT_SHA = '772a659a7c5330c33b4080e61b32e411565a06d6'
+
+
+REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
+
+
+def kit_detailed(href, label):
+    """The kit accepts a fixed set of report addresses and labels. Any other results link (an old #result-ID link, a
+    test server) falls back to the plain Reports address, so the reader always gets a report and a working link."""
+    import re
+    _kit_build()                                  # puts the kit's folders first on the import path
+    import importlib
+    data = importlib.import_module('data')
+    if Path(getattr(data, '__file__', '')).resolve().parent != Path(__file__).resolve().parent / KIT_DIR:
+        data = None                               # never trust another module named data
+    route = getattr(data, 'ROUTE', None)
+    labels = getattr(data, 'LABELS', ())
+    label = KIT_LABELS.get(label, label)
+    ok = route and re.fullmatch(rf'detailed\.html|#detail-prompt|(?:https://app\.8hats\.ai)?(?:{route})', href)
+    if not ok or label not in labels:
+        return {'href': REPORTS_URL, 'label': 'Open Reports'}
+    return {'href': href, 'label': label}
+
+
+def _kit_build():
+    import importlib.util
+    import sys as _sys
+    name = 'checkup_report_build'
+    if name not in _sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / KIT_DIR / KIT_ENTRY)
+        module = importlib.util.module_from_spec(spec)
+        _sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return _sys.modules[name]
+
+
+def local_request(pkg, example):
+    """Keep the saved and sample destinations. Unsent runs expose a selectable prompt even without scripts."""
+    from html import escape
+    paths = pkg.get('_handoff_paths')
+    if example or pkg.get('_results_url') or not paths:
+        return v2.upload_html(pkg, example)
+    host = pkg.get('_report_host')
+    tool = host if host in ('Claude Code', 'Codex') else 'AI agent'
+    request = report.DETAIL_REQUEST.format(*paths)
+    copied = f'Prompt copied. Paste it into the same {tool} chat where you ran Checkup.'
+    return (f'<div class="detail-request" id="detail-prompt">'
+            f'<h3>Send this prompt to {tool}</h3>'
+            f'<p class="detail-hint">Copy this prompt and paste it into the same {tool} chat where you ran Checkup.</p>'
+            f'<textarea id="detail-phrase" class="field" aria-label="Prompt for {tool}" readonly rows="7">'
+            f'{escape(request)}</textarea>'
+            '<noscript><p class="nt">Select the prompt and use Copy on your device.</p></noscript>'
+            '<div class="tr">'
+            f'<button id="copy-detail-again" class="btn" type="button" hidden data-copied="{copied}">'
+            f'{v2.COPY_ICON}Get detailed report</button>'
+            f'<a class="manual-upload" href="{escape(report.DETAILS_URL)}" target="_blank" rel="noopener">'
+            'Manual upload in Reports</a></div>'
+            '<p class="nt" id="detail-copy-status" role="status"></p></div>')
+
+
+def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
+    """The local Short report page from the vendored kit. Our block (the request for the detailed report, the manual upload
+    and the upload privacy line) goes into the kit's slot; ids the flow's chat texts name stay as they were."""
+    from html import escape
+    results = pkg.get('_results_url')
+    note = ('Example only · No upload. The next screen uses illustrative data.' if example else
+            'Your report is saved in your account.' if results else
+            'Review the file with your AI agent before you approve the upload. You can also keep this report local.')
+    # Keep empty/setup and scan-only explanations. File counts and failure reasons stay in local diagnostics.
+    explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') == [au_report.SCAN_ONLY_REASON])
+    status = au_report.scan_banner(pkg) if explain and not example else ''
+    slot = ('<section class="local-next" aria-label="Detailed report request"><div class="w">'
+            + status
+            + local_request(pkg, example)
+            + f'<p class="nt">{escape(note)}</p>'
+            + (f'<p class="nt">{escape(v2.PRIVACY)}</p>' if not example and not results else '')
+            + '</div></section>')
+    head = (f'<meta name="referrer" content="no-referrer"><meta name="diagnostic-report-copy" content="{escape(copy_rev)}">'
+            f'<meta name="checkup-report-kit" content="{KIT_SHA}"><style>{SLOT_CSS}</style>')
+    data = short_input(pkg, example=example, brand=brand)
+    scripts = copy_script or au_report.COPY
+    if data['detailed']['href'] == '#detail-prompt':
+        scripts = DETAIL_JUMP + scripts
+    page, _ = _kit_build().short_page(data, slot, head, scripts)
+    return page
+
+
+# Without scripts the fragment still scrolls. With scripts, copy synchronously within the
+# original click so the browser can use its user activation, including in a local file.
+DETAIL_JUMP = """<script>
+(() => {
+  const link = document.querySelector('.tease a.btn[href="#detail-prompt"]');
+  const prompt = document.getElementById('detail-prompt');
+  const field = document.getElementById('detail-phrase');
+  const copy = document.getElementById('copy-detail-again');
+  if (!link || !prompt || !field || !copy) return;
+  link.addEventListener('click', event => {
+    if (copy.hidden || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    prompt.scrollIntoView({block: 'start'});
+    field.focus({preventScroll: true});
+    copy.click();
+  });
+})();
+</script>"""
+
+
+SLOT_CSS = """
+.local-next .w{display:grid;gap:8px;padding-block:16px;grid-template-columns:minmax(0,1fr)}
+.local-next .detail-request{margin-top:12px;max-width:780px;scroll-margin-top:20px}
+.local-next textarea{display:block;width:100%;margin-top:12px;padding:14px 16px;font:inherit;font-size:16px;
+  color:var(--ink);background:#fff;border:1px solid var(--mute);border-radius:8px;resize:vertical;overflow-wrap:anywhere;field-sizing:content;min-height:6em}
+.local-next button[hidden]{display:none}
+.local-next .btn svg{width:22px;height:22px;flex:none}
+.local-next .btn{justify-content:center}
+.local-next .tr{margin-top:16px}
+.local-next .nt[role=status]:not(:empty){margin-top:12px;font-weight:700}
+#compare .pl b{font-size:clamp(20px,2.2vw,30px);line-height:1.2}
+#compare .pl .long{display:block;overflow-wrap:anywhere;letter-spacing:-.025em}
+@media screen and (max-width:680px){
+  #compare .pods{grid-template-columns:minmax(0,1fr);gap:32px}
+  #compare .pod h3{font-size:18px;min-height:0}
+  #compare .pd{height:152px;margin-top:10px}
+  #compare .pc .art{height:72px}
+  #compare .pc i{height:calc(var(--h)*80px)}
+  #compare .pl{margin-top:8px}
+  #compare .pl .long{font-size:18px}
+  #compare .pl p{font-size:14px}
+  #compare .x{margin-top:10px}
+}
+@media(scripting:none){body :is(.inv,[data-share],[data-prompt],[data-feedback]){display:none}}
+@media print{.local-next{display:none}}
+"""
+
+
+def main(argv=None):
+    args = (argv if argv is not None else sys.argv[1:])
+    short = '--short-input' in args
+    args = [a for a in args if a != '--short-input']
+    if len(args) != 1:
+        sys.exit('usage: basic_report_data.py [--short-input] diagnostic-package.json')
+    with open(args[0], encoding='utf-8') as f:
+        pkg = json.load(f)
+    json.dump(short_input(pkg) if short else build(pkg), sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write('\n')
+
+
+if __name__ == '__main__':
+    main()

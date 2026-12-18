@@ -1,0 +1,42 @@
+{
+  "team": {
+    "title": "The Le Mans Team Principal",
+    "teaser": "Your seat is on the pit wall. While one car comes in for tyres, the others keep racing. Your trick is keeping the whole team moving.",
+    "post": "My seat is on the pit wall. While one car comes in for tyres, the others keep racing.",
+    "setup": "At Le Mans, a car can be in the pits while the rest of the team is still racing. Your timing screen showed {peak} active chats in the busiest minute. With several chats running together in {overlap} of active minutes, you clocked an average of {daily} a day.",
+    "rhythm": "Now listen to the pit radio. After a group of messages from you, the same chat typically logged {median}. But after {long} of {starts} groups, it logged at least 10 active minutes. That’s where I’d look for a longer stint to hand over to the crew.",
+    "challenge": "Pick a recurring task. Give the crew a finish line, a check to run and a reason to call you back."
+  },
+  "sprint": {
+    "title": "The Drag Racer",
+    "teaser": "You roll quietly up to the lights. When they turn green, the whole grid seems to launch at once.",
+    "post": "I roll quietly up to the lights. When they turn green, the whole grid seems to launch at once.",
+    "setup": "There’s a moment at the start line when everything fires together. Your busiest minute had {peak} active chats. Across the whole run, several chats were active together in just {overlap} of your active minutes.",
+    "rhythm": "After your messages, a chat typically logged {median}. On {long} of {starts} occasions it logged at least 10 minutes. That’s a useful way to spot the work that keeps moving after the initial burst.",
+    "challenge": "Before the next launch, split one brief into independent runs and decide how you’ll compare the finishes."
+  },
+  "expedition": {
+    "title": "The Expedition Leader",
+    "teaser": "You point the convoy at the next ridge. The interesting part is how far it travels after the route briefing.",
+    "post": "I point the convoy at the next ridge and see how far it travels after the route briefing.",
+    "setup": "Think of a convoy heading beyond the last stretch of tarmac. Your setup averaged {daily} per day. At its busiest, the trail had {peak} active chats in the same minute.",
+    "rhythm": "The distance between route briefings stands out. After {long} of {starts} groups of messages from you, the same chat logged at least 10 active minutes. The median was {median}. A long stretch can include retries, so it’s worth checking where the convoy ended up.",
+    "challenge": "Choose a waypoint where the AI agent should show evidence before taking the next turn."
+  },
+  "precision": {
+    "title": "The Precision Driver",
+    "teaser": "Think of a Porsche on a mountain road. You take the bends in short, measured turns, with the next corner already in view.",
+    "post": "Picture a Porsche on a mountain road. I take the bends in short, measured turns.",
+    "setup": "Picture a winding mountain road. Your setup spent {solo} of its active minutes with a single chat on the road. Over the full period, you averaged {daily} per day.",
+    "rhythm": "Your rhythm shows up in the bends. After {short} of {starts} groups of messages from you, the same chat logged one to three active minutes. The typical stretch lasted {median}. That’s a lot of short turns.",
+    "challenge": "Give your co-driver a whole stretch of road. Ask for a finished draft and one check you can repeat."
+  },
+  "steady": {
+    "title": "The Workhorse",
+    "teaser": "Your AI looks like a pickup with a full load. The interesting story is on the odometer.",
+    "post": "My AI looks like a pickup with a full load. The interesting story is on the odometer.",
+    "setup": "A well-used pickup has a story on its odometer. Yours recorded {total} of AI activity. That works out to {daily} per day, counting parallel chats separately.",
+    "rhythm": "After a group of your messages, the same chat typically logged {median}. There were {long} groups out of {starts} where it logged at least 10 minutes. Those longer trips are worth a closer look.",
+    "challenge": "Pick a load you carry often and turn the handoff into a reusable checklist."
+  }
+}

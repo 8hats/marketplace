@@ -5,3 +5,5 @@
 # dist/ is committed and checked for reproducibility.
 * text=auto eol=lf
 plugins/*/dist/** -text
+# Bundled Checkup files are copied byte for byte from its build (template.lock holds their hashes).
+plugins/8hats-ai-executive-checkup/checkup/** -text

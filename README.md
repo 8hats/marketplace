@@ -4,7 +4,7 @@ Free skills for checking your AI work setup, verifying agent work, and adding an
 
 | Plugin | Use it to |
 | --- | --- |
-| [`checkup`](https://github.com/8hats/checkup) | Check your AI work setup. |
+| [`8hats-ai-executive-checkup`](plugins/8hats-ai-executive-checkup) | Run the free 8Hats AI Executive Checkup. |
 | [`done-verify`](plugins/done-verify) | Define completion and verify it with fresh evidence. |
 | [`8hats-executive-verify`](plugins/8hats-executive-verify) | Verify AI-assisted executive work against source evidence before sign-off. |
 | [`agent-desk-setup`](plugins/agent-desk-setup) | Build a read-only question desk for public site content. |
@@ -25,14 +25,9 @@ If the marketplace is already registered, run just the install command after `&&
 
 In Claude Code, run `claude plugin install 8hats-executive-verify --marketplace 8hats/marketplace`, then ask Claude to use the executive-verify skill.
 
-### Checkup
+### 8Hats AI Executive Checkup
 
-In Claude Code, run `claude plugin install checkup --marketplace 8hats/marketplace`. You can also install directly or clone the source.
-
-```sh
-npx skills add 8hats/checkup
-git clone https://github.com/8hats/checkup
-```
+With the [8Hats AI Executive Checkup plugin](plugins/8hats-ai-executive-checkup#how-to-use) installed in Claude Code, ask Claude to run the Checkup. You can read your report locally and decide whether to share results with your 8Hats account.
 
 ## Agents Cowork plugins
 
@@ -111,4 +106,4 @@ Keep each plugin version in its own manifest. For Cowork releases, rebuild the c
 
 ## Licenses
 
-The [Done Verify](plugins/done-verify/LICENSE), [Executive Verify](plugins/8hats-executive-verify/LICENSE), and [Agent Desk Setup](plugins/agent-desk-setup/LICENSE) skills are free and open source under the MIT license. Existing Cowork materials are copyright © 8Hats. All rights reserved.
+The [Done Verify](plugins/done-verify/LICENSE), [Executive Verify](plugins/8hats-executive-verify/LICENSE), and [Agent Desk Setup](plugins/agent-desk-setup/LICENSE) skills are free and open source under the MIT license. The [8Hats AI Executive Checkup](plugins/8hats-ai-executive-checkup/LICENSE) plugin is source-available, not open source. Existing Cowork materials are copyright © 8Hats. All rights reserved.

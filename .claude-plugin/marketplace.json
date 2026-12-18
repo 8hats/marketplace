@@ -1,9 +1,9 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "8hats",
-  "description": "Free, open-source plugins and skills from 8Hats Lab for Claude Code and Codex.",
+  "description": "Free plugins and skills from 8Hats Lab for Claude Code and Codex. Licences differ by plugin: see each plugin folder.",
   "owner": {
-    "name": "8Hats",
+    "name": "8Hats Lab",
     "email": "tp@8hats.ai"
   },
   "plugins": [
@@ -38,16 +38,13 @@
       "category": "Developer Tools"
     },
     {
-      "name": "checkup",
-      "description": "Run a local diagnostic of your AI work setup.",
-      "source": {
-        "source": "github",
-        "repo": "8hats/checkup"
-      },
-      "category": "Developer Tools"
+      "name": "8hats-ai-executive-checkup",
+      "description": "Run the free 8Hats AI Executive Checkup in Claude Code. Read a local report on your AI activity and choose whether to save a summary to your 8Hats account.",
+      "source": "./plugins/8hats-ai-executive-checkup",
+      "category": "Productivity"
     }
   ],
   "metadata": {
-    "description": "Free, open-source plugins and skills from 8Hats Lab for Claude Code and Codex."
+    "description": "Free plugins and skills from 8Hats Lab for Claude Code and Codex. Licences differ by plugin: see each plugin folder."
   }
 }

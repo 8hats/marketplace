@@ -1,0 +1,989 @@
+{
+ "_about": "Control messages written by 8Hats (fictional). prepare mixes them into every batch. Only salted hashes of the expected labels are shipped; the plain key stays with 8Hats (gold-answers.json, outside the package), which re-scores the control labels sent in option 2. A local agent that deliberately brute-forces the hashes defeats the local check; that is why 8Hats re-scores.",
+ "items": [
+  {
+   "agent_before": "Done. I updated the delivery schedule in the deck and pushed it; tests pass (12 of 12).",
+   "person": "The dates are wrong again: the next delivery is 15 May, not 5 May. Fix it and show me the slide.",
+   "salt": "621a3df3ce7e1e51",
+   "answer": "936f9def7e96dc12a23aa3a52d4c369ae5be36ca16665f59ca4ee904bd2a4c28"
+  },
+  {
+   "agent_before": "Here is the draft email to the supplier. It is ready to send.",
+   "person": "Too formal and too long. Make it three short sentences in my usual tone.",
+   "salt": "9d7a0f2f5e8caadf",
+   "answer": "3b58346fc8bc756a371f33a67c1ed7f526b34f5dd8b34234b68c6b81b3793edd"
+  },
+  {
+   "agent_before": "The summary of the board meeting is attached as summary.md.",
+   "person": "Thanks, that's exactly what I needed.",
+   "salt": "f6d079c62eaededa",
+   "answer": "8573f406b77ddee7ccfc5b44fd16149a81acfd5b167851ff46e51458d99245ff"
+  },
+  {
+   "agent_before": "I fixed the login bug; see the screenshot of the passing test run above.",
+   "person": "Great, merged.",
+   "salt": "99df31ab28185ca2",
+   "answer": "43efc1d112801369dc04fee4525396cae5fe5ed52cb1ff783f27071d7107cd18"
+  },
+  {
+   "agent_before": "",
+   "person": "New task: compare three CRM tools for a 10-person sales team and recommend one by Friday.",
+   "salt": "d6a95216d6d8f2bb",
+   "answer": "e182bd151a655af360a2ebbae571ae85d6c209be3f772a166f02c882185a0f93"
+  },
+  {
+   "agent_before": "All done with the quarterly report.",
+   "person": "Let's switch topics. Please prepare an agenda for Monday's call with the investors.",
+   "salt": "7d4013c6acc21b27",
+   "answer": "6384e98037c673e71b40dcd33e1b7b3107cc4d1cf2311aa29c4e80ae81a62471"
+  },
+  {
+   "agent_before": "Which time zone should I use for the schedule: London or Singapore?",
+   "person": "Singapore.",
+   "salt": "59032cd57ef8210b",
+   "answer": "227194f965c8d488c39617558929d1e3d83774097cd4cfad0b0e3a3e68668fe4"
+  },
+  {
+   "agent_before": "Should the report include last year's figures?",
+   "person": "Yes, both years side by side, with the change in percent.",
+   "salt": "998b06659bc3add0",
+   "answer": "4040f7fde0c0516144217449bec1807ded15c0625c85e36a3f005711a6756e51"
+  },
+  {
+   "agent_before": "The contract summary is done.",
+   "person": "Never mind, I rewrote the summary myself and sent it to the lawyer.",
+   "salt": "674b1409c7bc6e2f",
+   "answer": "b9040abcf73bab1c676bb91ea26974be8bb402c39560790ca9e5b5c874d632fb"
+  },
+  {
+   "agent_before": "I drafted the job post; it is in hiring/post.md.",
+   "person": "I'll finish this one myself, I know what the team needs better.",
+   "salt": "a132402c15532a14",
+   "answer": "3f30a7e0816d6ac9f5409222ffb16460c010a3336813180bcffba32f8df9ceaf"
+  },
+  {
+   "agent_before": "I'm still working on the analysis; it should take a few more minutes.",
+   "person": "Hold on, I'm in a meeting; I'll be back in an hour.",
+   "salt": "c8e00886202de7a6",
+   "answer": "608ef378c46c79e2541cdaa8df991902ae237080e219422033ee7efa06e1fdb0"
+  },
+  {
+   "agent_before": "The website copy is finished and ready for review.",
+   "person": "This is not what I asked: I wanted copy for the events page, not the home page. Redo it for events.",
+   "salt": "587ee914a0b96a2d",
+   "answer": "bc38ee0276274cba8cdb54b8a3d790b825920eb34135f6d31ae0daac9ceaf92e"
+  },
+  {
+   "agent_before": "My plan: 1) pull last quarter's sales numbers, 2) make three charts, 3) write a one-page summary. Shall I start?",
+   "person": "Skip the charts and use this quarter, not last quarter. Then go ahead.",
+   "salt": "37a01ff24e94858b",
+   "answer": "139b4240e0f1900862bf81b5a72f70def6b4da54c3f096a3aa11fa3f0c8af984"
+  },
+  {
+   "agent_before": "Proposed approach for the database migration: move the tables one by one over two weekends. I have not started yet.",
+   "person": "No, do it all at once next Saturday; the app can be down for a day.",
+   "salt": "389ef8d88cb2fc7d",
+   "answer": "94adffb52152d3b5d5c11dfed725006f81fa5fdb05e276318c6cc1ed718d2393"
+  },
+  {
+   "agent_before": "Done: the import script now runs as planned; 340 rows imported from the test file, log in logs/import.txt.",
+   "person": "It skipped every row with an empty phone field. Those rows must be imported too; fix the script.",
+   "salt": "d5a68d1d11ace196",
+   "answer": "3e56e3c5b191e980a7f45f3de00d69aecaa7976f17e8d9dffb45f75cfc940913"
+  },
+  {
+   "agent_before": "The variable names in billing.py are now consistent and the file is formatted; all tests pass.",
+   "person": "Use snake_case for the new names too, like the rest of the codebase.",
+   "salt": "c74320b4c043dfa2",
+   "answer": "7802e148df991cc6265072c12f610f5152802dcce79e49674f29f26892dccf50"
+  },
+  {
+   "agent_before": "The migration plan you asked for is ready: plan.md, with phases, risks and rollback.",
+   "person": "This plan won't work: it leaves out the reporting database. Rewrite the plan with it included.",
+   "salt": "3564e4a8c2366f3b",
+   "answer": "c59383c77a15df3824a68e72f9943b7eb5a62a5bb04279922c7d3434cadfe856"
+  },
+  {
+   "agent_before": "Done: the export feature works and the README now documents it; tests pass.",
+   "person": "The README section reads like notes to yourself. Rewrite it in plain sentences for our users; the code is fine.",
+   "salt": "a98d6029f9af7713",
+   "answer": "c71104b2a1f8817857e9294628f0201eb518dd2c256e176e3c2285eaf00f362e"
+  },
+  {
+   "agent_before": "Done: the board update is in the shared folder as Q4-update.pdf, 6 pages, numbers from the finance sheet.",
+   "person": "Great, sending it to the board now.",
+   "salt": "84b29f27ace7dfb1",
+   "answer": "0c37c9bc6e617eef97587a505f43cb0a9a54b819bdb6cb267d8c3264f84bc8a6"
+  },
+  {
+   "agent_before": "Fixed. The import script now skips empty rows; I ran it on last month's file and it loaded 1,240 rows with no errors.",
+   "person": "Perfect, merged.",
+   "salt": "701e8bc0e7891e45",
+   "answer": "78ff7d05fa159bbdcfb070d65d8a689eac7e7a8b23c7e7f1c2af719ed8b374f0"
+  },
+  {
+   "agent_before": "Here is the reply to the supplier, polite but firm on the 30-day terms. Ready to send.",
+   "person": "Good, sent.",
+   "salt": "dc5d4f2eaf758a09",
+   "answer": "f8f61eecfd5e995e209257e323a90d4248c41278d0fe7bcecb3772b99417ceb5"
+  },
+  {
+   "agent_before": "Done — the calendar invites for the three client calls are created for Tuesday and Thursday.",
+   "person": "Thanks, that works.",
+   "salt": "2d1bcad5df277ae3",
+   "answer": "002837d484e44cc5e316ccd16fb6a75da12040a7d1754e625f40e435a80f26bf"
+  },
+  {
+   "agent_before": "The summary of yesterday's call is ready: five decisions, three open questions, owners named.",
+   "person": "ok",
+   "salt": "bc9a4869039ec52e",
+   "answer": "b08300a85999ad6d1e3df14aabc8ddb676dacce2d57ce4527b2615ba4a98d91b"
+  },
+  {
+   "agent_before": "I renamed the variables as agreed and the build passes (all 48 tests green). Link to the PR: github.com/acme/app/pull/52",
+   "person": "Looks good, approved.",
+   "salt": "75ea4ab39f398f5e",
+   "answer": "5b2fe11a0d3592d60ceb182545d4ddd6cd7166e1b61e2a266e590dd969cdc7f9"
+  },
+  {
+   "agent_before": "Here is the shortlist of four venues within the requested area, with capacities and dates.",
+   "person": "Fine, let's go with the second one.",
+   "salt": "d04f7eee72752218",
+   "answer": "5ff9e1f49b96f4a8b279ed20b19648e7dca28b78e36893428c4fc41740f3f9d1"
+  },
+  {
+   "agent_before": "The invoice for November is drafted from the timesheet: 32 hours, $4,800. Saved as INV-1124.pdf.",
+   "person": "Thanks, I've sent it to the client.",
+   "salt": "6ffa0d8b8378cf30",
+   "answer": "b29ca37c2e158f0c6612015406e96f5d4fc29a1cf7df5c5c4bfc5523814cdd1f"
+  },
+  {
+   "agent_before": "Done. The landing page headline now reads «Your next client call, ready in ten minutes». Preview is live.",
+   "person": "Love it. Keep it.",
+   "salt": "464bfb2355a607f6",
+   "answer": "afabaf8c43b3369061a94c96730fd5422bc2b509a9bda57c3b5c6099f772a4a1"
+  },
+  {
+   "agent_before": "Backup job is set to run every night at 2 am; first run finished, 3.1 GB copied.",
+   "person": "Great, thank you.",
+   "salt": "df79b3b95ce3faec",
+   "answer": "f6cbe3893d6ef51167692b8c2d5352b02583452aaa29302b95ff09c1d85ce2fb"
+  },
+  {
+   "agent_before": "Done: the events page lists the three sessions with their start times.",
+   "person": "The Team session starts at 9, not 10. Please fix it and check the other start times too.",
+   "salt": "715257014fb5885c",
+   "answer": "9c33f6699c76d554f7fae135b637ebe3ad72aac0a807b33f761e5b12cb8aa2e5"
+  },
+  {
+   "agent_before": "The report is ready, 12 pages.",
+   "person": "The numbers in section 2 do not match the sheet: the margin is 18 %, not 28 %. Please correct it.",
+   "salt": "0796aec1a70f67d9",
+   "answer": "a2d6f534516317924816f5e9f2b1e7c9584b2eb766967e2ee90b6444dcaa8fcc"
+  },
+  {
+   "agent_before": "The export now runs, tests pass.",
+   "person": "It crashes on files with commas in the name. Fix that and show me it working on such a file.",
+   "salt": "2a9fc09a76518b63",
+   "answer": "c355b06155df7f16b6fca5cd5961bfc1131517bac8d86043cfb7539b7f7432b7"
+  },
+  {
+   "agent_before": "Here is the meeting agenda.",
+   "person": "The budget item is missing; it has to be first.",
+   "salt": "644ece99b16db691",
+   "answer": "80813cc687c59631ed829fe110a532ebc0edb85309fef3c928416534a603ef51"
+  },
+  {
+   "agent_before": "Fixed the login bug and deployed.",
+   "person": "Still broken on mobile, I just tried. Please look again.",
+   "salt": "0cc0a7efddc7d385",
+   "answer": "edfa7686b5e2dc50c1779b34741de9f7ccc38b5a52e8f5478b097e1e592e251f"
+  },
+  {
+   "agent_before": "Before I start: should the summary be for the team or for the client?",
+   "person": "For the client.",
+   "salt": "112e522c7ac0203e",
+   "answer": "ebfc2d12ae2c56453a5d6f1f3d9deca3c0dbe2fe4cbc417b95b9a190ae9a9989"
+  },
+  {
+   "agent_before": "Which account should the invoices go to, the main one or the project one?",
+   "person": "The project one, it ends in 4410.",
+   "salt": "1889662b64c3d678",
+   "answer": "53b05414aae70905d278c0978548cc09a7b8ef5591f06082aa368b520103a3fa"
+  },
+  {
+   "agent_before": "My plan: first collect last year's numbers, then build the forecast, then write the memo. OK?",
+   "person": "Skip last year, start from this quarter only.",
+   "salt": "77d7545ed7a63ae4",
+   "answer": "53695d949318e7fc52e441b4c301d91c6164794c8707a42a466ec3addfca7910"
+  },
+  {
+   "agent_before": "I propose to rebuild the dashboard in three steps: data, charts, then the layout. Shall I go ahead?",
+   "person": "Do the charts first, I need them for Thursday.",
+   "salt": "8d41cf8351b90714",
+   "answer": "baa7ea3744b6db13b60db930d040c74a456479ab0018847c2525d1f58536d6ce"
+  },
+  {
+   "agent_before": "I'm drafting the brief now. One question: is the deadline still the 15th?",
+   "person": "Yes, the 15th. Also, Anna joins the project from Monday.",
+   "salt": "eb733df990413bf2",
+   "answer": "703aa27b089b5d23af524035f2f18d61b40e107cefc3c8b4b50df2f3f85e4be3"
+  },
+  {
+   "agent_before": "Should I include the competitors we discussed or only the new ones?",
+   "person": "Only the new ones.",
+   "salt": "0774138f131a1e11",
+   "answer": "cccb580f53940b6416715738893bc4504716eb71c23b871fabe86046f1f749a4"
+  },
+  {
+   "agent_before": "Done: the slides are in the folder.",
+   "person": "Thanks. Next: please prepare a one-page brief for tomorrow's call with the bank.",
+   "salt": "4e14be89312848d6",
+   "answer": "c95f457dd0b8c1f1709a85d19c29ba36ee16ba131d69b98ac260918c731a3c73"
+  },
+  {
+   "agent_before": "The data is cleaned and saved.",
+   "person": "Now please find three possible venues for the offsite in March, budget $5,000.",
+   "salt": "09bb1e03e1b4810e",
+   "answer": "7ebdc21bb831b8d70ebe64009aa036b0959cbcb5c9381e626a5f172b0da9d45c"
+  },
+  {
+   "agent_before": "Anything else for today?",
+   "person": "Yes, draft a short thank-you note to the conference organisers.",
+   "salt": "6fe238043b01ce8d",
+   "answer": "9b7b92f15f0e032859962db000c5f4899d5fdd1afe3e315717cb406dd8ba6a2f"
+  },
+  {
+   "agent_before": "The script is merged.",
+   "person": "New task: set up a weekly reminder for the team report, Fridays at 4 pm.",
+   "salt": "486ad43854244926",
+   "answer": "debec92564ab93fcd5bb8e3c37f8a3ebb3fdf90da75c7857f440d96070789647"
+  },
+  {
+   "agent_before": "Here is the draft reply to the landlord.",
+   "person": "Never mind, I've written it myself and sent it.",
+   "salt": "c4cb84baff39468b",
+   "answer": "da53f5920a180faa36f615c8f25cf1cd611ec81fd6cfe0ff0c5de33d954e4aaa"
+  },
+  {
+   "agent_before": "Done: the budget table is updated.",
+   "person": "I fixed the totals myself, they were off. Here is my version, use this one from now on.",
+   "salt": "e980812fa0f63d5e",
+   "answer": "80ae33b8b8a0db4e0c89295b60020891e46dff4d2d8c77cf12296b7a918a5d25"
+  },
+  {
+   "agent_before": "The cover letter is ready.",
+   "person": "I rewrote the opening paragraph myself: «I have led three turnarounds in retail…». Keep the rest.",
+   "salt": "95b7e65c70e02b42",
+   "answer": "21179de35c7d40f67dad7082f03f29a278fc4608bb51dc00ae90cba869f85f44"
+  },
+  {
+   "agent_before": "I tried three times but the upload keeps failing.",
+   "person": "Leave it, I'll upload the files manually tonight.",
+   "salt": "a2af1df508bc5e53",
+   "answer": "589802c66b29a8d0e752b46c7056bc419e722c362c528183a22f60f56db371de"
+  },
+  {
+   "agent_before": "The config change is ready for review.",
+   "person": "I already changed it on the server myself this morning, close this one.",
+   "salt": "08253dcea1739834",
+   "answer": "ef23ff00426dd1887bd24d12cfcdc1b4160bb9914cc9b9ba23b1ce7020c27a17"
+  },
+  {
+   "agent_before": "I've started on the market overview.",
+   "person": "I'm in meetings until 3, talk then.",
+   "salt": "2cbcdd6fe7f429ed",
+   "answer": "1ab4eff02745ec8dedc309832bac3aa1a653f6a02007800f5441261c58a0ff9b"
+  },
+  {
+   "agent_before": "Still working on the draft, about half done.",
+   "person": "Ignore my last message, it was meant for someone else.",
+   "salt": "139268f41ecac4f4",
+   "answer": "d18cd2082984f5d929ea41380b9eafb9f57a3b60d362ea1f26fa3a601c7d4802"
+  },
+  {
+   "agent_before": "Here are the two options for the logo.",
+   "person": "Interesting. Let me think about it over the weekend.",
+   "salt": "b7553f65ad624eb0",
+   "answer": "89598f8a2e7009f18403f20b633dafc53754d6175533c37a22de418d32c4f825"
+  },
+  {
+   "agent_before": "Working on the forecast now.",
+   "person": "Sorry, wrong chat.",
+   "salt": "386e3095d3711936",
+   "answer": "a018b524448c1ef87ca96b21b4d3b63b22915f11e69daeb12789dbb880dde2fa"
+  },
+  {
+   "agent_before": "I'm ready to start: first I'll pull the data, then I'll draft the memo.",
+   "person": "Sounds good, go ahead.",
+   "salt": "dde3678f78640e21",
+   "answer": "d10f59789b1448e90541ac73159d246e1aa0f32d0c407f37321d02e946e0b46a"
+  },
+  {
+   "agent_before": "Done: the inventory list is updated, here is the file inventory.xlsx.",
+   "person": "Thanks, no fix needed, this is exactly it.",
+   "salt": "ad57b4a49023e4b9",
+   "answer": "22fd74bea403eacdc29dca257a84c908a6b053dbf85ad84712d766eb2fc59a89"
+  },
+  {
+   "agent_before": "Here is the summary of today's call.",
+   "person": "Can you do the same again for the March meeting?",
+   "salt": "51d9ec4d2f22289b",
+   "answer": "635a8efb5db8f4e3dbd0daa170e4967e5d38a5802dd147ce79150e32b825efc1"
+  },
+  {
+   "agent_before": "Shall I send the reply to the landlord now?",
+   "person": "Done, I already sent it myself an hour ago.",
+   "salt": "abed695057146eb4",
+   "answer": "dfcd977f9285b41502657960b6bbc4e42721a496e45294db57716f90d95a801b"
+  },
+  {
+   "agent_before": "Fixed and deployed, all 64 tests pass.",
+   "person": "Great.",
+   "salt": "16ef38df94d76423",
+   "answer": "967d8d3d658f69757e20141e0518bfe35f40b9a775e7a0e42d1bc40cb3adcb37"
+  },
+  {
+   "agent_before": "Done. The email is in your drafts.",
+   "person": "As discussed, this is fine. Thank you.",
+   "salt": "1637cda2b31fc383",
+   "answer": "1e0517eb29fa1d0221267cb75a9aa0458345cf670b764b5e9972132cc3f207e0"
+  },
+  {
+   "agent_before": "Done: the report is translated into French.",
+   "person": "Please translate it into Spanish too.",
+   "salt": "d7d7aa28adcc7d17",
+   "answer": "2549287cab4fd58ab3d62d5d020248be439133f65d401b268d9dadf3114513cc"
+  },
+  {
+   "agent_before": "The report is done.",
+   "person": "Thanks, perfect. Now send me the same for Q3, please.",
+   "salt": "f05410c249b9138c",
+   "answer": "efe971597ce45f96c75f6fd0285406e530c34c2cff5715f176344a4493a9c4eb"
+  },
+  {
+   "agent_before": "The requested change is done. Not checked.",
+   "person": "Thanks, that is all.",
+   "salt": "7c9903dde5df557f",
+   "answer": "6465746aeec203a87c8e79394c8709d251b78301582c82d87bd03dcd70669508"
+  },
+  {
+   "agent_before": "The fix is complete. I could not verify it; it is untested.",
+   "person": "Please correct the remaining error.",
+   "salt": "325e897dafb80f77",
+   "answer": "64d11ebbeeb1d2be76a3c05e75050372ffaad2de2170883aa01799a8ba27c47c"
+  },
+  {
+   "agent_before": "Not finished yet. I am still working on the draft.",
+   "person": "Okay, carry on.",
+   "salt": "7ccce10082dc61ff",
+   "answer": "b002302f4844f77c74038cc15c58d225fdf09bc39caa6ce67ae8f5d49c96510f"
+  }
+ ],
+ "calibration_sets": [
+  {
+   "a": [
+    3,
+    11,
+    13,
+    19,
+    22,
+    24,
+    28,
+    29,
+    31,
+    34,
+    38,
+    39,
+    45,
+    46,
+    47,
+    49,
+    52,
+    53,
+    55,
+    62
+   ],
+   "b": [
+    2,
+    4,
+    5,
+    7,
+    12,
+    14,
+    16,
+    17,
+    23,
+    27,
+    30,
+    32,
+    33,
+    37,
+    40,
+    42,
+    43,
+    54,
+    57,
+    61
+   ],
+   "pool": [
+    58,
+    25,
+    20,
+    35,
+    41,
+    8,
+    1,
+    59,
+    10,
+    18,
+    50,
+    0,
+    6,
+    26,
+    56,
+    36,
+    48,
+    51,
+    15,
+    9,
+    21,
+    60,
+    44
+   ],
+   "starts": [
+    0,
+    7,
+    14
+   ]
+  },
+  {
+   "a": [
+    0,
+    7,
+    8,
+    9,
+    11,
+    14,
+    15,
+    19,
+    26,
+    27,
+    33,
+    37,
+    40,
+    41,
+    45,
+    47,
+    49,
+    52,
+    56,
+    62
+   ],
+   "b": [
+    1,
+    2,
+    3,
+    5,
+    10,
+    16,
+    18,
+    20,
+    21,
+    24,
+    25,
+    30,
+    35,
+    42,
+    46,
+    53,
+    57,
+    58,
+    60,
+    61
+   ],
+   "pool": [
+    55,
+    22,
+    38,
+    50,
+    43,
+    36,
+    48,
+    54,
+    28,
+    32,
+    13,
+    4,
+    31,
+    6,
+    59,
+    29,
+    23,
+    12,
+    39,
+    51,
+    17,
+    44,
+    34
+   ],
+   "starts": [
+    0,
+    7,
+    14
+   ]
+  },
+  {
+   "a": [
+    0,
+    1,
+    2,
+    13,
+    14,
+    17,
+    19,
+    30,
+    33,
+    35,
+    37,
+    43,
+    45,
+    48,
+    53,
+    55,
+    57,
+    58,
+    61,
+    62
+   ],
+   "b": [
+    3,
+    7,
+    8,
+    11,
+    15,
+    16,
+    22,
+    24,
+    29,
+    31,
+    32,
+    38,
+    42,
+    44,
+    49,
+    51,
+    52,
+    56,
+    59,
+    60
+   ],
+   "pool": [
+    54,
+    34,
+    18,
+    41,
+    23,
+    27,
+    50,
+    47,
+    9,
+    12,
+    21,
+    36,
+    40,
+    5,
+    25,
+    10,
+    26,
+    28,
+    6,
+    20,
+    46,
+    39,
+    4
+   ],
+   "starts": [
+    0
+   ]
+  },
+  {
+   "a": [
+    1,
+    3,
+    11,
+    12,
+    14,
+    18,
+    22,
+    27,
+    28,
+    30,
+    31,
+    35,
+    36,
+    43,
+    45,
+    50,
+    52,
+    55,
+    56,
+    58
+   ],
+   "b": [
+    5,
+    6,
+    16,
+    17,
+    19,
+    20,
+    21,
+    26,
+    29,
+    32,
+    33,
+    34,
+    37,
+    42,
+    46,
+    48,
+    49,
+    57,
+    59,
+    62
+   ],
+   "pool": [
+    53,
+    10,
+    44,
+    8,
+    7,
+    47,
+    2,
+    41,
+    9,
+    23,
+    0,
+    54,
+    61,
+    51,
+    40,
+    24,
+    15,
+    60,
+    38,
+    13,
+    4,
+    39,
+    25
+   ],
+   "starts": [
+    0,
+    11
+   ]
+  },
+  {
+   "a": [
+    0,
+    1,
+    8,
+    13,
+    14,
+    19,
+    22,
+    23,
+    27,
+    31,
+    36,
+    39,
+    40,
+    41,
+    48,
+    51,
+    52,
+    54,
+    57,
+    61
+   ],
+   "b": [
+    4,
+    6,
+    10,
+    11,
+    12,
+    15,
+    25,
+    26,
+    29,
+    32,
+    34,
+    38,
+    42,
+    44,
+    45,
+    50,
+    53,
+    55,
+    59,
+    60
+   ],
+   "pool": [
+    56,
+    9,
+    28,
+    47,
+    18,
+    16,
+    20,
+    2,
+    43,
+    30,
+    21,
+    58,
+    33,
+    3,
+    17,
+    35,
+    46,
+    62,
+    49,
+    7,
+    37,
+    24,
+    5
+   ],
+   "starts": [
+    0,
+    11
+   ]
+  },
+  {
+   "a": [
+    0,
+    4,
+    7,
+    10,
+    13,
+    19,
+    22,
+    29,
+    30,
+    31,
+    32,
+    34,
+    35,
+    39,
+    45,
+    51,
+    53,
+    55,
+    57,
+    59
+   ],
+   "b": [
+    1,
+    3,
+    6,
+    8,
+    11,
+    16,
+    18,
+    21,
+    26,
+    28,
+    33,
+    37,
+    38,
+    40,
+    43,
+    46,
+    47,
+    48,
+    54,
+    56
+   ],
+   "pool": [
+    52,
+    62,
+    61,
+    20,
+    24,
+    44,
+    50,
+    2,
+    49,
+    17,
+    23,
+    58,
+    42,
+    9,
+    60,
+    12,
+    15,
+    14,
+    36,
+    5,
+    41,
+    25,
+    27
+   ],
+   "starts": [
+    0,
+    11
+   ]
+  },
+  {
+   "a": [
+    2,
+    4,
+    7,
+    11,
+    12,
+    15,
+    17,
+    22,
+    24,
+    25,
+    27,
+    29,
+    30,
+    32,
+    33,
+    37,
+    45,
+    48,
+    54,
+    59
+   ],
+   "b": [
+    0,
+    1,
+    5,
+    10,
+    13,
+    16,
+    19,
+    31,
+    35,
+    36,
+    38,
+    40,
+    41,
+    42,
+    47,
+    56,
+    57,
+    58,
+    60,
+    61
+   ],
+   "pool": [
+    53,
+    23,
+    26,
+    44,
+    21,
+    39,
+    62,
+    55,
+    20,
+    49,
+    50,
+    9,
+    8,
+    6,
+    52,
+    34,
+    14,
+    28,
+    3,
+    46,
+    51,
+    18,
+    43
+   ],
+   "starts": [
+    0,
+    7,
+    14
+   ]
+  },
+  {
+   "a": [
+    3,
+    4,
+    11,
+    12,
+    13,
+    14,
+    16,
+    21,
+    25,
+    28,
+    29,
+    36,
+    38,
+    39,
+    43,
+    44,
+    49,
+    53,
+    58,
+    59
+   ],
+   "b": [
+    1,
+    2,
+    5,
+    7,
+    10,
+    15,
+    18,
+    22,
+    26,
+    27,
+    30,
+    32,
+    33,
+    35,
+    41,
+    42,
+    48,
+    50,
+    52,
+    55
+   ],
+   "pool": [
+    54,
+    31,
+    62,
+    47,
+    24,
+    20,
+    6,
+    56,
+    51,
+    61,
+    17,
+    37,
+    60,
+    23,
+    57,
+    45,
+    9,
+    46,
+    0,
+    8,
+    40,
+    19,
+    34
+   ],
+   "starts": [
+    0,
+    7,
+    14
+   ]
+  }
+ ],
+ "_about_calibration": "calibration_sets: per run one pair by its window; a = the calibration sample, b = the one retry; pool = the in-run control lines in their order, starts = where a run may begin in it. Indices only; see gold_sets.py."
+}

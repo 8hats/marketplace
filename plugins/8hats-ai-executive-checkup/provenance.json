@@ -1,0 +1,16 @@
+{
+  "checkout_tree": "3f6c94885297afb6052ee640e06fe76cb5ba469a",
+  "contract_sha256": "6a06cfc455fd49dc06054fff1db745b01c32b8493debede869b31611d54e13ea",
+  "display_version": "7.26",
+  "edition": "unified",
+  "kit_lock_sha256": "b86a653c5cc28bc9f437dcb2c2de959f0dd07d42536a17bb7b60e18f75a62336",
+  "manifest_sha256": "de0f8ac22ad92277a9f0ad5163a1b80fc03ce2ba21f8535c798d3d4e1ee0895d",
+  "max_file_bytes": 244535,
+  "method": "stage1-stream-job-v2",
+  "plugin_version": "7.26.0",
+  "producer_commit": "505d5c81460ea24dbabf9d0f6bfa0ad2a77730a9",
+  "runtime_file_count": 90,
+  "scope": "confirmed-roots-claude-codex-v1",
+  "tool_version": "2026-12-18-7.26",
+  "wire": "agent-diagnostic-share-4"
+}

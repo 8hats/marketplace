@@ -1,0 +1,10 @@
+[
+["01 · Delegation","Give each AI agent one job","Split this project into independent pieces. Give each AI agent a deliverable and name one person or AI agent to combine the results. Flag decisions that have to come first."],
+["02 · Parallel work","Keep drafts from colliding","List the shared documents and decisions first. Give each document one editor. Let the other AI agents suggest changes in separate notes, then ask the editor to merge them."],
+["03 · Autonomy","Set a clear stopping point","Repeat the outcome I want and how you’ll check it. Continue with steps that are easy to undo within that scope. Pause before spending, publishing or contacting anyone."],
+["04 · Tool use","Break a retry loop","If the same action fails twice, stop repeating it. Explain what failed, try a different approach I can undo and tell me exactly what is still blocked."],
+["05 · Research","Check the facts twice","Have a second AI assistant answer the same question from the original sources without seeing the first answer. Compare their evidence and flag the disagreements that could change my decision."],
+["06 · Delivery","Make “done” easy to verify","For each claim that the work is done, link to the exact output and give me a quick check I can repeat. Mark anything you could not verify and explain how it affects the decision."],
+["07 · Iteration","Protect the useful version","Keep the version I reviewed. When I ask for a change, identify what is new and what was part of the original brief. Ask me only if that distinction would change the next step."],
+["08 · Business impact","Record what actually got used","At the end, record what you produced, how to check it and who takes the next step. Mark it as used only if I confirm it or you can point to a recorded action. Leave the rest open."]
+]
