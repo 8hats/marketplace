@@ -6,7 +6,7 @@ from contextvars import ContextVar
 from itertools import islice
 from pathlib import Path
 
-LAUNCH = True  # enabled only in the plugin
+LAUNCH = True  # enabled only in the public 8Hats archive
 FILE = 'history-sources.json'
 CURRENT = ContextVar('history_sources', default=None)  # None preserves historical reader APIs
 NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'paseo': 'Paseo',

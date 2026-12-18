@@ -1,13 +1,16 @@
 {
+  "checkout_tree": "408af52a0fdb104953f9c07f17a1cde42d4d6cc0",
   "contract_sha256": "6a06cfc455fd49dc06054fff1db745b01c32b8493debede869b31611d54e13ea",
-  "edition": "directory",
-  "kit_lock_sha256": "b811d945d4ce0508e6f4b9880458de2f7edde666f2a35afe0467748bf302c32d",
-  "manifest_sha256": "41e6912885a681536495a56dce20e93374026acf7cf1813b70ccb8212a21da48",
+  "display_version": "7.26",
+  "edition": "unified",
+  "kit_lock_sha256": "b86a653c5cc28bc9f437dcb2c2de959f0dd07d42536a17bb7b60e18f75a62336",
+  "manifest_sha256": "4a9866d5d0979fafa34388b02222f28acc925e0f67ea16dda4ba0639d991f13f",
+  "max_file_bytes": 244535,
   "method": "stage1-stream-job-v2",
   "plugin_version": "7.26.0",
-  "producer_sha256": "85125b4814dd9de70c44742cab098b205329728527612f61aaff859bec525a74",
-  "runtime_file_count": 56,
+  "producer_commit": "78e908e4360fae4cfbea1533b731ee1f7529947d",
+  "runtime_file_count": 90,
   "scope": "confirmed-roots-claude-codex-v1",
-  "source_kit_lock_sha256": "b86a653c5cc28bc9f437dcb2c2de959f0dd07d42536a17bb7b60e18f75a62336",
-  "tool_version": "2026-12-18-7.26"
+  "tool_version": "2026-12-18-7.26",
+  "wire": "agent-diagnostic-share-4"
 }

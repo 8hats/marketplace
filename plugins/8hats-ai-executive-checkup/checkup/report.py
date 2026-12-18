@@ -49,7 +49,7 @@ RARE = ('M3', 'M5')   # shown as counts and not compared with the reference runs
 # the Russian memo stays as in v5.1 until its new text is approved..
 NEW_LAYOUT = ('en',)
 STRONG_CASES = 96  # «what already works» needs a share this well supported
-LOGO = ''    # directory edition: no embedded picture
+LOGO = 'data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyBpZD0iTGF5ZXJfMiIgZGF0YS1uYW1lPSJMYXllciAyIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5OTguNTkgMTMzLjM3Ij4KICA8ZGVmcz4KICAgIDxzdHlsZT4KICAgICAgLmNscy0xIHsKICAgICAgICBmaWxsOiAjM2IzYjM4OwogICAgICB9CgogICAgICAuY2xzLTIgewogICAgICAgIGZpbGw6ICNmMjhjMjE7CiAgICAgIH0KICAgIDwvc3R5bGU+CiAgPC9kZWZzPgogIDxwYXRoIGNsYXNzPSJjbHMtMSIgZD0iTTUwLjk2LDI0LjI0Yy0xMi4zMiwwLTIxLjA5LDUuNTMtMjEuMDksMTQuNSwwLDkuOTIsMTMuNDMsMTQuMywyMS4wOSwxNS40NSw3LjY1LTEuMTUsMjAuOTEtNS41MywyMC45MS0xNS40NSwwLTguOTYtOC43Ny0xNC41LTIwLjkxLTE0LjVNNTAuOTYsNzYuNTFjLTcuODQuOTUtMjMuMTQsNi4yOS0yMy4xNCwxNy4zNSwwLDkuMzQsMTAuMDgsMTUuMjYsMjMuMTQsMTUuMjZzMjMuMTUtNS45MSwyMy4xNS0xNS4yNmMwLTExLjA2LTE1LjQ5LTE2LjQtMjMuMTUtMTcuMzVNMjcuNjMsNjQuNDljLTEzLjgxLTQuNzctMjQuNjMtMTQuMTItMjQuNjMtMjkuOTVDMywxMC43LDI3LjgxLjk4LDUwLjk2Ljk4czQ3Ljk3LDkuNzIsNDcuOTcsMzMuNTZjMCwxNS44My0xMS4wMSwyNS4xOC0yNC44MiwyOS45NSwxNC45Myw1LjM0LDI2Ljg3LDE3LjE3LDI2Ljg3LDMyLjYyLDAsMjMuNjUtMjMuODksMzUuMjktNTAuMDIsMzUuMjlTLjk0LDEyMC45NC45NCw5Ny4xYzAtMTUuNDUsMTEuNzYtMjcuMjgsMjYuNjktMzIuNjIiLz4KICA8cG9seWdvbiBjbGFzcz0iY2xzLTEiIHBvaW50cz0iMjA3LjE1IDEzMC4xIDIwNy4xNSA3Ni42OSAxNDguMzcgNzYuNjkgMTQ4LjM3IDEzMC4xIDEyMS44NiAxMzAuMSAxMjEuODYgMi44OCAxNDguMzcgMi44OCAxNDguMzcgNTIuODUgMjA3LjE1IDUyLjg1IDIwNy4xNSAyLjg4IDIzMy44NCAyLjg4IDIzMy44NCAxMzAuMSAyMDcuMTUgMTMwLjEiLz4KICA8cGF0aCBjbGFzcz0iY2xzLTEiIGQ9Ik0zMTEuODUsMjYuMzRsLTIwLjcxLDU4LjM2aDQxLjI0bC0yMC41My01OC4zNlpNMzQ3LjQ5LDEzMC4xbC03Ljg0LTIxLjkzaC01NS42MWwtNy44NCwyMS45M2gtMjkuMTFMMjk1LjI0LDIuODhoMzMuMjJsNDcuOTcsMTI3LjIyaC0yOC45M1oiLz4KICA8cGF0aCBjbGFzcz0iY2xzLTEiIGQ9Ik00OTYuNDMsOTEuNTdjOC43Nyw5LjM1LDIyLjM5LDE3LjE3LDM5LjU2LDE3LjE3LDE0LjU2LDAsMjEuNjUtNy4wNSwyMS42NS0xNC4zLDAtOS41NC0xMC44Mi0xMi43OC0yNS4xOS0xNi4yMS0yMC4zNC00Ljc3LTQ2LjQ3LTEwLjQ5LTQ2LjQ3LTM4LjkxLDAtMjEuMTcsMTcuOTItMzguMzQsNDcuMjItMzguMzQsMTkuNzgsMCwzNi4yMSw2LjEsNDguNTIsMTcuNzNsLTE0Ljc1LDE5Ljg0Yy0xMC4wOC05LjUzLTIzLjUyLTEzLjkyLTM1LjY0LTEzLjkycy0xOC4yOSw1LjM0LTE4LjI5LDEyLjk3YzAsOC41OCwxMC40NSwxMS4yNSwyNC44MiwxNC42OCwyMC41Myw0Ljc3LDQ2LjY2LDExLjA3LDQ2LjY2LDM5LjI5LDAsMjMuMjctMTYuMjQsNDAuODItNDkuODMsNDAuODItMjMuODksMC00MS4wNi04LjItNTIuODEtMjAuMjJsMTQuNTYtMjAuNloiLz4KICA8cG9seWdvbiBjbGFzcz0iY2xzLTEiIHBvaW50cz0iNjY0LjUzIDEzMC4xIDY2NC41MyAyLjg4IDY5MS4wMyAyLjg4IDY5MS4wMyAxMDYuMjYgNzQzLjY2IDEwNi4yNiA3NDMuNjYgMTMwLjEgNjY0LjUzIDEzMC4xIi8+CiAgPHBhdGggY2xhc3M9ImNscy0xIiBkPSJNODE5LjA4LDI2LjM0bC0yMC43MSw1OC4zNmg0MS4yNGwtMjAuNTMtNTguMzZaTTg1NC43MiwxMzAuMWwtNy44NC0yMS45M2gtNTUuNjFsLTcuODQsMjEuOTNoLTI5LjExTDgwMi40NiwyLjg4aDMzLjIybDQ3Ljk3LDEyNy4yMmgtMjguOTNaIi8+CiAgPHBhdGggY2xhc3M9ImNscy0xIiBkPSJNOTIwLjM4LDEwNy4wMmgzNC4xNmMxMC4wOCwwLDE2LjA1LTUuOTEsMTYuMDUtMTUuMDcsMC04LjAxLTUuNi0xNC44OC0xNi4wNS0xNC44OGgtMzQuMTZ2MjkuOTVaTTkyMC4zOCw1My45OWgzMy4yMmM4Ljk2LDAsMTQuNTYtNS45MSwxNC41Ni0xNC4xMXMtNS42LTEzLjkzLTE0LjU2LTEzLjkzaC0zMy4yMnYyOC4wNFpNODkzLjg4LDEzMC4xVjIuODhoNjUuNTFjMjMuNywwLDM1LjgzLDE1LjQ1LDM1LjgzLDMyLjQzLDAsMTYuMDItOS43LDI2LjctMjEuNDYsMjkuMTgsMTMuMjUsMi4xLDIzLjg5LDE1LjI2LDIzLjg5LDMxLjI4LDAsMTkuMDgtMTIuNTEsMzQuMzMtMzYuMjEsMzQuMzNoLTY3LjU2WiIvPgogIDxwb2x5Z29uIGNsYXNzPSJjbHMtMiIgcG9pbnRzPSI0NzUuNjcgMi44OCAzNzYuMzggMi44OCAzNzYuMzggMjYuNjggNDc1LjY3IDI2LjcyIDQ3NS42NyAyLjg4Ii8+CiAgPHJlY3QgY2xhc3M9ImNscy0xIiB4PSI0MTIuNzciIHk9IjQ3LjYxIiB3aWR0aD0iMjYuNjkiIGhlaWdodD0iODIuNDkiLz4KPC9zdmc+'
 
 T = {
     'en': {
@@ -97,7 +97,7 @@ T = {
         'pace': 'Pace, no better or worse: about {v} min of AI assistant work per task you kept, and {m7} min between your messages (median). Read them next to the share sent back.',
         'method_eyebrow': 'Not just metrics', 'method_h': 'How 8Hats raises your personal AI assistant',
         # skills too, and the subscription link instead of the price
-        # the WhatsApp training is not built yet, so it is a
+        # 7.9: the WhatsApp training is not built yet (agent-kit#6), so it is a
         # can-do on request; none of the three examples is installable today
         'method_skills': 'We can also build training packages for your work on request — for example, reading the WhatsApp messages you choose, keeping your conversations with people from every channel in one place, or finding new clients through outreach.',
         'method_details': 'Learn the details',
@@ -174,60 +174,7 @@ T = {
                            "Write your five tone and format rules into the AI assistant's standing instructions."]},
         },
     },
-    'ru': {
-        'title': '', 'memo': '', 'window': '{a} – {b}', 'counted': '',
-        'counted_src': '',
-        'big_sent': '', 'big_proof': '', 'big_cost': '',
-        'ref': '', 'meaning_h': '', 'mean_sent': '', 'mean_sent_r': '', 'mean_not': '', 'mean_proof': '', 'mean_ref': '', 'mean_cost': '', 'mean_who': '', 'refline': '', 'selfref': '', 'provisional': '', 'why': '', 'todo': '', 'appendix': '',
-        'th': ('', '', '', '', '', '', ''), 'n_range': '',
-        'offer': '', 'unknown': '', 'min': '',
-        'strengths': '', 'strength_m3': '', 'strength_m1': '',
-        'rerun': '',
-        'rerun_metric': '',
-        'rerun_own': '',
-        'metric_names': {'M4_done_without_proof': '', 'M2_fix_output': '', 'M1_explain_again': ''},
-        'watch': '',
-        'watch_own': '',
-        'weekly': '',
-        'nofind': '', 'clear': '', 'clear_sub': '', 'example': '', 'nofind_sub': '',
-        'notes_h': '',
-        'n_lower': '',
-        'more_h': '',
-        'more': '',
-        'par': '', 'par_sub': '',
-        'n_few': '', 'n_model': '',
-        'n_approx': '', 'n_incomplete': '',
-        'n_m7': '', 'n_author': '', 'n_none': '',
-        'too_few': '', 'incomplete': '',
-        'M': {
-            'M2': ('', '', ''),
-            'M4': ('', '', ''),
-            'M3': ('', '', ''),
-            'M1': ('', '', ''),
-            'M5': ('', '', ''),
-            'M8': ('', '', ''),
-            'M7': ('', '', ''),
-        },
-        'areas': {
-            'verification': {'head': '', 'head2': '', 'head4': '', 'sub2': '', 'sub4': '',
-                             'zero2': '', 'zero4': '',
-                             'why': '',
-                             'do': ['',
-                                    '']},
-            'context': {'head': '', 'sub': '',
-                        'why': '',
-                        'do': ['',
-                               '']},
-            'orchestration': {'head': '', 'sub': '',
-                              'why': '',
-                              'do': ['',
-                                     '']},
-            'fit': {'head': '', 'sub': '',
-                    'why': '',
-                    'do': ['',
-                           '']},
-        },
-    },
+
 }
 
 def _en_quotes(x):
@@ -243,8 +190,7 @@ def _en_quotes(x):
 
 T['en'] = _en_quotes(T['en'])
 
-MONTHS = {'en': ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
-          'ru': ['', '', '', '', '', '', '', '', '', '', '', '']}
+MONTHS = {'en': ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']}
 
 # 7.13: every colour, type size and space below comes from the design tokens,
 # inlined at report time from TOKENS_FILE, a copy of the design system's web tokens (8Hats Lab) at the pinned commit. Type sizes
@@ -483,22 +429,16 @@ def _one_in(x, lower_bound=False):
 
 
 def _ru_plural(n, one, few, many):
-    ''
-    n = abs(int(n or 0))
-    if n % 10 == 1 and n % 100 != 11:
-        return one
-    return few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
+    return one if abs(int(n or 0)) == 1 else many
 
 
 def _ru_gen(n, one, many):
-    ''
-    n = abs(int(n or 0))
-    return one if n % 10 == 1 and n % 100 != 11 else many
+    return one if abs(int(n or 0)) == 1 else many
 
 
 def _date(iso, lang):
     d = dt.date.fromisoformat(iso)
-    return f'{d.day} {MONTHS[lang][d.month - 1]} {d.year}'
+    return f'{d.day} {MONTHS["en"][d.month - 1]} {d.year}'
 
 
 def _share(v, all_tasks=False):
@@ -657,7 +597,7 @@ S = {
     'call_how': 'You book it in your free 8Hats account: save your results there, and the calendar opens.',
     'call_direct': 'You book it in your free 8Hats account: upload your results there, then book the call.',
     'detail_h': 'Your detailed report', 'detail': 'Every number, what it means and your next step, free in your 8Hats account.',
-    'detail_btn': 'Preview sharing',
+    'detail_btn': 'Get detailed report',
     # 7.15 persona re-read (decision 4); true of diagnostic-share.json: numbers, coded setup bands, the date window, the time zone and
     # model, product, OS and shell names — share-check fails any other text
     'detail_upload': 'Opens your 8Hats account. Nothing is sent until you click Save there, and then only counts and setup details, '
@@ -840,9 +780,8 @@ def import_links(share):
     return f'{IMPORT_URL}#r={payload}', f'{IMPORT_URL}#r={payload}&next={NEXT_CALL}'
 
 
-DETAIL_REQUEST = 'Preview my 8Hats AI Executive Checkup results for optional upload to my 8Hats account. Ask before sending. Use the Checkup plugin. Work folder: {1}. Results: {2}.'
-DETAIL_REQUEST_RU = ''
-DETAIL_BEFORE = ('Click “Preview sharing” to see the prompt. Copy it, or use Copy, then paste it into the same session where '
+DETAIL_REQUEST = 'Send my Checkup results to my 8Hats account for the detailed report. Checkup package: {}. Work folder: {}. Results: {}.'
+DETAIL_BEFORE = ('Click “Get detailed report” to see the prompt. Copy it, or use Copy, then paste it into the same session where '
                  'you ran this Checkup.')
 
 
@@ -857,27 +796,20 @@ DETAIL_COPY_SCRIPT = ('<script>(() => { const b = document.getElementById("copy-
 
 
 def result_label(exact, lang='en'):
-    if lang == 'ru':
-        return '' if exact else ''
-    return 'Open saved result' if exact else 'Open your 8Hats reports'
+    return 'Open your 8Hats reports'
 
 
 def detail_button(results_url=None, lang='en', *, exact=False, paths=None, host=None, example=False, shared_copy=False):
     esc = html.escape
-    secondary = '' if lang == 'ru' else 'Upload it yourself in Reports'
-    label = '' if lang == 'ru' else 'Preview sharing'
+    secondary = 'Upload it yourself in Reports'
+    label = 'Get detailed report'
     if results_url:
-        primary = f'<a class="cta2" href="{esc(results_url)}">{result_label(exact, lang)}</a>'
+        primary = f'<a class="cta2" href="{esc(results_url)}">{result_label(exact, "en")}</a>'
     elif paths:
-        request = (DETAIL_REQUEST_RU if lang == 'ru' else DETAIL_REQUEST).format(*paths)
-        tool = host if host in ('Claude Code', 'Codex') else ('' if lang == 'ru' else 'AI assistant')
-        # T8: the button is a native disclosure, so a
-        # click opens the prompt to select and copy with no script and no clipboard (Claude's built-in browser on file://). The
-        # script only reveals the Copy button, which says "Prompt copied." where copying works.
-        line = ('' if lang == 'ru' else
-                f'Copy this prompt and paste it into the same {tool} session where you ran this Checkup.')
-        copied = (''
-                  if lang == 'ru' else 'Prompt copied.')
+        request = DETAIL_REQUEST.format(*paths)
+        tool = host if host in ('Claude Code', 'Codex') else 'AI assistant'
+        line = f'Copy this prompt and paste it into the same {tool} session where you ran this Checkup.'
+        copied = 'Prompt copied.'
         primary = (f'<details class="detail-request"><summary class="cta2" id="request-detail">{label}</summary>'
                    f'<p class="detail-hint">{esc(line)}</p>'
                    '<div id="detail-prompt" class="detail-prompt">'
@@ -1098,7 +1030,7 @@ def build(pkg, lang='en', share_bytes=None, example=False):
                 if share is None:
                     continue
                 parts.append(a['zero' + key] if share == 0 else a['sub' + key].format(n=_one_in(share)))
-            sub = ('. Separately, ' if lang == 'en' else '').join(parts) + '.'
+            sub = '. Separately, '.join(parts) + '.'
             sub = sub[0].upper() + sub[1:]
         else:
             sub = a['sub'].format(n1=_one_in(m1s[0]), n3=_one_in(m3s[0], lower_bound=True), k=m5[3], n=m5[4])
@@ -1175,7 +1107,7 @@ def build(pkg, lang='en', share_bytes=None, example=False):
                            rng(ci) or '—', *bench(key), means, good))
             continue
         if key in RARE:      # rare events: a count, not a share, and no comparison with the reference runs
-            val = ('') if s is not None else t['unknown']
+            val = f'{n} of {d}' if s is not None else t['unknown']
             rows.append(tr(esc(name) + marks(m.get(mk)), val, '—', '—', means, good))
             continue
         val = f'{pct(s)} ({n}/{d})' if s is not None else t['unknown']
@@ -1223,25 +1155,20 @@ def build(pkg, lang='en', share_bytes=None, example=False):
     notes_html = ''.join('<p>' + esc(n) + '</p>' for n in notes)
     src = tool
     nn, dd = c.get('person_turns'), c.get('active_days')
-    if lang == 'ru':
-        n_ph = ''
-        d_ph = ''
-    else:
-        n_ph, d_ph = f'{nn}', f"{dd} active day{'' if dd == 1 else 's'}"
+    n_ph, d_ph = f'{nn}', f"{dd} active day{'' if dd == 1 else 's'}"
     counted = esc(t['counted_src'].format(n=n_ph, d=d_ph, src=src) if src else t['counted'].format(n=n_ph, d=d_ph))
     mean = []
     if m2s is not None:
         every = v6 and m2r[0] is not None and m2r[4] == m2d          # every task commented on: no silent tasks to caveat
-        mean.append(t['mean_sent_all' if every else 'mean_sent'].format(n=m2n, d=m2d, p=pct(m2s), d_tasks=_ru_gen(m2d, '', '')))
+        mean.append(t['mean_sent_all' if every else 'mean_sent'].format(n=m2n, d=m2d, p=pct(m2s), d_tasks='tasks'))
         if every:
             mean.append(t['mean_sent_r_all'].format(d=m2d))
         elif m2r[0] is not None:
-            mean.append(t['mean_sent_r'].format(r=m2r[4], k=m2r[3], q=pct(m2r[0]), s=(m2d or 0) - (m2r[4] or 0), d=m2d,
-                                                r_tasks=_ru_gen(m2r[4], '', '')))
+            mean.append(t['mean_sent_r'].format(r=m2r[4], k=m2r[3], q=pct(m2r[0]), s=(m2d or 0) - (m2r[4] or 0), d=m2d, r_tasks='tasks'))
         mean.append(t['mean_not'])
     m4f = _share(m.get('M4_done_without_proof'))
     if m4f[0] is not None:
-        mean.append(t['mean_proof'].format(n=m4f[3], d=m4f[4], p=pct(m4f[0]), d_hand=_ru_gen(m4f[4], *(('', '') if v6 else ('', '')))))
+        mean.append(t['mean_proof'].format(n=m4f[3], d=m4f[4], p=pct(m4f[0]), d_hand='final messages'))
     if settled_min is not None and m8.get('agent_active_minutes_total') is not None and m8.get('settled'):
         x = (m2d or 0) - m8['settled']
         split = t.get('cost_split', '').format(x=x, d=m2d, n=m8['settled']) if m2d and x >= 0 else ''
@@ -1253,12 +1180,11 @@ def build(pkg, lang='en', share_bytes=None, example=False):
     if own or show_benchmarks:
         mean.append(t['selfref'] if own else ref_txt)
     else:
-        mean.append(PEER_COMPARISON_NOTE if lang == 'en'
-                    else '')
+        mean.append(PEER_COMPARISON_NOTE)
     mean.append(t['mean_who'])
     mean_html = '<section class="meaning"><h2>' + esc(t['meaning_h']) + '</h2><ul>' + ''.join('<li>' + esc(x) + '</li>' for x in mean) + '</ul></section>'
     try:
-        fonts = ''
+        fonts = (HERE / 'report-fonts.css').read_text(encoding='utf-8')  # embedded Mulish; without it the system font is used
     except OSError:
         fonts = ''
     if v6:
@@ -1271,18 +1197,30 @@ def build(pkg, lang='en', share_bytes=None, example=False):
                      f"<div class=\"notes\"><h3 class=\"eyebrow\">{esc(t['notes_h'])}</h3>{notes_html}</div>"
                      f"<h2>{esc(t['more_h'])}</h2><p>{esc(t['more'])}</p>"
                      f"<p class=\"offer\">{esc(t['offer'])} <a href=\"mailto:{CONTACT}\">{CONTACT}</a></p>")
-    meta = f'<meta name="design-system" content="8Hats Lab design system {DESIGN_SYSTEM_COMMIT}">'
+    meta = f'<meta name="design-system" content="8hats/design-system@{DESIGN_SYSTEM_COMMIT}">'
     style = f"<style>{fonts}{design_tokens()}{CSS}{SHORT_CSS if v6 else ''}</style>"
     if v6:   # 7.13: the short first screen, then everything else of the memo under «All numbers»
         return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 {meta}<title>{esc(t['title'])} · {esc(win)}</title>{style}</head><body><main>
-<header data-section="title"><b class="wordmark">8Hats Lab</b><div class="eyebrow">{esc(short_window(pkg['window']['start_date'], end))} · Checkup version {esc(DISPLAY_VERSION)}</div></header>
+<header data-section="title"><img src="{LOGO}" alt="8Hats Lab"><div class="eyebrow">{esc(short_window(pkg['window']['start_date'], end))} · Checkup version {esc(DISPLAY_VERSION)}</div></header>
 <h1 data-section="title">{esc(S['results_example'] if own else S['results_h'])}</h1>
 <p class="built" data-section="title">{esc(S['built'])}</p>
 {short_html(pkg, variant, one_mid, tool, share_bytes, shaky, example)}
 {memo_tail}
 </main></body></html>"""
-    return ''
+    return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+{meta}<title>{esc(t['title'])} · {esc(win)}</title>{style}</head><body><main>
+<header><img src="{LOGO}" alt="8Hats Lab"><div class="eyebrow">{esc(t['memo'])} · {esc(win)}</div></header>
+<div class="eyebrow">{esc(t['example'] if own else t['title'])}</div>
+<h1>{esc(head)}</h1><p class="lede">{esc(sub)}</p>
+<section class="cards">{cards}</section>{'<p class="watch"><b>' + esc(watch_txt) + '</b></p>' if watch_txt else ''}
+{mean_html}
+{why_html}
+{assistant_history_html(pkg, lang)}
+{memo_tail}
+<p>{'Your results were received in your 8Hats account.' if pkg.get('_results_url') else 'Sharing is optional. You can review the checked file before deciding whether to upload it.'}</p>
+{detail_control(pkg, lang)}
+</main></body></html>"""
 
 
 # 7.15: the locked structure of the memo. The
@@ -1293,7 +1231,7 @@ REPORT_CONTRACT = {
     'total': 410,
     'calls': (('button', 'Copy for your AI assistant', 'one_thing', None),
               ('a', 'Book a free discovery call', 'calls', re.escape(DISCOVERY_CALL_URL)),
-              ('button', 'Preview sharing', 'calls', None),
+              ('button', 'Get detailed report', 'calls', None),
               ('a', 'Upload it yourself in Reports', 'calls', re.escape(DETAILS_URL))),
     'forbidden': ('#r=', 'Treat the scores above as a first look.'),
 }
@@ -1422,12 +1360,11 @@ def assistant_history_lines(pkg, lang='en', preview=False):
     split = pkg.get('assistant_history')
     if not split:
         return []
-    ru = lang == 'ru'
     read = []
     status_text = {
-        'not_selected': ('not selected', ''),
-        'unreadable': ('history unavailable', ''),
-        'empty': ('no eligible sessions', ''),
+        'not_selected': 'not selected',
+        'unreadable': 'history unavailable',
+        'empty': 'no eligible sessions',
     }
     for provider, name in ASSISTANT_NAMES.items():
         row = split.get(provider)
@@ -1435,14 +1372,13 @@ def assistant_history_lines(pkg, lang='en', preview=False):
             continue
         n, m, status = row['sessions'], row['person_messages'], row['status']
         if (preview and (provider in ('claude', 'codex') or n or status in ('unreadable', 'partial'))) or n:
-            counts = ('' if ru else
-                      f'{n} {"session" if n == 1 else "sessions"}, {m} of your messages')
+            counts = f'{n} {"session" if n == 1 else "sessions"}, {m} of your messages'
             if preview and status in ('not_selected', 'unreadable'):
-                counts += f' ({status_text[status][ru]})'
+                counts += f' ({status_text[status]})'
             if status == 'partial':
-                counts += '' if ru else ' (some history unavailable)'
+                counts += ' (some history unavailable)'
             read.append(f'{name} — {counts}')
-    heading = ('' if ru else 'AI assistants') if preview else ('' if ru else 'History read')
+    heading = 'AI assistants' if preview else 'History read'
     return [heading + ' · ' + ' · '.join(read) + '.'] if read else []
 
 

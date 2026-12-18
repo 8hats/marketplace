@@ -22,7 +22,7 @@ from measurement_window import EventWindow, event_timestamp
 import agent_activity
 
 HERE = Path(__file__).resolve().parent
-MEMO_LANGS = ('en', 'ru')              # the languages the memo code can write
+MEMO_LANGS = ('en',)              # the languages the memo code can write
 
 
 def memo_langs():
@@ -30,7 +30,7 @@ def memo_langs():
     script. The English package ships only the English instructions, so it makes the memo and the share text in English
     only. The Russian code stays saved
     (19.11) and still runs in the development folder and in a Russian build."""
-    return ['en']     # directory edition: English only
+    return [lang for lang in MEMO_LANGS if lang == 'en' or (HERE / f'AGENT-INSTRUCTIONS.{lang}.md').is_file()]
 
 
 SKIP = ('<command-name>', '<local-command', 'Caveat:', '<task-notification>', '[Request interrupted',
@@ -52,7 +52,6 @@ WORKS = {'text', 'code', 'other'}   # what a piece of work produces (CLASSIFY.md
 AUTHORS = {'person', 'agent', 'automated'}
 PROOFS = {'test', 'file', 'link', 'output', 'none', 'n/a'}
 # Measured once on the 8Hats reference set (kept by 8Hats, not shipped); shown in the report only for that backend and model.
-EVALUATED_RU = {('codex', 'gpt-6.1-sol'): ''}
 EVALUATED = {('codex', 'gpt-6.1-sol'): 'on 465 8Hats messages, this model\'s “sent back” label matched reference labels '
                                      '(themselves made by a model and cross-checked by a second model, kappa 0.79) on 93.5% of messages '
                                      '(precision 0.77, recall 0.68)'}

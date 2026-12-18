@@ -1,4 +1,4 @@
-"""Closed structural telemetry for the local report and share file."""
+"""Closed structural telemetry for the local report and Share-4 v3.2."""
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import date, datetime
@@ -9,8 +9,8 @@ import re
 
 LEGACY_SCHEMA = 'au-raw-skeleton-1'
 SCHEMA = 'au-raw-skeleton-2'
-# kimi: the observed_activity_v1 family key. FAMILIES are the values a session or task row may carry;
-# PROVIDERS are the fixed breakdown keys on the wire; kimi since the 8Hats app accepts it.
+# kimi (checkup-kimi-1): the observed_activity_v1 family key. FAMILIES are the values a session or task row may carry;
+# PROVIDERS are the fixed breakdown keys on the wire; kimi since the checkup-kimi-1 gate opened (the Cabinet has deployed it).
 PROVIDERS = ('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'other')
 FAMILIES = ('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'other')
 CLASSES = ('read', 'edit', 'bash', 'search', 'subagent', 'mcp', 'other')

@@ -293,7 +293,7 @@ def build(pkg, *, example=False, brand=None):
 
 
 # ------------------------------------------------------------------------------------------------ kit adapter
-# The page comes from the report kit
+# The page comes from the Clay Pit Crew kit
 # (checkup-report, input format checkup-report-input-v1). kit_input maps the local package onto that format
 # and lists every field it cannot fill, with the reason. It never invents, pads or zero-fills a value: a missing field
 # stays missing, and the caller renders the per-block «Not measured» states.
@@ -475,10 +475,15 @@ def kit_detailed(href, label):
 
 
 def _kit_build():
-    """Directory edition: the text-only page renderer, with the kit folders on the import path."""
-    import directory_report
-    directory_report.verify_lock()
-    return directory_report
+    import importlib.util
+    import sys as _sys
+    name = 'checkup_report_build'
+    if name not in _sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / KIT_DIR / KIT_ENTRY)
+        module = importlib.util.module_from_spec(spec)
+        _sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return _sys.modules[name]
 
 
 def local_request(pkg, example):
@@ -499,7 +504,7 @@ def local_request(pkg, example):
             '<noscript><p class="nt">Select the prompt and use Copy on your device.</p></noscript>'
             '<div class="tr">'
             f'<button id="copy-detail-again" class="btn" type="button" hidden data-copied="{copied}">'
-            f'{v2.COPY_ICON}Preview sharing</button>'
+            f'{v2.COPY_ICON}Get detailed report</button>'
             f'<a class="manual-upload" href="{escape(report.DETAILS_URL)}" target="_blank" rel="noopener">'
             'Manual upload in Reports</a></div>'
             '<p class="nt" id="detail-copy-status" role="status"></p></div>')
@@ -516,7 +521,7 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     # Keep empty/setup and scan-only explanations. File counts and failure reasons stay in local diagnostics.
     explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') == [au_report.SCAN_ONLY_REASON])
     status = au_report.scan_banner(pkg) if explain and not example else ''
-    slot = ('<section class="local-next" aria-label="Optional sharing"><div class="w">'
+    slot = ('<section class="local-next" aria-label="Detailed report request"><div class="w">'
             + status
             + local_request(pkg, example)
             + f'<p class="nt">{escape(note)}</p>'

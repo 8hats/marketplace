@@ -14,7 +14,7 @@
 4. The database is opened read-only (URI mode=ro, then immutable=1 if the daemon holds a lock). Any other schema raises
    UnsupportedTimeline, which the caller reports as partial history, never as zero.
 
-Model ids from agent records pass a closed allowlist, else «other».
+Model ids from agent records pass a closed allowlist (contract checkup-kimi-1 D1), else «other».
 """
 import errno
 import json

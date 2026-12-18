@@ -7,7 +7,7 @@ MAKERS = ['Anthropic', 'OpenAI', 'Google', 'Moonshot AI']
 REASONS = {'no_activity', 'partial_history', 'no_business_work', 'counts_disagree', 'not_read'}
 PROVIDERS = ['OpenAI', 'Anthropic', 'Google', 'Unidentified']
 # The button text to the detailed report. A fixed list, so a name can never reach a page through it.
-LABELS = ['Open detailed report', 'Preview sharing', 'Preview detailed report', 'Open saved result', 'Open your 8Hats Lab reports', 'Open Reports']
+LABELS = ['Open detailed report', 'Get detailed report', 'Preview detailed report', 'Open your detailed report', 'Open your 8Hats Lab reports', 'Open Reports']
 # The only places a report links to for the detailed report. Nothing in the address is free text: the one variable part is a result's UUID.
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 ROUTE = rf'/sample-report|/dashboard\?added=link|/dashboard/diagnostics(?:\?result=(?:latest|{UUID})|\?from=diagnostic-memo#upload-diagnostic)?'

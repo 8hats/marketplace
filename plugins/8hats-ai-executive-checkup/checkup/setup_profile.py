@@ -57,7 +57,7 @@ FIELDS = ('agent surfaces harness_version telemetry_coverage models model_switch
           'os_family shell computer').split()
 FIELDS_716 = tuple(k for k in FIELDS if k != 'computer')   # the setup block of 7.10–7.16 share files (no computer)
 # 7.17: what is installed on this computer, in the exact shape of
-# the 8Hats agent kit's computer check JSON, without its two HEAD
+# the 8Hats agent kit's `check --json` (its «Computer check JSON», agent-kit PR #39) without its two HEAD
 # probes: the diagnostic adds no network traffic, so `reachable` is null for every site (unknown).
 COMPUTER_TOOLS = ('git', 'gh', 'glab', 'python3', 'node')
 REACHABLE_HOSTS = ('github.com', 'app.8hats.ai', 'app.agentscoworking.com')   # + the connector's host
@@ -1235,7 +1235,7 @@ def _version(text, major_only=False):
 
 
 def computer_check():
-    """Port of the 8Hats agent kit computer check without the HEAD probes. Only yes/no and version numbers are kept: no
+    """Port of agent-kit computer_check without the HEAD probes. Only yes/no and version numbers are kept: no
     executable paths, user names, proxy addresses, tokens or raw probe output. Each probe has a 3-second limit."""
     system = platform.system()
     os_name = 'windows' if system.lower().startswith('win') else 'macos' if system == 'Darwin' else 'linux'
@@ -1391,11 +1391,17 @@ def binding_runner(agent=None, env=None):
 
 
 def checkup_binding(agent=None):
-    """Local setup only. No saved sign-in is needed here."""
+    """The binding block (checkup-binding-2). machine_fingerprint is the one-way machine code made with the account
+    salt 8Hats gave at the first sign-in (device.json); before any sign-in, or when this computer gives no machine id,
+    it is null. The OS machine id and the user name never leave the computer."""
+    import device_key
+    doc = read_device()
+    stored = doc.get('machine_fingerprint') if isinstance(doc, dict) else None
+    fresh = device_key.machine_fingerprint(doc.get('account_salt')) if isinstance(doc, dict) else None
     system = platform.system()
     os_name = 'windows' if system.lower().startswith('win') else 'macos' if system == 'Darwin' else 'linux'
     return {'schema': BINDING_SCHEMA,
-            'machine_fingerprint': None,
+            'machine_fingerprint': fresh if fresh is not None and fresh == stored else None,   # a copied file gives null
             'os': os_name, 'os_major': _os_major(os_name),
             'arch': 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64',
             'assistants': {key: _assistant(cli) for key, cli in BINDING_ASSISTANTS},
@@ -1949,8 +1955,8 @@ def environment_check(home, provider, sessions, *, bounded=False):
     }
 
 
-# Kimi values reach the upload only after the 8Hats app confirms consumer deployment (on since
-# the 8Hats app is live, 17.12). Off: a run with Kimi or Paseo-timeline sessions keeps its report local and offers no upload
+# checkup-kimi-1 (contract D3): Kimi values reach the upload only after Cabinet confirms consumer deployment (on since
+# the Cabinet is live, 17.12). Off: a run with Kimi or Paseo-timeline sessions keeps its report local and offers no upload
 # (steps._after_report, flow share-check).
 KIMI_UPLOAD = True
 
@@ -2629,7 +2635,7 @@ def export_profile(profile):
         elif k == 'subagents':
             v = {'sessions_share': pct(v['sessions'] / n), 'calls_per_using_session': band(v['calls'] / v['sessions']) if v['sessions'] else '0'}
         elif k in ('skills_used', 'mcp_used'):
-            # 7.24: no names; public_names stays as an empty list for the share file schema.
+            # 7.24: no names; public_names stays as an empty list for the share-4 schema.
             value = {'count': band(v['count']), 'public_names': []}
             if k == 'skills_used':
                 value['custom_count'] = band(v['custom_count'])

@@ -1,13 +1,16 @@
-"""Public-repo CI zero-Cyrillic gate for 8hats-ai-executive-checkup.
+"""Public-repo CI gates for 8hats-ai-executive-checkup.
 
-Scans every non-binary file under plugins/8hats-ai-executive-checkup/ plus the
-Checkup entries in .claude-plugin/marketplace.json and root README.md for:
+Scans every file under plugins/8hats-ai-executive-checkup/ plus the Checkup
+entries in .claude-plugin/marketplace.json and root README.md for:
+  - Anthropic Directory per-file size limit (<= 256 KiB / 262144 bytes)
+  - zero nested CLAUDE.md / AGENTS.md / GEMINI.md under checkup/
   - literal Cyrillic characters (U+0400..U+04FF)
   - Unicode escape obfuscation targeting the U+0400..U+04FF block
   - invalid UTF-8 bytes in any non-binary file
 
-Binary assets are skipped strictly by extension + magic header. Standard
-library only (Python 3.9+).
+Binary assets (.png, .ico, .jpg, .jpeg, .webp, .woff2, .ttf) are skipped
+strictly by extension + magic header; .svg files are scanned as UTF-8 text.
+Standard library only (Python 3.9+).
 """
 
 import argparse
@@ -18,6 +21,8 @@ from pathlib import Path
 
 PLUGIN_NAME = "8hats-ai-executive-checkup"
 PLUGIN_REL = Path("plugins") / PLUGIN_NAME
+MAX_FILE_BYTES = 262144  # 256 KiB Anthropic Directory per-file limit
+FORBIDDEN_NESTED_FILENAMES_UPPER = frozenset({"CLAUDE.MD", "AGENTS.MD", "GEMINI.MD"})
 
 CYRILLIC_RE = re.compile(f"[{chr(0x0400)}-{chr(0x04FF)}]")
 CYRILLIC_ESCAPE_RE = re.compile(
@@ -38,6 +43,7 @@ BINARY_MAGIC = {
     ".jpg": (b"\xff\xd8\xff",),
     ".jpeg": (b"\xff\xd8\xff",),
     ".woff2": (b"wOF2",),
+    ".ttf": (b"\x00\x01\x00\x00", b"true", b"OTTO"),
 }
 
 
@@ -91,12 +97,23 @@ def scan_plugin_tree(repo_root: Path, errors: list):
     plugin_root = repo_root / PLUGIN_REL
     if not plugin_root.is_dir():
         errors.append(f"{PLUGIN_REL.as_posix()}: plugin directory is missing")
-        return 0, 0
+        return 0, 0, 0
 
+    checkup_root = plugin_root / "checkup"
     text_count = 0
     binary_count = 0
+    max_file_bytes = 0
     for path in sorted(plugin_root.rglob("*")):
         rel = path.relative_to(repo_root).as_posix()
+        try:
+            path.relative_to(checkup_root)
+            in_checkup = True
+        except ValueError:
+            in_checkup = False
+        if in_checkup and path.name.upper() in FORBIDDEN_NESTED_FILENAMES_UPPER:
+            errors.append(
+                f"{rel}: nested agent instruction file {path.name!r} is not allowed under {(PLUGIN_REL / 'checkup').as_posix()}"
+            )
         if path.is_symlink():
             errors.append(f"{rel}: symbolic links are not allowed under {PLUGIN_REL.as_posix()}")
             continue
@@ -107,6 +124,13 @@ def scan_plugin_tree(repo_root: Path, errors: list):
             continue
 
         raw = path.read_bytes()
+        size = len(raw)
+        if size > max_file_bytes:
+            max_file_bytes = size
+        if size > MAX_FILE_BYTES:
+            errors.append(
+                f"{rel}: file size {size} bytes exceeds Anthropic Directory limit of {MAX_FILE_BYTES} bytes (256 KiB)"
+            )
         ext = path.suffix.lower()
         if _is_known_binary_ext(ext):
             if _has_valid_binary_magic(ext, raw):
@@ -128,7 +152,7 @@ def scan_plugin_tree(repo_root: Path, errors: list):
 
     if text_count == 0:
         errors.append(f"{PLUGIN_REL.as_posix()}: no text files found")
-    return text_count, binary_count
+    return text_count, binary_count, max_file_bytes
 
 
 def scan_marketplace_entries(repo_root: Path, errors: list) -> int:
@@ -213,12 +237,13 @@ def scan_root_readme_entries(repo_root: Path, errors: list) -> int:
 
 def run_checks(repo_root: Path):
     errors = []
-    text_files, binary_files = scan_plugin_tree(repo_root, errors)
+    text_files, binary_files, max_file_bytes = scan_plugin_tree(repo_root, errors)
     market_entries = scan_marketplace_entries(repo_root, errors)
     readme_lines = scan_root_readme_entries(repo_root, errors)
     stats = {
         "text_files": text_files,
         "binary_files": binary_files,
+        "max_file_bytes": max_file_bytes,
         "marketplace_entries": market_entries,
         "readme_lines": readme_lines,
     }
@@ -242,8 +267,9 @@ def main(argv) -> int:
         return 1
 
     print(
-        "PASS Checkup public zero-Cyrillic gate "
+        "PASS Checkup public gates "
         f"(text_files={stats['text_files']}, binary_skipped={stats['binary_files']}, "
+        f"max_file_bytes={stats['max_file_bytes']}, "
         f"marketplace_entries={stats['marketplace_entries']}, readme_lines={stats['readme_lines']})"
     )
     return 0

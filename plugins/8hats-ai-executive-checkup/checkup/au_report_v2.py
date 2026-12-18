@@ -235,7 +235,7 @@ def facts(pkg):
         checked_n=sampling.get('labelled_n'), eligible_n=sampling.get('eligible_n'),
         parallel_pct=activity.get('parallel_share_pct'),
         peak=activity.get('peak_concurrent_sessions') or None,      # 0 means no session was found, not a measured peak
-        # Clock time over the measured days, not scaled: union minutes / 60, the 8Hats app's unit.
+        # Clock time over the measured days, not scaled: union minutes / 60, the cabinet's unit (wire contract row 9).
         active_hours=active / 60 if active else None,
         tools_per_turn=calls / turns if turns and calls is not None else None,
         p90=p90 / 60 if p90 is not None else None,
@@ -276,7 +276,7 @@ def _overnight(minutes, estimated=False):
     return f'{_fixed(minutes / 60)} hrs/mo' if minutes >= 60 else f'{_whole(minutes)} min/mo'
 
 
-# Phosphor Regular (MIT), as in the 8Hats app icon set.
+# Phosphor Regular (MIT), as in the 8Hats Cabinet icon set.
 ICONS = {k: _ICON.format(cls='', d=v) for k, v in {'users-three': 'M244.8,150.4a8,8,0,0,1-11.2-1.6A51.6,51.6,0,0,0,192,128a8,8,0,0,1-7.37-4.89,8,8,0,0,1,0-6.22A8,8,0,0,1,192,112a24,24,0,1,0-23.24-30,8,8,0,1,1-15.5-4A40,40,0,1,1,219,117.51a67.94,67.94,0,0,1,27.43,21.68A8,8,0,0,1,244.8,150.4ZM190.92,212a8,8,0,1,1-13.84,8,57,57,0,0,0-98.16,0,8,8,0,1,1-13.84-8,72.06,72.06,0,0,1,33.74-29.92,48,48,0,1,1,58.36,0A72.06,72.06,0,0,1,190.92,212ZM128,176a32,32,0,1,0-32-32A32,32,0,0,0,128,176ZM72,120a8,8,0,0,0-8-8A24,24,0,1,1,87.24,82a8,8,0,1,0,15.5-4A40,40,0,1,0,37,117.51,67.94,67.94,0,0,0,9.6,139.19a8,8,0,1,0,12.8,9.61A51.6,51.6,0,0,1,64,128,8,8,0,0,0,72,120Z', 'chart-bar': 'M224,200h-8V40a8,8,0,0,0-8-8H152a8,8,0,0,0-8,8V80H96a8,8,0,0,0-8,8v40H48a8,8,0,0,0-8,8v64H32a8,8,0,0,0,0,16H224a8,8,0,0,0,0-16ZM160,48h40V200H160ZM104,96h40V200H104ZM56,144H88v56H56Z', 'wrench': 'M226.76,69a8,8,0,0,0-12.84-2.88l-40.3,37.19-17.23-3.7-3.7-17.23,37.19-40.3A8,8,0,0,0,187,29.24,72,72,0,0,0,88,96,72.34,72.34,0,0,0,94,124.94L33.79,177c-.15.12-.29.26-.43.39a32,32,0,0,0,45.26,45.26c.13-.13.27-.28.39-.42L131.06,162A72,72,0,0,0,232,96,71.56,71.56,0,0,0,226.76,69ZM160,152a56.14,56.14,0,0,1-27.07-7,8,8,0,0,0-9.92,1.77L67.11,211.51a16,16,0,0,1-22.62-22.62L109.18,133a8,8,0,0,0,1.77-9.93,56,56,0,0,1,58.36-82.31l-31.2,33.81a8,8,0,0,0-1.94,7.1L141.83,108a8,8,0,0,0,6.14,6.14l26.35,5.66a8,8,0,0,0,7.1-1.94l33.81-31.2A56.06,56.06,0,0,1,160,152Z', 'chart-line-up': 'M232,208a8,8,0,0,1-8,8H32a8,8,0,0,1-8-8V48a8,8,0,0,1,16,0V156.69l50.34-50.35a8,8,0,0,1,11.32,0L128,132.69,180.69,80H160a8,8,0,0,1,0-16h40a8,8,0,0,1,8,8v40a8,8,0,0,1-16,0V91.31l-58.34,58.35a8,8,0,0,1-11.32,0L96,123.31l-56,56V200H224A8,8,0,0,1,232,208Z', 'lock-simple': 'M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Z'}.items()}
 
 
@@ -287,7 +287,7 @@ def cta_target(pkg, example):
     if pkg.get('_results_url'):
         return pkg['_results_url'], report.result_label(pkg.get('_results_exact', False))
     if pkg.get('_handoff_paths'):
-        return '#detail-prompt', 'Preview sharing'
+        return '#detail-prompt', 'Get detailed report'
     return report.DETAILS_URL, 'Open Reports'
 
 
@@ -448,7 +448,7 @@ CSS += """
 # ---------------------------------------------------------------------------------------------------------------------
 # Checkup 2.1-R1 (REPORT-FREEZE-2026-12-17 + REPORT-METRICS-V4 items 1–9 and 12):
 # five frequency dials in days out of 14, one legend, then Scale & autonomy, a separate
-# Business Outcomes section. Same fields as the 8Hats app: W = input_activity_v1.window, G = input_activity_v1.classified.g30,
+# Business Outcomes section. Same fields as the Cabinet: W = input_activity_v1.window, G = input_activity_v1.classified.g30,
 # O = observed_activity_v1 (computed locally, never uploaded from here). Nothing missing is shown as zero; no grade, rank,
 # founder figure or comparison with other people.
 LEGEND = ('Color shows how often this happened over 14 days. The percentage below shows the share of minutes or input '
@@ -781,10 +781,10 @@ def upload_html(pkg, example):
     host = pkg.get('_report_host')
     tool = host if host in ('Claude Code', 'Codex') else 'AI assistant'
     request = report.DETAIL_REQUEST.format(*paths)
-    return (f'<p class="small later">Not uploaded yet? <a id="request-detail" href="#detail-prompt">Preview sharing</a> · '
+    return (f'<p class="small later">Not uploaded yet? <a id="request-detail" href="#detail-prompt">Get detailed report</a> · '
             f'{manual}</p><details class="detail-request" id="detail-prompt"><summary>Prompt for your AI assistant</summary>'
             f'<p class="detail-hint">Copy this prompt and paste it into the same {esc(tool)} session where you ran this '
-            'Checkup.</p><textarea id="detail-phrase" class="field" aria-label="Preview sharing" readonly rows="6">'
+            'Checkup.</p><textarea id="detail-phrase" class="field" aria-label="Get detailed report" readonly rows="6">'
             f'{esc(request)}</textarea><div class="row"><button id="copy-detail-again" class="btn secondary" type="button" '
             f'hidden data-copied="Prompt copied.">{COPY_ICON}Copy</button>'
             '<span class="small" id="detail-copy-status" role="status"></span></div></details>')
@@ -794,7 +794,7 @@ def unlock_html(pkg, example):
     """Your next 14 days: the same single destination as the invitation, and the ways to send results later."""
     results = pkg.get('_results_url')
     href, label = cta_target(pkg, example)
-    # The «Preview sharing» control, the prompt and the manual upload stay under the button: the flow's chat texts name
+    # The «Get detailed report» control, the prompt and the manual upload stay under the button: the flow's chat texts name
     # that control, and the manual upload is the fallback on every route.
     later = upload_html(pkg, example)
     note = ('Example only · No upload. The next screen uses illustrative data.' if example else
@@ -892,3 +892,257 @@ def share_post(r, example=False, driver=None):
         line('Output', r['claims'], ' (AI claims; one task can be reported done more than once)'), '']
     lines += (['What kind of AI driver are you?'] if driver else []) + [SHARE_URL]
     return '\n'.join(lines)
+
+
+def _logo_data(name):
+    return 'data:image/svg+xml;base64,' + b64encode((report.HERE / name).read_bytes()).decode('ascii')
+
+
+def _wrap(sentence, width):
+    lines, line = [], ''
+    for word in sentence.split():
+        if line and len(line) + 1 + len(word) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = f'{line} {word}'.strip()
+    return lines + [line] if line else lines
+
+
+def share_card_svg(r, example=False, driver=None):
+    """The 1200×1200 card as self-contained inline SVG (one embedded data: logo, page fonts, no external reference)."""
+    font = "font-family=\"Mulish,system-ui,-apple-system,'Segoe UI',sans-serif\""
+
+    def text(x, y, size, weight, fill, value, anchor='start'):
+        align = '' if anchor == 'start' else f' text-anchor="{anchor}"'
+        return (f'<text x="{x}" y="{y}" {font} font-size="{size}" font-weight="{weight}" fill="{fill}"{align}>'
+                f'{esc(value)}</text>')
+
+    def column(x, title, value):
+        parts = [text(x, 652, 30, 700, '#00695E', title)]
+        if value:
+            parts += [text(x, 768, 112, 800, '#1C1C1A', value[0]),
+                      text(x, 822, 32, 700, '#1C1C1A', value[1]), text(x, 864, 32, 700, '#1C1C1A', value[2])]
+        else:
+            parts += [text(x, 748, 56, 800, '#6A6A66', MISSING)]
+        return ''.join(parts)
+    intro = (f'{SHARE_SAMPLE} · ' if example else '') + 'My AI setup averaged'
+    daily = r['daily']
+    if driver:      # the type name and its fixed card line sit above the intro; the reading moves down and shrinks
+        lines = _wrap(driver['card_line'], 66)
+        title = text(68, 196, 40, 800, '#FFFFFF', driver['title']) + ''.join(
+            text(68, 238 + 34 * i, 27, 600, '#C7E2D8', line) for i, line in enumerate(lines))
+        top = 238 + 34 * len(lines) + 28
+        big = (text(68, top + 132, 128, 800, '#FFFFFF', daily[0]) + text(72, top + 190, 42, 700, '#F4F1E8', daily[1])
+               if daily else text(68, top + 110, 84, 800, '#FFFFFF', MISSING)
+               + text(72, top + 170, 36, 700, '#F4F1E8', 'AI agent-hours a day'))
+        intro_y = top + 10
+    else:
+        title, intro_y = '', 214
+        big = (text(68, 392, 156, 800, '#FFFFFF', daily[0]) + text(72, 466, 50, 700, '#F4F1E8', daily[1]) if daily else
+               text(68, 372, 96, 800, '#FFFFFF', MISSING) + text(72, 450, 40, 700, '#F4F1E8', 'AI agent-hours a day'))
+    label = '; '.join(f'{name}: {_unit(v)}' if v else f'{name}: {MISSING}'
+                      for name, v in (('Usage', daily), ('Power', r['peak']), ('Output', r['claims'])))
+    return (f'<svg class="share-card" id="share-card" viewBox="0 0 1200 1200" width="1200" height="1200" role="img" '
+            f'xmlns="http://www.w3.org/2000/svg" aria-label="{esc((SHARE_SAMPLE + ". ") if example else "")}{esc(SHARE_HEADING)} share card. '
+            f'{esc(driver["title"] + ". " + driver["card_line"] + " ") if driver else ""}'
+            f'{esc(label)}. {esc(SHARE_TOOK)}. {SHARE_URL_CARD}">'
+            '<rect width="1200" height="1200" fill="#F3F7F7"/>'
+            f'<image x="68" y="46" width="270" height="36" href="{_logo_data("8hats-lab-primary.svg")}"/>'
+            + text(1132, 78, 34, 700, '#1C1C1A', SHARE_HEADING, 'end')
+            + '<rect y="134" width="1200" height="440" fill="#00695E"/>'
+            + title + text(68, intro_y, 30 if driver else 34, 600, '#F4F1E8', intro) + big
+            + '<line x1="574" y1="620" x2="574" y2="868" stroke="#D6E1DE" stroke-width="2"/>'
+            + column(68, 'Power', r['peak']) + column(624, 'Output*', r['claims'])
+            + '<line x1="68" y1="906" x2="1132" y2="906" stroke="#D6E1DE" stroke-width="2"/>'
+            + text(68, 962, 26, 400, '#3A3A38', SHARE_PARALLEL_NOTE) + text(68, 1002, 26, 400, '#3A3A38', '*' + SHARE_CLAIMS_NOTE)
+            + ('' if not example else text(68, 1042, 26, 700, '#A35A00', 'Sample card with illustrative data.'))
+            + '<rect y="1092" width="1200" height="108" fill="#C7E2D8"/>'
+            + text(68, 1157, 30, 700, '#1C1C1A', SHARE_TOOK) + text(1132, 1159, 36, 800, '#00695E', SHARE_URL_CARD, 'end')
+            + '</svg>')
+
+
+def share_html(pkg, example, brand):
+    """The share block of the 8Hats edition, or '' (other editions, the public sample, or nothing measured)."""
+    if brand.get('name') != '8Hats Lab' or example:
+        return ''
+    r = share_readings(pkg)
+    if not any(r.values()):
+        return ''
+    withheld = (f'<div class="share-withheld"{"" if pkg.get("_untested_setup") else " hidden"}><p>{esc(SHARE_WITHHELD)} '
+                f'<a href="{SHARE_FEEDBACK_URL}" target="_blank" rel="noopener">Tell us how it went</a></p></div>')
+    head = ('<section class="card pad share" id="share" aria-labelledby="share-heading" data-contract="diagnostic.share">'
+            '<h2 id="share-heading">Share your Checkup</h2>')
+    if pkg.get('_untested_setup'):
+        return head + withheld + '</section>'
+    driver = share_driver(pkg, brand)
+    post = share_post(r, example, driver)
+    sample = f'<p class="badge room"><i></i>{SHARE_SAMPLE}</p>' if example else ''
+    # One prominent «Share on LinkedIn» button. Its click only opens the preview below
+    # (native <details>, works without scripts); it never opens LinkedIn or publishes anything.
+    return (head + withheld + '<div class="share-live">'
+            '<p class="small">Show three readings from this report on LinkedIn. You see the card and the post first.</p>'
+            '<details class="share-open" id="share-open">'
+            f'<summary class="btn linkedin" id="share-linkedin">{LINKEDIN_ICON}Share on LinkedIn</summary>'
+            '<div class="share-panel">'
+            '<p class="small">Preview the image and the post first. Nothing is published: you paste them yourself. '
+            'Paste the image first, then copy the post.</p>' + sample +
+            f'<div class="share-grid"><figure class="share-preview">{share_card_svg(r, example, driver)}</figure>'
+            '<div class="share-side"><label for="share-post"><b>Post text</b> <span class="small">You can edit it.</span></label>'
+            f'<textarea class="field" id="share-post" rows="10" spellcheck="true">{esc(post)}</textarea>'
+            '<div class="share-actions">'
+            f'<button type="button" class="btn primary js-only" id="share-copy-image">{COPY_ICON}1. Copy image</button>'
+            f'<button type="button" class="btn secondary js-only" id="share-copy-post">{COPY_ICON}2. Copy post</button>'
+            '<button type="button" class="btn secondary js-only" id="share-download">Download PNG</button></div>'
+            '<p class="small" id="share-status" role="status"></p>'
+            '<noscript><p class="small">Scripts are off: take a screenshot of the card and copy the post from the box.</p></noscript>'
+            '</div></div><p class="small">The card shows only these three readings. Your report stays private.</p>'
+            '</div></details></div></section>')
+
+
+SHARE_CSS = """
+.share-open{margin-top:12px}.share-open>summary{list-style:none}.share-open>summary::-webkit-details-marker{display:none}
+.btn.linkedin{background:var(--ink);border-color:var(--ink);color:var(--text-on-dark);min-height:48px;padding:0 24px;font-size:16px;line-height:22px;white-space:normal;text-align:center}
+.btn.linkedin svg{width:24px;height:24px}
+.btn.linkedin:hover{background:var(--band-dark);color:#FFFFFF}
+.btn.linkedin:focus-visible{outline:3px solid var(--jade);outline-offset:3px}
+.share-open[open]>summary{margin-bottom:12px}
+@media(max-width:860px){.btn.linkedin{width:100%}}
+.driver h2{font-size:24px;line-height:1.25;margin-top:2px}.driver .lead{margin:8px 0 10px;max-width:70ch}
+.share h2+.small,.share-live>.small:first-child{margin-top:6px}
+.share .badge{margin-top:10px}
+.share-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;margin:16px 0 12px;align-items:start}
+.share-preview{margin:0}.share-preview svg{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:6px}
+.share-side label{display:block}.share-side .field{margin-top:8px;resize:vertical;min-height:220px}
+.share-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.share-withheld[hidden]{display:none}
+body>[role=note]~main .share-live,body>[role=note]~main .driver{display:none}body>[role=note]~main .share-withheld{display:block}
+@media(max-width:860px){.share-grid{grid-template-columns:minmax(0,1fr)}.share-actions .btn{width:100%}}
+"""
+
+# Browser-side PNG and clipboard. No fetch, XHR, beacon or socket; the only image sources are data: and blob: URLs.
+SHARE_SCRIPT = """<script>
+(() => {
+  const root = document.getElementById('share');
+  if (!root || document.querySelector('body>[role=note]') || !root.querySelector('.share-live')) return;
+  const svg = document.getElementById('share-card');
+  const post = document.getElementById('share-post');
+  const status = document.getElementById('share-status');
+  const say = text => { status.textContent = text; };
+  const fontCss = () => {
+    let css = '';
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = sheet.cssRules; } catch { continue; }
+      for (const rule of rules) if (rule.type === 5) css += rule.cssText + '\\n';
+    }
+    return css;
+  };
+  const png = () => new Promise((resolve, reject) => {
+    const clone = svg.cloneNode(true);
+    clone.removeAttribute('class');
+    const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    style.textContent = fontCss();
+    clone.insertBefore(style, clone.firstChild);
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1200;
+        canvas.getContext('2d').drawImage(image, 0, 0, 1200, 1200);
+        canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('png')), 'image/png');
+      } catch (error) { reject(error); }
+    };
+    image.onerror = () => reject(new Error('svg'));
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone));
+  });
+  const download = async () => {
+    const blob = await png();
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = '8hats-checkup-card.png';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  };
+  document.getElementById('share-copy-image').addEventListener('click', async () => {
+    try {
+      if (!(window.isSecureContext && navigator.clipboard && navigator.clipboard.write && window.ClipboardItem)) throw new Error('clipboard');
+      await navigator.clipboard.write([new ClipboardItem({'image/png': png()})]);
+      say('Image copied. Paste it into your post, then copy the post.');
+    } catch {
+      say('Your browser did not allow copying the image. Use Download PNG and attach the file.');
+      document.getElementById('share-download').focus();
+    }
+  });
+  document.getElementById('share-copy-post').addEventListener('click', async () => {
+    const text = post.value;
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); say('Post copied.'); return; } catch { /* selection fallback */ }
+    }
+    post.focus();
+    post.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch { /* manual copy */ }
+    say(copied ? 'Post copied.' : 'The post is selected. Press Cmd+C / Ctrl+C to copy it.');
+  });
+  document.getElementById('share-download').addEventListener('click', async () => {
+    try { await download(); say('PNG saved to your downloads.'); }
+    catch { say('The image could not be made here. Take a screenshot of the card instead.'); }
+  });
+})();
+</script>"""
+
+
+def page(pkg, *, readings, lead, assistants, period, window_note, notices, notes, brand, head, copy_rev, copy_script,
+         example=False):
+    """Render the report. `notices` is ready HTML (scan and sample banners); `notes` is plain text about limits.
+
+    `readings` and `lead` (the old 1–5 dial scores) are accepted for the shared interface and not shown (2.1-R1: no grade).
+    The 8Hats edition renders the Clay Pit Crew kit page instead (basic_report_data.kit_page).
+    """
+    if brand.get('name') == '8Hats Lab':
+        import basic_report_data
+        return basic_report_data.kit_page(pkg, example=example, brand=brand, copy_rev=copy_rev, copy_script=copy_script)
+    f = facts(pkg)
+    share = driver_html(pkg, example, brand) + share_html(pkg, example, brand)
+    share_line = share + '\n' if share else ''
+    context, scope = header_facts(pkg, assistants, period, window_note)
+    fonts_path = report.HERE / 'report-fonts.css'
+    fonts = fonts_path.read_text(encoding='utf-8') if fonts_path.is_file() else ''
+
+    def logo(name):
+        return 'data:image/svg+xml;base64,' + b64encode((report.HERE / name).read_bytes()).decode('ascii')
+    by = (f'<span class="by">by <img alt="8Hats Lab" src="{logo(brand["parent_logo"])}"></span>'
+          if brand['logo'] != brand['parent_logo'] else '')
+    year = f'{period[-4:]} ' if period[-4:].isdigit() else ''
+    role = pkg.get('_role')            # only a role the person gave; never guessed
+    context = ' · '.join(x for x in (f'Role: {role.capitalize()}' if role in ('founder', 'owner', 'executive') else '',
+                                     context) if x)
+    return f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="diagnostic-report-copy" content="{copy_rev}">
+<meta name="design-system" content="8hats/design-system@{report.DESIGN_SYSTEM_COMMIT}">
+<title>{brand["name"]} · {head}</title>
+<style>{fonts}{report.design_tokens()}{CSS}{SHARE_CSS if share else ''}</style></head><body>
+<header class="mast"><div class="wrap between"><div class="row">{site_link(SITE + "/", "logo", f'<img class="logo" alt="{brand["name"]}" width="{brand["width"]}" src="{logo(brand["logo"])}">')}{by}<span class="local">8Hats AI Executive Checkup · Local Read-Only Report{' · Example' if example else ''}</span></div>
+<p class="trust">{SHIELD_ICON}No chat text in the Checkup upload</p></div></header>
+<main class="wrap">
+<div class="head between"><div><h1 id="checkup">Your 8Hats AI Executive Checkup</h1>{f'<p>{esc(context)}</p>' if context else ''}{f'<p class="small">{esc(scope)}</p>' if scope else ''}{notices}{f'<p class="small">{esc(notes)}</p>' if notes else ''}<div class="small history">{report.assistant_history_html(pkg)}</div></div>
+</div>
+<section class="hero" id="hero" aria-label="How often your sessions overlapped">
+<div class="card dialcard">{frequency_html(pkg)}</div>
+{scale_autonomy_html(pkg)}
+{invitation_html(pkg, example)}
+</section>
+{share_line}{business_html(pkg, f)}
+{mix_html(pkg)}
+{'' if pkg.get('scan_reasons') else rule_html(assistants)}
+{setup_html(pkg)}
+{unlock_html(pkg, example)}
+</main>
+<footer class="wrap between small"><span>© {year}8Hats Lab</span><span>{site_link(SITE + "/", "footer-home", "8hats.ai")} · {site_link(SITE + "/articles", "footer-articles", "Articles")}</span></footer>
+{SCRIPT}{copy_script}{SHARE_SCRIPT if share else ''}</body></html>
+'''

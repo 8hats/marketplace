@@ -15,7 +15,7 @@ from au_metrics import performance_score, score, subscription_observations
 from au_signs import REPORT_SIGN_DESCRIPTIONS, REPORT_SIGN_NAMES, SHORT_BRIEF_LIMIT, SIGN_NAMES, SIGNS
 
 HEAD = '8Hats AI Executive Checkup'
-# The local copy can evolve without changing the 8Hats app's wire revision.
+# The local copy can evolve without changing the Cabinet's wire revision.
 LOCAL_REPORT_COPY_REV = 'au_ateam_report_15'   # report v2: the five-dial page; 13: Checkup wording, private comparison; 14: no add-on names, machine binding (7.24); 15: Checkup 2.1 frequency dials, no comparison
 SERVER_REPORT_FEATURES = (
     ('Private group comparison', 'how you compare with founders, owners and executives in your role, as group figures only. '
@@ -23,9 +23,9 @@ SERVER_REPORT_FEATURES = (
     ('Technical vs non-technical split', 'see how your AI hours split across engineering vs strategy, ops, and docs.'),
     ('Day-by-day & month-by-month trends', 'track how autonomy, rework, and saved hours evolve over time.'),
 )
-BRAND_LOGO = ''
+BRAND_LOGO = '8hats-lab-primary.svg'
 # The five-dial page (au_report_v2) gets its brand from here, so one build-time edit covers both layouts.
-BRAND = {'name': '8Hats Lab', 'logo': BRAND_LOGO, 'parent_logo': '',
+BRAND = {'name': '8Hats Lab', 'logo': BRAND_LOGO, 'parent_logo': '8hats-lab-primary.svg',
          'width': 165, 'site': 'https://8hats.ai/'}
 RATING_NOT_APPLICABLE = "Doesn't apply / don't know"
 RATING_PRIVACY = ('Ratings stay local unless you explicitly include them in a v3 test preview. '
@@ -117,7 +117,7 @@ def _valid_score(value):
 
 
 def _score(value):
-    # Match the 8Hats app's toFixed(1), including exact midpoint ties.
+    # Match Cabinet's toFixed(1), including exact midpoint ties.
     return float(Decimal(value).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
@@ -814,7 +814,7 @@ COPY = """
   bindCopy('copy-scorecard', 'scorecard-text', 'scorecard-status', 'Scorecard copied.', null,
     document.getElementById('scorecard-preview'));
   bindCopy('copy-rule', 'rule-copy-text', 'copy-status', 'Copied.', document.getElementById('rule-text'));
-  // T8: "Preview sharing" opens its prompt without a script; the script only adds the Copy button.
+  // T8: "Get detailed report" opens its prompt without a script; the script only adds the Copy button.
   const copyDetail = document.getElementById('copy-detail-again');
   if (copyDetail) {
     copyDetail.hidden = false;
@@ -1469,7 +1469,150 @@ def scorecard_html(pkg):
             f'style="width:100%;box-sizing:border-box"{"" if text else " hidden"}>{esc(text)}</textarea></section>')
 
 
+def five_dial_page(pkg, period, window_note, notes, *, example=False):
+    """The short report v2, for every package that carries five-dial scores (panel style)."""
+    readings = v2_readings(pkg)
+    history = pkg.get('assistant_history') or {}
+    assistants = [name for provider, name in report.ASSISTANT_NAMES.items()
+                  if (history.get(provider) or {}).get('sessions')]
+    notes = notes.strip()
+    return au_report_v2.page(
+        pkg, readings=readings, lead=v2_priority(pkg, readings), assistants=assistants, period=period,
+        window_note=window_note, notices=scan_banner(pkg) + sample_banner(pkg), notes=notes, brand=BRAND, head=HEAD,
+        copy_rev=LOCAL_REPORT_COPY_REV, copy_script=COPY, example=example)
+
+
 def render(pkg, share_bytes=None, example=False, style=None):
-    import basic_report_data
-    return basic_report_data.kit_page(pkg, example=example, brand=BRAND,
-                                      copy_rev=LOCAL_REPORT_COPY_REV, copy_script=COPY)
+    chosen_style = (style if style is not None else os.environ.get('AU_REPORT_STYLE', 'panel')).strip().lower() or 'panel'
+    audit = '' if example else _task_audit_html(pkg)
+    if chosen_style == 'engine':
+        import au_report_engine
+        html = au_report_engine.render(pkg, share_bytes=share_bytes, example=example)
+        if audit:
+            html = html.replace('</head>', f'<style>{TASK_AUDIT_CSS}</style></head>', 1)
+            html = html.replace('</main>', f'{audit}</main>', 1)
+        return html
+    if chosen_style != 'panel':
+        raise ValueError(f'unknown report style: {chosen_style!r} (expected "panel" or "engine")')
+    from au_run import ASK_SELF_RATINGS
+
+    # share_bytes is accepted for the common renderer interface, never embedded.
+    local = pkg.get('au_signs') or {}
+    result = local.get('canonical') or {}
+    run = local.get('run') or {}
+    quality = run.get('quality', pkg.get('quality'))
+    date_range = ''
+    if run.get('end_date'):
+        date_range = (report.short_window(run['start_date'], run['end_date']) if run.get('start_date')
+                      else f'{run["days"]} days ending {run["end_date"]}' if run.get('days')
+                      else f'Ending {run["end_date"]}')
+    window_note = ' (wider window)' if date_range and run.get('window_mode') == 'fallback' else ''
+    labels = {'provisional': 'Message labels are provisional. ', 'incomplete': 'Message labels are incomplete. '}
+    limits = labels.get(quality, '') + 'Estimates are rough.'
+    coverage = ''
+    trace = result.get('trace_coverage', {})
+    dropped = trace.get('dropped_lines', 0)
+    if dropped:
+        coverage += (' 1 unreadable log line was skipped.' if dropped == 1
+                   else f' {dropped:,} unreadable log lines were skipped.')
+    coverage += skipped_note(pkg)
+    coverage += trace_note(pkg, trace.get('unreadable_tasks', 0))
+    if 'ateam_v2_dials' in pkg:
+        return five_dial_page(pkg, date_range, window_note, labels.get(quality, '') + coverage.strip(), example=example)
+    date_range += window_note
+    rows = presentation_rows(pkg)
+    ratings = (dict(zip(KEYS, ((local.get('self_ratings') or {}).get(title) for title in SIGNS)))
+               if ASK_SELF_RATINGS else dict.fromkeys(KEYS))
+    confident = priority_ready(pkg)
+    rows['talks'] = _performance_row(pkg)
+    ratings['talks'] = None
+    sample_context = _sample_context(pkg)
+    lead, kicker, headline = _lead(rows, ratings, confident, names=REPORT_SIGN_NAMES, capped=sample_context[0])
+    chosen = lead or DEFAULT
+    title, rule, _ = RULES[chosen]
+    rule = priority_rule(pkg, chosen, rule)
+    paste, prompt = report.standing_prompt(pkg, rule, example=example)
+    you_key = '<span data-label="You"><i class="k k-you"></i></span>' if ASK_SELF_RATINGS else ''
+    cards = [_row(k, i, t, d, rows[k], ratings[k], result, confident,
+                  show_ratings=ASK_SELF_RATINGS and k != 'talks', flagged=k == lead,
+                  sample_context=sample_context)
+             for i, (k, t, d) in enumerate(zip(KEYS, REPORT_SIGN_NAMES, REPORT_SIGN_DESCRIPTIONS), 1)]
+    history, method = (''.join(parts) for parts in zip(*cards))
+    partial_key = ('<span data-label="Partly measured"><i class="k k-partial"></i></span>'
+                   if 'dial partial' in history else '')
+    history = f'<div class="gauges" data-contract="diagnostic.gauges">{history}</div>'
+    if not sample_context[0] and any(
+            row['kind'] == 'range' and row.get('reason') == 'sparse' for row in rows.values()):
+        counts = pkg.get('counts') or {}
+        sessions = run.get('sessions', counts.get('sessions', 0))
+        days = run.get('active_days', counts.get('active_days', 0))
+        if sessions is not None and days is not None and (sessions < 20 or days < 7):
+            history += (f'<p class="m-note">Found {sessions:,} {_noun(sessions, "session")} on '
+                        f'{days:,} active {_noun(days, "day")} on this computer. Run the Checkup on '
+                        'the computer where you do most of your AI work, or point CODEX_HOME or '
+                        'CLAUDE_CONFIG_DIR at that history.</p>')
+    lamp_panel = lamp_panel_html(dict(zip(KEYS, REPORT_SIGN_NAMES)),
+                                {k: sign_tone(rows[k])[0] for k in KEYS}, lead)
+    scales = scales_html(you_key=you_key, partial_key=partial_key)
+    fonts_path = report.HERE / 'report-fonts.css'
+    fonts = fonts_path.read_text(encoding='utf-8') if fonts_path.is_file() else ''
+    logo = b64encode((report.HERE / BRAND_LOGO).read_bytes()).decode('ascii')
+    measured_intro = history_scope({} if example else pkg)
+    incomplete = bool(pkg.get('scan_reasons'))
+    headline_title = 'One adjustment worth trying' if lead else 'Your 8Hats AI Executive Checkup'
+    gap_copy = (f'<b>{esc(kicker)}</b> · ' if kicker else '') + esc(headline)
+    disclosure = 'Nothing is sent until you ask your AI assistant to send it: counts, dates, tool versions, setup details.'
+    private = 'No project names, message text or ratings.' if ASK_SELF_RATINGS else 'No project names or message text.'
+    if au_share.SHARE_EXTENDED:
+        disclosure = 'The file for 8Hats contains a summary of how you use AI and details about your setup. Skill, MCP server and plugin names are not included, only their counts. Your chats and file contents are never included in this file. Nothing is sent unless you say yes to uploading this file. The file includes results for five ways of working, activity counts and dates, your time zone, working durations, the share of work at night, usage and estimated cost, as precise figures and as ranges, and details about your AI agent setup (OS, shell, setup model families, the exact labeller model ID (or "other"), and counts of skills, MCP servers and plugins). It includes permission and sandbox settings, hooks, and readings on whether standing instructions reach your AI agents. It also includes how the readings were made and checked, work and handoff patterns, time-saving estimates, and the measure you chose to track, if any. We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer. No computer name, user name, file paths or serial numbers are included. The check removes values that look like keys, tokens or passwords, or hides them with [REDACTED]. It also hides email addresses and full file paths. Only authorized 8Hats staff can see the full contents. In your 8Hats account, you see only a short line (AI agent and OS) and your report. On the Reports page of your 8Hats account, you can delete Checkups one by one or all at once. Uploading saves your checked results file to your 8Hats account → Reports so you can see the available result and track changes across runs. Benchmark participation and visibility are separate explicit choices in your 8Hats account — uploading does not opt you in or assign a public rank. If you say no, you keep this report on your computer.'
+        private = ''
+    method_content = (f'<p>{measured_intro}{esc(coverage)}</p>{method}'
+                      f'<p class="cta-note">{disclosure} {private}</p>')
+    server_features = ''.join(f'<li><strong>{esc(title)}</strong> — {esc(description)}</li>'
+                              for title, description in SERVER_REPORT_FEATURES)
+    mechanic_note = '' if incomplete and not lead else f'''<section class="one-thing" aria-labelledby="action"><div>
+<h2 id="action">Mechanic’s note · try this now</h2>
+<p class="for">{'Optional rule · ' if not lead else ''}<b>{esc(title)}</b></p></div>
+<div class="slip"><p class="chat">{esc(paste)}</p>
+<blockquote class="rule" id="rule-text" tabindex="-1">{esc(prompt)}</blockquote>
+<button class="action-copy" type="button" id="copy-rule">Copy prompt</button> <span id="copy-status" role="status"></span>{COPY_FIELD}</div>
+</section>'''
+    action_html = f'''<div class="bay">{mechanic_note}
+<section class="record" aria-labelledby="next"><div>
+<h2 id="next">Open your service record</h2>
+<p>Your private group comparison is in your detailed report.</p>
+<ul class="server-features">{server_features}</ul></div>
+<div><p>Preview what will be shared before you approve.</p>
+{report.detail_control(pkg, example=example, shared_copy=True)}</div></section>
+</div>'''
+    return f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="diagnostic-report-copy" content="{LOCAL_REPORT_COPY_REV}">
+<meta name="design-system" content="8hats/design-system@{report.DESIGN_SYSTEM_COMMIT}">
+<title>8Hats Lab · {HEAD}</title>
+<style>{fonts}{report.design_tokens()}{report.CSS}{report.SHORT_CSS}{GAUGE_CSS}{LAMP_CSS}{CSS}{SCORECARD_CSS}{DISCLOSURE_CSS}{TASK_AUDIT_CSS if audit else ''}</style></head><body><main class="au-page">
+<header class="au-header"><img class="au-brand" alt="8Hats Lab" width="999" height="133" src="data:image/svg+xml;base64,{logo}">
+<div class="eyebrow">{HEAD}{' · Example' if example else ''}</div></header>
+<section class="checkup-hero" aria-labelledby="checkup"><div>
+<h1 id="checkup">{headline_title}</h1>
+{scan_banner(pkg)}{sample_banner(pkg)}
+{f'<p class="gap-copy">{gap_copy}</p>' if lead or not incomplete else ''}
+<div class="checkup-meta">{f'<p class="au-dates">{esc(date_range)}</p>' if date_range else ''}{report.assistant_history_html(pkg)}</div>
+</div>{lamp_panel}</section>
+<div class="checkup">
+<section class="measures" aria-labelledby="five"><h2 id="five">Five signs</h2>
+{scales}
+<p class="scope">1 · More problems &nbsp; 5 · Fewer. {esc(limits)}</p>
+{history}</section>
+{scorecard_html(pkg)}{audit}<div class="winback">{"" if incomplete else _winback_html(pkg)}</div>
+{action_html}
+</div>
+<div class="ctas"><div class="cta-col call"><h2>{esc(report.S['call_h'])}</h2>
+<p>Get two AI setup changes. Pick a time in the calendar. No account needed. Booking sends none of your Checkup data.</p>
+<a class="cta" href="{report.DISCOVERY_CALL_URL}">Book a free 15-minute call</a></div></div>
+<div class="hood"><p class="disclaimer">We build and maintain setups; we do not review every answer.</p></div>
+<footer class="report-footer">{_manual_upload(example)}
+<details class="methodology counting">{_disclosure("method", "report-method", method_content, anchor="methodology")}</details></footer>
+{COPY}</main></body></html>
+'''

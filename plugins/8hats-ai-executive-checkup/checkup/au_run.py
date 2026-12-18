@@ -127,7 +127,7 @@ def add_results(pkg, state, labels, answers):
 
 
 def share_v3(a, flow):
-    """Emit an explicit account-test preview without touching the v2 export."""
+    """Emit an explicit cabinet-test preview without touching the v2 export."""
     out = flow.Path(a.out).resolve()
     flow._gate(out, 'consent', work=a.work)
     pkg = flow._try_json(out / 'diagnostic-package.json') or {}

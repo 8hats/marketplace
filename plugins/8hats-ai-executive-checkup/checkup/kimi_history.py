@@ -1,4 +1,4 @@
-"""Kimi Code CLI history: discovery and one normalised stream per session.
+"""Kimi Code CLI history (checkup-kimi-1): discovery and one normalised stream per session.
 
 Two stores, both written by Kimi's own CLI, whether it runs in a terminal or under Paseo over ACP:
 - Kimi Code (current): $KIMI_CODE_HOME, default ~/.kimi-code; sessions/<workspace>/<session>/agents/main/wire.jsonl.

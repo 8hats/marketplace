@@ -1,13 +1,13 @@
 """Agent-independent flow of the diagnostic: scripts do everything except reading what the messages mean.
 
-Every command needs --work and --out (the run's folders); `next` prints each command in full, with both.
+Every command but `next` needs --work and --out (the run's folders); `next` prints each command in full, with both.
 
     python3 checkup.py prepare --agent claude|codex   # reads that agent's logs, counts mechanics, writes batches + TASK.md
     (the person's own agent labels the batches as TASK.md says)
     python3 checkup.py status                         # which batches still need labels
     python3 checkup.py report                         # memo + totals + the file for option 2; deletes the text
     python3 checkup.py open                           # opens the memo in the browser
-    python3 checkup.py share-check                    # option 2: checks the previewed summary before sharing
+    python3 checkup.py share-check                    # option 2: proves the file holds no personal data
     python3 checkup.py link [--check|--wait]          # opens the 8Hats page; the person signs in and clicks Allow
     python3 checkup.py upload                         # only after the person's yes: sends the checked file to their account
 
@@ -64,8 +64,8 @@ from measurement_window import (MeasurementWindow, lost_stores, parse_timestamp,
                                 unreadable_by_harness, utc_text)
 
 HERE = Path(__file__).resolve().parent
-PROJECT_ACTIVITY = True  # enabled only by the current 8Hats share file build
-TOOL_VERSION = '2026-12-18-7.26'
+PROJECT_ACTIVITY = True  # enabled only by the current 8Hats Share-4 build
+TOOL_VERSION = '2026-12-18-7.26'  # 7.25: run_report (run-report-1) kept locally for every run, untested-setup notice, --runner; share file shape as 7.24
 VERSION_724 = '2026-12-17-7.24'  # 7.24: no add-on names or machine inventory in the free run; machine binding; share file shape as 7.21 + binding
 VERSION_723 = '2026-12-09-7.23'  # 7.23: its own version id; share file shape as 7.21
 VERSION_721 = '2026-12-08-7.21'  # 7.20 (provisional): setup.delivery — does the AI assistant see its instructions; 7.21 and 7.22 both carry this id
@@ -609,9 +609,9 @@ def _run_request(a, previous=None):
         except ModuleNotFoundError as exc:
             if exc.name != 'au_share':
                 raise
-            raise ValueError('Run kind requires a share file build.') from None
+            raise ValueError('Run kind requires a Share-4 build.') from None
         if not au_share.SHARE_EXTENDED:
-            raise ValueError('Run kind requires a share file build.')
+            raise ValueError('Run kind requires a Share-4 build.')
         request['run_kind'] = kind
     if kind == 'health_check':
         if not bounds or (previous.get('run_kind') != 'health_check' and (since is None or until is None)):
@@ -766,7 +766,7 @@ def collect(a, keep_text=True):
         if not SHARE_EXTENDED:
             _rr('failed', getattr(a, 'work', None), stage, 'build_without_share4')
             sys.exit(history_problem(unreadable))
-        # A share file baseline can record the setup when there are no logs to label.
+        # A Share-4 baseline can record the setup when there are no logs to label.
         setup_only = True
     if unreadable:
         print(HISTORY_PARTIAL)
@@ -1125,7 +1125,7 @@ def _mark_omitted(staged_sessions, sessions, all_items, its):
 
 
 def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts):
-    """The share file counters' own continuous read.
+    """The Share-4 counters' own continuous read.
 
     The counters cover the 14 completed UTC days before the scan end, which begin before the local window. They are
     built from one read of [first UTC day, scan end] and keep every session and day that read scans, whatever the
@@ -1480,7 +1480,7 @@ def load_labels(work, state):
 KIMI_MODELS = ('kimi-k2.5', 'kimi-k2.6', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed')
 WORKER_MODELS = {'claude-code': ('claude-sonnet-',), 'codex': ('gpt-6.2-sol',), 'kimi-code': KIMI_MODELS}
 KIMI_WORKER_HINT = 'on a Kimi Code subscription, the Kimi model it is set to: k3.1-pro or kimi-for-coding'
-# Kimi model ids are sent as they are: the 8Hats app accepts
+# Wire hold (checkup-kimi-2): lifted 17.12. The Cabinet is live and accepts
 # every id of KIMI_MODELS (also with `[1m]`) for product `claude-code`; an unknown id becomes `other` there and is never
 # refused. So every Kimi id leaves the machine as itself. The empty tuple is kept as the one switch should a hold return.
 KIMI_WIRE_HOLD = ()
@@ -1488,7 +1488,7 @@ LABEL_MODELS = ('gpt-6.2-sol', 'gpt-6-luna')
 LABELLER_UNAVAILABLE = 'unavailable'
 NO_WORKER = ('The labelling model could not be used, so the estimates that need labels (tasks, outcomes and the '
              'labelled measures) are unavailable for this run. No labels were made up.')
-#
+# 7.25: no worker -> a scan-only report.
 SCAN_ONLY_REASON = ('No labelling model was available, so the estimates that need labels are not shown. '
                     'The other readings come from the scan.')   # read by au_report.scan_banner
 
@@ -1640,7 +1640,7 @@ def work_potential(state, sessions, items, labels, reliable):
     result = {'observed_nights': len(observed) if has_night_data else None, 'night_count': night_count}
     window_days = days = state['mech']['days']
     if days < 7 and not state.get('request', {}).get('measurement_window'):
-        # Preserve the older illustration's exposure basis on the 8Hats app wire.
+        # Preserve the older illustration's exposure basis on the Cabinet wire.
         days = max(1, (dt.date.fromisoformat(window['end_date']) - dt.date.fromisoformat(window['start_date'])).days)
     affected = tasks_count = None
     if reliable:
@@ -1929,7 +1929,7 @@ def cmd_report(a):
         pkg['ateam_v2_dials'] = from_package(pkg, batch_cap_hit='label_starts' in state,
                                             cursor_rules=state.get('cursor_rules_present', False))
     if 'raw_skeleton_v1' in pkg and importlib.util.find_spec('benchmark_daily') is not None:
-        # share file: raw 14-calendar-day counts, kept as counts only.
+        # Share-4: raw 14-calendar-day counts so the server can recompute any index formula later.
         try:
             import benchmark_daily
             from au_share import _telemetry_problems
@@ -1995,8 +1995,8 @@ def cmd_report(a):
         else:
             (out / HANDOFF_FILE).unlink(missing_ok=True)
     steps.write_next_steps(out)
-    shutil.rmtree(work / 'units', ignore_errors=True)     # directory edition: on every route
     if not a.keep_text:
+        shutil.rmtree(work / 'units', ignore_errors=True)
         au_run.clean(work, out, state, answers, ANSWERS_FILE)
     print(report_completion(out / 'report.html'))
     return 0
@@ -2004,7 +2004,7 @@ def cmd_report(a):
 
 def cmd_choose(a):
     """The number the person chooses to watch: one of two the diagnostic counts, or their own measure.
-    It goes into the memo; the results file gets only its fixed code."""
+    It goes into the memo; the file for the detailed report gets only its fixed code."""
     if a.carry_forward and a.choice not in CHOICES_V8:      # A_works_on_own is a valid stored choice in v8
         print(f'The stored choice {a.choice} is no longer offered.')
         return 0
@@ -2066,7 +2066,7 @@ def cmd_choose(a):
     steps.write_next_steps(out)
     name = METRIC_NAMES.get(key, "the person's own measure")
     print(f'chosen: {name}; memo updated: {out / "report.html"}')
-    print(f'the results file carries only the code {key}')
+    print(f'the file for the detailed report carries only the code {key}')
     print(f'show the memo again: {_cmd(a.work, out, "open")}')
     return 0
 
@@ -2484,6 +2484,68 @@ def setup_bullet(obj):
             "    to yours;\n")
 
 
+SHARE_TEXT = {
+    'en': """What this file contains — diagnostic-share.json ({size} bytes), which is uploaded or attached to an email:
+{setup_bullet}  • counts: how many sessions, messages and active days were counted;
+  • for each measure: the number of cases assessed and how many met its condition (for example “62 of 227”), the share
+    and its range;
+  • durations: time AI assistants worked on their own per session, time between your messages in the detailed report,
+    total AI assistant working minutes, and the number of tokens the AI assistants used;
+  • the numbers behind the memo's monthly time estimate (minutes per month and the task counts it rests on) and the
+    number of nights your AI assistants worked (a count, no times); the dollar figure in the memo is not in the file;
+  • totals of the labels (how many messages were “sent back”, “accepted”, …) and how many labels are missing;
+  • the result of the control check (how many test messages from 8Hats the AI assistant labelled as expected);
+  • the date window, your time zone, the kind of AI assistant and the model name, and the tool version;
+  • the number you chose to watch, if you chose one, as a code: M4 (“done” without proof), M2 (sent back for rework),
+    or «own» for a measure of your own, whose words are not in the file.
+What it does not contain: no message text, no personal or custom names, no email addresses, no file or folder names, no project or client
+names, no links, no times of day — only numbers, dates, your time zone, and fixed words such as the model family or a public tool name from 8Hats' list. Check result: {verdict} (it checks that the
+file holds only these fields, as numbers, dates and fixed codes; it does not check that the numbers are right).
+This is the file that will be uploaded: {path}
+Your assistant shows it to you before any upload, and whenever you ask.
+
+To get the detailed report: share-check itself sends nothing to 8Hats, and sending the file is your decision.
+Sharing is optional. If you do not want an account, keep the memo and stop here.
+The file is sent only after your yes to the detailed report. If your AI assistant has your 8Hats key and you have turned
+on saving Checkups from it in your 8Hats account, the file goes straight to your account, with no page to open and
+nothing to click; you can turn that permission off in your account at any time.
+Otherwise your assistant opens the 8Hats page in your browser and gives you its one-time link. You sign
+in there (free; the first sign-in creates your account) and click Allow under this consent: 8Hats stores the result
+(metrics, dates and setup details, no prompts or other message text) in your account, to send you a detailed report
+and to track your progress; only authorised 8Hats staff can see it, and you can delete it at any time in your
+account. Allow lets your assistant add this one file to your account, once; it cannot see anything else there. Your
+assistant uploads the file as soon as you click Allow. The page works for 30 minutes; if it runs out, your
+assistant offers a new one.
+Your checked results file is then saved in your 8Hats account → Reports, where you can view the available
+result and delete it at any time. The run is saved as a measurement point: the first one is your starting point.
+Run the Checkup again in two weeks: your account compares runs two weeks apart and shows how your numbers changed.
+If you would rather not, there are two other ways:
+  - open {app} to upload this file: {path}
+    diagnostic-share.json is the single numbers-only file Cabinet needs. I can reveal it in Finder or Explorer.
+  - or send the email below with this file attached: copy it into a new email in your mail program, attach the file,
+    check it and send it yourself; then we reply by email with a more detailed report, free of charge.
+
+Emailing the file does not skip the account: we reply to the same address with a sign-in link, and your results appear
+in your 8Hats account once you sign in with that email.
+---------- email to copy ----------
+To: {to}
+Subject: 8Hats AI Executive Checkup — detailed report
+Attachment: diagnostic-share.json
+
+Hello 8Hats team,
+
+please send me the detailed report for the attached Checkup results.
+
+I agree that 8Hats stores the attached Checkup results and coarse setup in my 8Hats account. The setup contains my AI
+assistant, surfaces, model families, usage and estimated-cost bands, tool, skill, plugin and MCP counts and categories, and settings such as
+permission modes and sandbox, to compare setups and tailor advice.{environment_email} The file has no names of my
+own skills, servers, projects, repositories or accounts, and no message text. I agree to this storage to send me
+a detailed report and to track my progress. Only authorised 8Hats staff can see them. I can ask to delete them at any
+time by replying to this email.
+---------- end of email ----------""",
+}
+
+
 SHARE_PREVIEW_FILE = 'share-previewed.json'
 SHARE_PREVIEW_JSON = 'diagnostic-share-preview.json'
 SHARE_PREVIEW_NO_NAMES_JSON = 'diagnostic-share-preview-without-names.json'   # 7.23 only; removed with the other previews
@@ -2532,13 +2594,13 @@ def previewed_digest_for_yes(out, preview_id):
 
 
 SHARE_DISCLOSURE = {
-    'en': ('This is the file that will be uploaded: counts, dates and setup details. Skill, plugin and connector names are not '
-           'included. The labelling model ID may be included. No message text, code or file contents.'),   # 7.24: no add-on names
-    'ru': '',
+    'en': 'This is the file that will be uploaded: counts, dates and setup details. Skill, plugin and connector (MCP server) names are not included. Setup models are listed by family; the labeller model is included as its exact model ID (or "other"). No message text, code or file contents.',
 }
 
 
 def share_validation(obj, data, out):
+    if isinstance(obj, dict) and au_share.is_v3(obj):
+        return ['Only the v2 results file can be previewed for upload.']
     if (not isinstance(obj, dict) or obj.get('tool_version') != TOOL_VERSION
             or not isinstance(obj.get('local_result'), dict)
             or obj['local_result'].get('tool_version') != TOOL_VERSION
@@ -2563,8 +2625,8 @@ UPLOAD_HOLD = ('This run includes Kimi Code or the history of other AI agents ru
 
 
 def upload_hold(work):
-    """While setup_profile.KIMI_UPLOAD is off, a run with Kimi sessions or Paseo-timeline sessions
-    (provider «kimi» or «other») offers no upload, so no value the current 8Hats app cannot read is ever sent."""
+    """checkup-kimi-1 D3: while setup_profile.KIMI_UPLOAD is off, a run with Kimi sessions or Paseo-timeline sessions
+    (provider «kimi» or «other») offers no upload, so no value the current Cabinet cannot read is ever sent."""
     if setup.KIMI_UPLOAD:
         return False
     state = _try_json(Path(work).resolve() / 'state.json') or {}
@@ -2607,18 +2669,13 @@ def cmd_share_check(a):
         lang = getattr(a, 'lang', 'en')
         link = f'[Open the file]({target.as_uri()})' if lang == 'en' else target.as_uri()
         if au_share.is_extended(obj):
-            ru = a.lang == 'ru'
-            intro = au_share.SHARE4_SUMMARY[a.lang]
-            categories = au_share.SHARE4_CATEGORIES[a.lang]
-            if not ru:
-                # 7.24: the binding sentence and its note in the preview header
-                intro = (au_share.SHARE4_PREVIEW_LEAD, au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE, *intro)
-            consent = [p for p in au_share.SHARE4_CONSENT[a.lang]
-                       if ru or p not in (au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE)]
-            summary = '\n\n'.join(('\n'.join(intro), categories, *consent, au_share.SHARE4_OPEN[a.lang]))
-            summary += '\n\n' + au_share.preview_summary(obj, lang=a.lang)
-            size = '' if ru else 'Size'
-            open_label = '' if ru else 'Open the file'
+            intro = (au_share.SHARE4_PREVIEW_LEAD, au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE, *au_share.SHARE4_SUMMARY['en'])
+            categories = au_share.SHARE4_CATEGORIES['en']
+            consent = [p for p in au_share.SHARE4_CONSENT['en']
+                       if p not in (au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE)]
+            summary = '\n\n'.join(('\n'.join(intro), categories, *consent, au_share.SHARE4_OPEN['en']))
+            summary += '\n\n' + au_share.preview_summary(obj, lang='en')
+            size, open_label = 'Size', 'Open the file'
         else:
             summary = au_share.preview_summary(obj) + '\nContains no messages, prompts, or file contents.'
             size, open_label = 'Size', 'Open the preview'
@@ -2655,21 +2712,43 @@ def cmd_share_check(a):
         for problem in problems:
             print(problem)
         return 1 if problems else 0
+    lang = a.lang if a.lang in SHARE_TEXT else 'en'
+    if au_share.is_extended(obj):
+        if problems:
+            _share4_check_failed(problems)
+        print(f'PASSED. Checked file: {f}')
+        return 0
+    verdict = 'PASSED' if not problems else 'FAILED'
+    environment_email = ''
+    if not problems and obj['tool_version'] in (VERSION_723, VERSION_721, VERSION_719):
+        environment_email = (
+            " I also agree to share the computer and project-folder settings listed above: administrators group, "
+            "company management, remote session, which listed apps and installers (or another installer) are installed, the other AI "
+            "assistant's session-file count, project-folder counts and repository use, repository host "
+            "categories, and two Windows settings."
+        )
+    if not problems and obj['tool_version'] in SHAPE_721:
+        environment_email += DELIVERY_EMAIL
+    text = SHARE_TEXT['en'].format(size=len(data), verdict=verdict, to=SHARE_TO, app=APP_UPLOAD, path=f,
+                                   setup_bullet=setup_bullet(obj),
+                                   environment_email=environment_email)
+    summary, _, email = text.partition('\n\nTo get the detailed report')
     if problems:
-        _share4_check_failed(problems)
-    print(f'PASSED. Checked file: {f}')
-    return 0
-
+        print(summary)
+        for p in problems[:20]:
+            print('  ! ' + p)
+        print('do not send this file; tell 8Hats what the check reported')
+    else:
+        print(text)
+    return 1 if problems else 0
 
 OTHER_WAYS = ('You can upload it yourself in Reports at https://app.8hats.ai/dashboard/diagnostics. First review the file in a fresh preview and say yes again before uploading.')
 
 
 def manual_upload_file(out, lang='en'):
     path = Path(out).resolve() / 'diagnostic-share.json'
-    if lang == 'ru':
-        return ('')
     return (f'File: {path}\n'
-            'diagnostic-share.json contains counts, dates and setup details for your 8Hats account. '
+            'diagnostic-share.json is the single numbers-only file Cabinet needs. '
             'I can reveal it in Finder or Explorer.')
 
 
@@ -2707,25 +2786,21 @@ def _same_origin(url, base):
 
 
 def _result_receipt(response, base):
-    url = response.get('results_url')
-    rid = response.get('result_id')
-    match = re.fullmatch(re.escape(APP_BASE) + r'/dashboard/diagnostics[?]result=([a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12})',
-                         url if isinstance(url, str) else '')
-    if (base != APP_BASE or not match or ('result_id' in response and rid != match[1])
-            or response.get('tool_version', TOOL_VERSION) != TOOL_VERSION):
-        sys.exit('The upload could not be confirmed. Check Reports before retrying.')
-    return {'results_url': url, 'results_exact': True, 'tool_version': TOOL_VERSION}
-
-
-def saved_receipt(out):
-    path = Path(out) / UPLOADED_FILE
-    if not path.exists():
-        return None
-    up = _try_json(path)
-    if not isinstance(up, dict) or up.get('tool_version') != TOOL_VERSION or up.get('results_exact') is not True:
-        sys.exit('The saved upload could not be confirmed. Check Reports before retrying.')
-    _result_receipt(up, APP_BASE)
-    return up
+    """Require an exact server-returned same-origin results_url; never construct a fallback URL from result_id."""
+    res = response.get('results_url') if isinstance(response, dict) else None
+    if base != APP_BASE or not isinstance(res, str) or not _same_origin(res, APP_BASE):
+        return {'results_url': None, 'results_exact': False}
+    parsed = urllib.parse.urlsplit(res)
+    result_ids = urllib.parse.parse_qs(parsed.query).get('result', [])
+    query_exact = len(result_ids) == 1 and bool(re.fullmatch(
+        r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', result_ids[0], re.IGNORECASE))
+    if query_exact and 'result_id' in response and response.get('result_id') != result_ids[0]:
+        return {'results_url': None, 'results_exact': False}
+    exact = (parsed.path.rstrip('/') not in ('', '/dashboard', '/dashboard/diagnostics')
+             or parsed.fragment.startswith('result-') or query_exact)
+    if not exact:
+        return {'results_url': None, 'results_exact': False}
+    return {'results_url': res, 'results_exact': True}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -3015,12 +3090,12 @@ def _device_token(base):
     token = rec.get('token')
     if not _valid_device_token(token):
         return None
-    # The 8Hats app rule: a token is bind-only until device/bind succeeded; an unbound token is never used for uploads.
+    # Cabinet rule: a token is bind-only until device/bind succeeded; an unbound token is never used for uploads.
     import device_key
     stored = rec.get('machine_fingerprint')
     if not device_key.valid_fingerprint(stored) or device_key.machine_fingerprint(rec.get('account_salt')) != stored:
         return None
-    # every request after bind is signed with the machine key (the 8Hats app machine proof): no key, no token
+    # every request after bind is signed with the machine key (Cabinet machine proof): no key, no token
     if device_key.decode32(rec.get('signing_seed')) is None or not _valid_device_id(rec.get('device_id')):
         return None
     return token
@@ -3031,7 +3106,7 @@ def _valid_device_id(value):
 
 
 def _device_proof(method, url, body, idempotency_key=''):
-    """The X-8Hats-* machine proof for one request with the bound device token (the 8Hats app machine proof), or None
+    """The X-8Hats-* machine proof for one request with the bound device token (Cabinet machine proof), or None
     when device.json has no usable machine key."""
     import device_key
     rec = setup.read_device()
@@ -3066,8 +3141,8 @@ def _save_device_token(base, token, *, scopes=None, device_id=None, account_salt
 
 
 def _replace_link(base, r):
-    """The 8Hats app's /connect?replace=<id> page from a 409 replace_required answer, as a full URL on `base`, or None.
-    The 8Hats app sends replace_path (relative); its hotfix adds replace_url (absolute), which is read first."""
+    """The Cabinet's /connect?replace=<id> page from a 409 replace_required answer, as a full URL on `base`, or None.
+    The Cabinet sends replace_path (relative); its hotfix adds replace_url (absolute), which is read first."""
     for key in ('replace_url', 'replace_path', 'url', 'connect_url', 'next'):
         value = r.get(key) if isinstance(r, dict) else None
         if isinstance(value, str):
@@ -3106,7 +3181,7 @@ def replace_say(url):
 
 def _replace_wait(a, out, st, *, first=False):
     """A 409 replace_required does not end the run. Show the replace page, then retry device/bind with the
-    SAME sign-in token (the 8Hats app answers an idempotent 200 once the person clicked Replace), every REPLACE_STEP
+    SAME sign-in token (the Cabinet answers an idempotent 200 once the person clicked Replace), every REPLACE_STEP
     seconds, for at most REPLACE_SECONDS from the first 409. On timeout nothing is sent, the report stays local and the
     run report counts replace_pending."""
     base = _device_base()
@@ -3154,8 +3229,8 @@ def _replace_wait(a, out, st, *, first=False):
 
 def _device_bind(base, token):
     """Issue the machine key at this sign-in: POST /api/agent/device/bind {machine_fingerprint, public_key} with the
-    new (bind-only) token. The 8Hats app's device is (account, machine_fingerprint): a known pair attaches to the existing
-    device. Returns ('bound', None), ('replace_required', url) when the plan's computer limit is reached (the 8Hats app 409),
+    new (bind-only) token. Cabinet's device is (account, machine_fingerprint): a known pair attaches to the existing
+    device. Returns ('bound', None), ('replace_required', url) when the plan's computer limit is reached (Cabinet 409),
     or ('failed', info)."""
     import device_key
     doc = setup.read_device()
@@ -3164,7 +3239,7 @@ def _device_bind(base, token):
     fp = device_key.machine_fingerprint(doc.get('account_salt'))
     if fp is None:
         return ('failed', {'error': 'no_machine_fingerprint'})
-    # a retry after replace_required must send the SAME public key (the 8Hats app's idempotent 200 compares it;
+    # a retry after replace_required must send the SAME public key (Cabinet's idempotent 200 compares it;
     # a new key gives 409 binding_changed), so the key of the first bind is kept in the private device file until bound
     seed = device_key.decode32(doc.get('bind_seed')) if isinstance(doc.get('bind_seed'), str) else None
     seed = seed if seed is not None and len(seed) == 32 else os.urandom(32)
@@ -3185,11 +3260,11 @@ def _device_bind(base, token):
         return ('failed', {'status': status, **(r if isinstance(r, dict) else {})})
     doc.pop('bind_seed', None)
     doc.update(machine_fingerprint=fp, signing_seed=device_key.encode(seed))
-    # The 8Hats app rule: a known machine attaches the sign-in to its EXISTING device, whose id the bind answer gives;
+    # Cabinet rule: a known machine attaches the sign-in to its EXISTING device, whose id the bind answer gives;
     # the machine proof must name that id (the sign-in row from device/token is closed).
     if isinstance(r, dict) and _valid_device_id(r.get('device_id')):
         doc['device_id'] = r['device_id']
-    # The bind answer's scopes are what this device may do; without them
+    # Cabinet CONTRACT-device-upgrade-v2 OPEN 1: the bind answer's scopes are what this device may do; without them
     # keep what device/token gave (never widen). Never sends 'previous', never calls device/upgrade.
     scopes = r.get('scopes') if isinstance(r, dict) else None
     if isinstance(scopes, list) and scopes and all(isinstance(x, str) and re.fullmatch(r'[a-z][a-z0-9_:.-]{0,63}', x)
@@ -3272,7 +3347,7 @@ def _device_metadata(payload_obj):
         'scopes': list(DEVICE_SCOPES),
         'device_label': device_label,
         'diagnostic_format': fmt,
-        'device_bind': True,                 # The 8Hats app rule: the token is bind-only until POST device/bind
+        'device_bind': True,                 # Cabinet rule: the token is bind-only until POST device/bind
     }
     if os_val:
         meta['os'] = os_val
@@ -3447,8 +3522,6 @@ def cmd_link(a):
     if isinstance(pkg, dict) and pkg.get('run_kind') == 'health_check':
         sys.exit('Submit the approved health-check file through Base.')
     if a.check or getattr(a, 'wait', False):
-        _gate(out, 'offer', work=a.work)
-        _checked_file(out)
         rst = _replace_state(out)
         if rst:
             return _replace_wait(a, out, rst)
@@ -3514,8 +3587,9 @@ def cmd_link(a):
                         'and do not end your turn: their click is detected here.'),
             'allowed': f'allowed: the person signed in and clicked Allow, which is their yes to this upload. Run {_cmd(a.work, out, "upload")}',
             'cancelled': 'cancelled: the person clicked Cancel on the page; nothing was sent. ' + OTHER_WAYS,
-            'used': 'used: the file was already uploaded with this link. The results: ' +
-                    (_result_receipt(r, base)['results_url'] if state == 'used' else ''),
+            'used': ('used: the file was already uploaded with this link. The results: ' +
+                     (_result_receipt(r, base)['results_url'] or (base + '/dashboard/diagnostics'))
+                     if state == 'used' else ''),
             'expired': 'expired: the link works for 30 minutes. Run link again if the person still wants to share.'}
         if state in said:
             _print_upload_message(said[state], out)
@@ -3588,7 +3662,7 @@ def _free_limit_message(response):
 
 def report_context(pkg, work, out, receipt=None):
     if receipt is None:
-        receipt = saved_receipt(out)
+        receipt = _try_json(Path(out) / UPLOADED_FILE)
     if not isinstance(receipt, dict) or not _same_origin(receipt.get('results_url'), _app_base()):
         receipt = {}
     return dict(pkg, _handoff_paths=(str(HERE), str(Path(work).resolve()), str(Path(out).resolve())),
@@ -3598,7 +3672,7 @@ def report_context(pkg, work, out, receipt=None):
 def refresh_uploaded_report(out, work):
     """Update the local CTA only. Leave the saved package and checked share bytes unchanged."""
     try:                       # the whole refresh, reads included, never stops a successful upload
-        up = saved_receipt(out)
+        up = _try_json(out / UPLOADED_FILE)
         if isinstance(up, dict):
             (out / HANDOFF_FILE).unlink(missing_ok=True)
         url = up.get('results_url') if isinstance(up, dict) else None
@@ -3693,12 +3767,19 @@ def _upload_by_device(a, out, data, obj):
         return 1
     payload_sha256 = hashlib.sha256(data).hexdigest()
     with _device_upload_lock(out):
-        up = saved_receipt(out)
-        if isinstance(up, dict):
-            res = up.get('results_url') if isinstance(up.get('results_url'), str) else base + '/dashboard/diagnostics'
-            refresh_uploaded_report(out, a.work)
-            print(f"already uploaded to the person's 8Hats account; nothing more was sent. Their results page: {res}")
+        up = _try_json(out / UPLOADED_FILE)
+        ans = _try_json(out / ANSWERS_FILE) or {}
+        if not isinstance(up, dict) and isinstance(ans.get('upload_uncertain'), dict) and ans['upload_uncertain'].get('value') == 'there':
+            print('You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.')
             return 0
+        if isinstance(up, dict):
+            res = up.get('results_url')
+            refresh_uploaded_report(out, a.work)
+            if isinstance(res, str) and _same_origin(res, base):
+                print(f"already uploaded to the person's 8Hats account; nothing more was sent. Their results page: {res}")
+                return 0
+            print(f"this run has no verified 8Hats receipt link; nothing more was sent. Check your 8Hats account → Reports ({base}/dashboard/diagnostics) before uploading again.")
+            return 1
         if (out / UNCERTAIN_FILE).exists():
             if not getattr(a, 'after_checking', False):
                 print("the last upload may already be in the person's 8Hats account; nothing was sent now. Ask them to check their "
@@ -3733,7 +3814,10 @@ def _upload_by_device(a, out, data, obj):
             refresh_uploaded_report(out, a.work)
             import steps
             steps.write_next_steps(out)
-            print('Your results were received. Open the saved result in your 8Hats account: ' + receipt['results_url'])
+            if receipt.get('results_url'):
+                print('Your results were received. Open your 8Hats account → Reports to see the available result: ' + receipt['results_url'])
+            else:
+                print('Your results were received, but no verified 8Hats receipt link was returned. Check your 8Hats account → Reports: ' + base + '/dashboard/diagnostics')
             return 0
         if (status == 401 and err == 'invalid_machine_proof') or (status == 403 and err == 'machine_binding_mismatch') \
                 or (status == 409 and err == 'bind_required'):
@@ -3805,13 +3889,20 @@ def cmd_upload(a):
     _gate(out, 'offer', work=a.work)
     if upload_hold(a.work):
         sys.exit(UPLOAD_HOLD)
-    text, obj = _checked_file(out)
-    up = saved_receipt(out)
-    if isinstance(up, dict) and not _link_state(out) and not _device_auth_state(out) and device_route(out):
-        res = up.get('results_url') if isinstance(up.get('results_url'), str) else _app_base() + '/dashboard/diagnostics'
-        refresh_uploaded_report(out, a.work)
-        print(f"already uploaded to the person's 8Hats account; nothing more was sent. Their results page: {res}")
+    up = _try_json(out / UPLOADED_FILE)
+    ans = _try_json(out / ANSWERS_FILE) or {}
+    if not isinstance(up, dict) and isinstance(ans.get('upload_uncertain'), dict) and ans['upload_uncertain'].get('value') == 'there':
+        print('You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.')
         return 0
+    if isinstance(up, dict) and not _link_state(out) and not _device_auth_state(out) and device_route(out):
+        base = _app_base()
+        res = up.get('results_url')
+        refresh_uploaded_report(out, a.work)
+        if isinstance(res, str) and _same_origin(res, base):
+            print(f"already uploaded to the person's 8Hats account; nothing more was sent. Their results page: {res}")
+            return 0
+        print(f"this run has no verified 8Hats receipt link; nothing more was sent. Check your 8Hats account → Reports ({base}/dashboard/diagnostics) before uploading again.")
+        return 1
     st = _link_state(out)
     if not st and _device_auth_state(out):
         print(f'Run {_cmd(a.work, out, "link", "--check")} to finish device approval before uploading. Nothing was sent.')
@@ -3829,6 +3920,7 @@ def cmd_upload(a):
                   + _cmd(a.work, out, 'upload', '--after-checking'))
             return 1
         (out / UNCERTAIN_FILE).unlink()     # the person looked: the file is not in their account
+    text, obj = _checked_file(out)
     if use_device:
         return _upload_by_device(a, out, text.encode('utf-8'), obj)
     if not st:
@@ -3886,7 +3978,7 @@ def cmd_upload(a):
         print(('opened their results page: ' if opened else 'give the person this link: ' if a.no_open else
                'could not open a browser from here; give the person this link: ') + res)
     else:
-        print('their results are in Reports: ' + base + '/dashboard/diagnostics')
+        print(f'no verified 8Hats receipt link was returned; check your 8Hats account → Reports: {base}/dashboard/diagnostics')
     return 0
 
 def _utf8_output():
@@ -3911,7 +4003,7 @@ def main(argv):
         p.add_argument('--out')
         # The memo's language is the package's: not an option the agent sees (spec v2 P3). Kept hidden for the Russian build
         # saved for the future; the English package refuses anything but en (7.5.6).
-        p.add_argument('--lang', choices=('en',), default='en', help=argparse.SUPPRESS)
+        p.add_argument('--lang', choices=d.memo_langs(), default='en', help=argparse.SUPPRESS)
         if name in ('prepare', 'collect', 'health-check', 'next'):
             p.add_argument('--since', help='start with a timezone offset (inclusive when both bounds are local midnight, otherwise exclusive)')
             p.add_argument('--until', help='end with a timezone offset (exclusive when both bounds are local midnight, otherwise inclusive)')
@@ -3993,6 +4085,8 @@ def main(argv):
         p.add_argument('--answer', help='the saved reply to score locally')
         p.add_argument('--skip', action='store_true', help='no fresh subagent: record the practice as skipped')
     a = ap.parse_args(argv)
+    import git_launch
+    git_launch.run_folders(a, HERE)
     if hasattr(a, 'benchmark_export'):
         import benchmark_daily
 
@@ -4009,11 +4103,6 @@ def main(argv):
             # The rolling scan includes the requested finished dates even across DST.
             # Preview records this wider consent scope using the existing requested_days field.
             a.days = (a.benchmark_days or benchmark_daily.DEFAULT_DAYS) + 2
-    if not a.work or not a.out:
-        ap.error('Pass separate --work and --out folders outside the plugin.')
-    work_dir, result_dir = Path(a.work).resolve(), Path(a.out).resolve()
-    if work_dir == result_dir or any(folder == HERE or HERE in folder.parents for folder in (work_dir, result_dir)):
-        ap.error('Pass separate --work and --out folders outside the plugin.')
     global SHELL
     work = Path(a.work)
     a.lang = 'en'
@@ -4023,7 +4112,7 @@ def main(argv):
     chosen = dict(saved)
     if 'language' in chosen:
         chosen['language'] = 'en'
-    for key, value, allowed in (('language', lang, ('en',)), ('shell', shell, ('bash', 'powershell'))):
+    for key, value, allowed in (('language', lang, ('en', 'ru')), ('shell', shell, ('bash', 'powershell'))):
         if value in allowed and (key not in saved or getattr(a, key, None)):
             chosen[key] = value
     if chosen != saved and a.cmd != 'reset':

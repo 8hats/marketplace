@@ -47,40 +47,26 @@ OPTIONS = {
     'sdk': {'yes': 'Include them', 'no': 'Leave them out', 'unknown': 'Not sure'},
     'zone': {'unknown': 'Not sure', 'no': 'Enter time zone'},
     'consent': {'yes': "Yes, let's go", 'no': 'No'},   # 7.15
-    'offer': {'yes': 'Preview the file', 'no': 'Not now'},   # T2; no «anonymized»
+    'offer': {'yes': 'Yes, upload my results', 'no': 'Not now'},   # T2; no «anonymized»
     'allow': {'yes': 'Yes, upload it', 'no': 'No'},
     'upload_problem': {'retry': 'Try again', 'other': 'Use another way'},
     'upload_uncertain': {'there': 'File is there', 'retry': 'Retry upload', 'other': 'Use another way'},
-    'run_report_offer': {'want': 'Yes, send a problem report', 'no': 'Not now'},   # 7.25
+    'run_report_offer': {'want': 'Yes, send a problem report', 'no': 'Not now'},   # 7.25 (contract run-report-1)
 }
-RU_OPTIONS = {
-    'agent': {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'kimi': 'Kimi Code',
-              'both': '', 'other': ''},
-    'sdk': {'yes': '', 'no': '', 'unknown': ''},
-    'zone': {'unknown': '', 'no': ''},
-    'consent': {'yes': '', 'no': ''},
-    'offer': {'yes': '', 'no': ''},
-    'upload_problem': {'retry': '', 'other': ''},
-    'upload_uncertain': {'there': '', 'retry': '', 'other': ''},
-}
-RU_LATER = {
-    'offer': '',
-    'upload_problem': '',
-    'upload_uncertain': '',
-}
+RU_OPTIONS = {}
+RU_LATER = {}
 DESCRIPTIONS = {
-    'sdk': {'unknown': ('Leave these sessions out.', '')},
-    'zone': {'unknown': ('Use the computer’s time zone.', '')},
-    'upload_uncertain': {'retry': ('Only if the file is missing.', '')},
+    'sdk': {'unknown': ('Leave these sessions out.', None)},
+    'zone': {'unknown': ('Use the computer’s time zone.', None)},
+    'upload_uncertain': {'retry': ('Only if the file is missing.', None)},
     'run_report_offer': {'want': (run_report.DISCLOSURE + ' You see the file before it is sent.', None),
                          'no': ('Nothing is sent. The problem report stays on this computer.', None)},
-    'offer': {'yes': ('Counts, dates and setup details, without skill, plugin and connector names. No message text, code or file contents. You see the file before it is uploaded.', None),   # 7.24; Russian unchanged
+    'offer': {'yes': ('Counts, dates and setup details, without skill, plugin and connector names. No message text, code or file contents. You see the file before it is uploaded.', None),
               'no': ('Nothing is uploaded. The button in your report lets you do it any time later.', None)},
 }
 FALLBACK = {
     'en': ('Reply with the question number and option letter, for example 1A or 1A 2B. '
            'If you choose to enter a time zone, add its name or offset.'),
-    'ru': (''),
 }
 OPTIONS.update({step: au_run.RATING_OPTIONS for step in au_run.RATING_STEPS})
 FREE_TEXT = {'zone_name': 'their time zone'}
@@ -92,30 +78,37 @@ ZONE_FREE = 'Enter time zone'
 ORDER = ('agent', 'sdk', 'zone', 'zone_name', 'consent', *au_run.RATING_STEPS, 'offer', 'allow', 'upload_problem', 'upload_uncertain')
 # T1/T2: the branded editions ask these, so they carry the same approved words as SHARE_QUESTION and OPTIONS.
 # texts2: the three benefits, then the question; names wording follows what the share file really carries.
-DETAILED_REPORT_QUESTION = 'Would you like to preview your results file for optional upload to your 8Hats account?'
+DETAILED_REPORT_QUESTION = (
+    'Send your results to your 8Hats account? Uploading saves your checked results file to your '
+    '8Hats account → Reports so you can see the available result and track changes across runs. '
+    'Benchmark participation and visibility are separate explicit choices.'
+)
 DETAILED_REPORT_OPTIONS = (
-    ('Preview the file', 'Counts, dates and setup details, without skill, plugin and connector names. No message text, code or file contents. You see the file before it is uploaded.'),   # 7.24
+    ('Yes, upload my results', 'Counts, dates and setup details, without skill, plugin and connector names. No message text, code or file contents. You see the file before it is uploaded.'),   # 7.24
     ('Not now', 'Nothing is uploaded. The button in your report lets you do it any time later.'),
 )
 SHARE_QUESTION = DETAILED_REPORT_QUESTION   # T1
 DISCOVERY_NEXT = 'To book a free 15-minute discovery call, choose “Book a free discovery call” in the memo. It opens the calendar. You can book without an 8Hats account.'
-SHARE_LATER = {'en': 'Nothing was uploaded. Choose “Preview sharing” in your report to reconsider.'}
+SHARE_LATER = {
+    'en': 'Nothing was uploaded. Whenever you want to send your results to your 8Hats account → Reports, click “Get detailed report” in your report and paste the prompt into this session, or upload the file yourself at https://app.8hats.ai/dashboard/diagnostics',
+}
 LINK_SAY = {
     'en': 'Open this link to sign in and allow the upload: {url}. It works once, for 30 minutes. Allow lets me add this one file to your account, once, and gives me no access to anything else there.',
-    'ru': '',
 }
-EXPIRY_SAY = {'en': 'This link expired. Would you like a new one?',
-              'ru': ''}
-FINAL_SAY = 'Your results were received. Open [your 8Hats account → Reports]({url}) to see the available result.'
+EXPIRY_SAY = {'en': 'This link expired. Would you like a new one?'}
+RECEIPT_SAY = 'Your results were received. Open your 8Hats account → Reports to see the available result.\n{url}\nOptional: [8Hats AI Executive Benchmark](https://app.8hats.ai/benchmark) — benchmark participation and visibility are separate explicit choices in your 8Hats account.'
+FINAL_SAY = {'en': (RECEIPT_SAY, RECEIPT_SAY)}
 DEVICE_SAY = 'I can use your previous 8Hats sign-in to upload the file you approved.'
 MINE = 'https://app.8hats.ai/dashboard/diagnostics'
 UNSURE_Q = ('The upload may have reached your 8Hats account. Please check Reports (' + MINE + '): if the file is there, '
             'we are done; if not, shall I try again?')       # an upload whose outcome is unknown
 UNSURE_SENT = ('The checked results file may already be in your 8Hats account: check Reports ('
                + MINE + ') before you try uploading again.')
-OPENING_SAY = '**The 8Hats AI Executive Checkup**\n\nThe Checkup runs **on this computer**. First, confirm which history folders to include. It analyzes the last 14 full days of AI work and checks your setup. Your AI assistant may use a labelling worker to classify short excerpts of your messages. Without one you get a scan-only report.\n\n**Your local report** shows how many AI agents worked in your busiest minute, daily AI agent time and how many business jobs AI reported completing, where measurable. A reported completion does not prove delivery. You also get one prompt to try.\n\nYou can choose to share your results. The Checkup sends nothing to 8Hats unless you preview the file and approve that exact file.'
+OPENING_SAY = ('**Your AI setup is entering the 8Hats Pit Lane.**\n\nEveryone has the same AI engines (Claude, Codex, Gemini). What makes the difference is the **pit-lane setup**: standing rules, clear instructions, proof checks and telemetry. The Checkup runs **locally on this computer**: 8Hats receives nothing unless you choose to share your numbers at the end.\n\n**Your visual report in a few minutes:**\n- **Three readings**: AI agents active in your busiest minute, daily AI agent time and business jobs AI reported completing;\n- **One prompt to try**, ready to copy-paste;\n- **Optional upload to your 8Hats account → Reports** (nothing is sent unless you say yes; benchmark participation and visibility are separate choices).')
+OPENING_IMAGE = 'pit-lane-checkup.jpg'      # shipped in every edition
 OPENING_FILE = 'opening-shown.json'   # in the work folder: the opening was printed for this run (= flow.OPENING_FILE)
 NO_RECORDED_UPLOAD = 'This run has no record of an upload to 8Hats.'
+CONFIRMED_IN_REPORTS_SAY = 'You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.'
 # 7.16: the app's own browser first, the system browser as the fallback, the link
 # in the chat always, and «open» only on a tool's evidence. No product is named: any app with a browser it can drive does (a).
 SHOW_MEMO = (
@@ -266,23 +259,17 @@ def _preview_args(pv, ans):
 # Said in the preview only when the local Paseo history was found (paseo_author.py).
 PASEO_AUTHORS = {
     'en': 'Paseo’s local history on this computer is read only to tell which messages you typed yourself; its message texts are not read.',
-    'ru': '',
 }
-
 
 CONSENT_CONTEXT = {
-    'en': 'Counting runs locally. The AI model in this session reads short excerpts from whichever of the two histories are available to label them. Nothing is sent to 8Hats during labelling. You can say “stop” at any time.',
-    'ru': '',
+    'en': 'Counting runs locally. The AI model in this session reads short excerpts from whichever of the two histories are available to label your work. Nothing leaves this computer for 8Hats during labelling. The excerpts become part of this session. Working copies are removed when the report is ready.',
 }
 
-
 MIXED_CONSENT_CONTEXT = {
-    'en': 'Counting runs locally. To label your work, the AI model in this session reads short excerpts from both histories, including your messages and the other AI assistant’s replies. Nothing is sent to 8Hats during labelling. You can say “stop” at any time.',
-    'ru': '',
+    'en': 'Counting runs locally. To label your work, the AI model in this session reads short excerpts from both histories, including your messages and the other AI assistant’s replies. Nothing leaves this computer for 8Hats during labelling. The excerpts become part of this session. Working copies are removed when the report is ready.',
 }
 MIXED_LABELLED = {
     'en': 'During labelling, the AI model in this session read excerpts from both histories, including the other AI assistant’s replies. These excerpts became part of this session. Working copies were deleted when the report was ready.',
-    'ru': '',
 }
 
 
@@ -333,9 +320,14 @@ def minutes_say(pv):
 
 def _sent(out):
     """The upload status recorded by this run."""
-    up = flow.saved_receipt(out)
+    up = flow._try_json(Path(out) / flow.UPLOADED_FILE)
     if not isinstance(up, dict):
+        if _value(answers(out), 'upload_uncertain') == 'there':
+            return CONFIRMED_IN_REPORTS_SAY
         return UNSURE_SENT if (Path(out) / flow.UNCERTAIN_FILE).exists() else NO_RECORDED_UPLOAD
+    url = up.get('results_url')
+    if not (isinstance(url, str) and flow._same_origin(url, flow._app_base())):
+        return 'This run has no verified 8Hats receipt link.'
     return ('This run uploaded the checked results file to your 8Hats account'
             + (f' as measurement {up["measurement"]}' if up.get('measurement') else '') + '.')
 
@@ -362,7 +354,7 @@ def compute(work, out, *, handoff=False):
     if _value(ans, 'consent') == 'no':
         return _done(work, out, 'no-consent', ans, pkg)
     # E2 (7.25): «another assistant» no longer stops the run: every reader runs and the run report says what was found
-    if handoff and isinstance(flow.saved_receipt(out), dict):
+    if handoff and (isinstance(flow._try_json(out / flow.UPLOADED_FILE), dict) or _value(ans, 'upload_uncertain') == 'there'):
         return _after_share(work, out, ans, pkg, repeat=True)
     if (handoff and _value(ans, 'consent') == 'yes' and pkg and not (out / 'report.html').is_file()
             and (out / 'diagnostic-share.json').is_file()):
@@ -393,9 +385,8 @@ def compute(work, out, *, handoff=False):
     if pv.get('empty_window'):
         return _step('done', _say('No eligible events in this measurement window.'), done='empty-window')
     if not pv['sessions'] and not pv.get('setup_only'):
-        reason = ('' if ru else
-                  'No sessions to label. No excerpts were extracted.')
-        return _step('done', _say('\n'.join([*scope, reason]), lang), done='no-history')
+        reason = 'No sessions to label. No excerpts were extracted.'
+        return _step('done', _say('\n'.join([*scope, reason])), done='no-history')
     if zone_question_due(pv, ans) and not (work / 'state.json').exists():
         host = pv.get('host_zone') or (pv.get('window') or {}).get('timezone') or 'UTC'
         ask = _ask(work, out, 'zone', ZONE_QUESTION.format(host=host),
@@ -405,28 +396,20 @@ def compute(work, out, *, handoff=False):
     saved_id = (ans.get('consent') or {}).get('analysis_preview')
     if _value(ans, 'consent') != 'yes' or (not (work / 'state.json').exists() and saved_id != preview_id):
         intro = _counts_say(pv)
-        if lang == 'ru':
-            estimate = minutes_estimate(pv.get('batches'))
-            duration = '' if estimate else ''
-            intro = ('')
         if pv.get('paseo_authors'):
-            intro += ' ' + PASEO_AUTHORS[lang]
+            intro += ' ' + PASEO_AUTHORS['en']
         if pv.get('history_warning'):
-            warning = pv['history_warning'] if lang == 'en' else (
-                '')
-            intro += '\n\n' + warning
+            intro += '\n\n' + pv['history_warning']
         if pv.get('setup_only'):
-            intro = (''
-                     if ru else 'No AI sessions were found. I am now preparing a setup-only report.')
+            intro = 'No AI sessions were found. I am now preparing a setup-only report.'
         if scope:
             intro = '\n'.join(scope) + '\n\n' + intro
-        untested = support_matrix.notices(run_report.load(work))      # C-4: local only
+        untested = support_matrix.notices(run_report.load(work))
         if untested:
             intro += '\n\n' + '\n'.join(untested)
-        context = (MIXED_CONSENT_CONTEXT if mixed else CONSENT_CONTEXT)[lang]
+        context = (MIXED_CONSENT_CONTEXT if mixed else CONSENT_CONTEXT)['en']
         if pv.get('setup_only'):
-            context = (''
-                       if ru else 'Setup details are collected locally. Sending them to 8Hats requires separate approval.')
+            context = 'Setup details are collected locally. Sending them to 8Hats requires separate approval.'
         start = ('start', 'shown') if sources.LAUNCH else ('consent', 'yes')
         return _step('consent', _say(intro + '\n\n' + context, lang),
                      _run(cmd(work, out, 'answer', *start, '--analysis-preview', preview_id)),
@@ -493,8 +476,8 @@ def compute(work, out, *, handoff=False):
     return _after_report(work, out, ans, pkg, pv, lang, handoff=handoff)
 
 
-REPLACE_SAY = {'ru': ('')}
-PROBLEM_SAY = {   # 7.25: no false zero; the labelled measures are not measured
+REPLACE_SAY = {}
+PROBLEM_SAY = {   # 7.25 (contract run-report-1, C-2): no false zero; the labelled measures are not measured
     'no-worker': flow.NO_WORKER + ' This run is ' + run_report.NOT_SCORED + '. Labelled measures: ' + run_report.NOT_MEASURED + '.',
     'calibration-failed': ("Your AI assistant's labelling did not pass the check, so its numbers would not be comparable with "
                            'other runs. This run is ' + run_report.NOT_SCORED + '. Nothing was sent.'),
@@ -572,15 +555,15 @@ def _preview_blocks(work, out, lang):
     return (_run(cmd(work, out, 'share-check', '--preview', *(('--lang', 'ru') if lang == 'ru' else ()))),
             _do('If the preview fails, do not record yes: run next, which ends the run with the local report. '
                 'If it has no Preview ID, stop without recording yes or uploading. '
-                'Otherwise show the entire printed summary and the local file link. Keep the file contents out of chat. '
+                'Otherwise show the three summary lines and the local file link. Keep the file contents out of chat. '
                 'Replace PREVIEW_ID in the following command with the ID from stderr of this same preview. '
-                'If additional observed activity is offered, ask about it separately. Record observed-share yes only with explicit approval, otherwise observed-share no. Refresh the preview, show it and use only its new ID. Then ask for upload confirmation with the question tool, in these words: «Upload this summary (diagnostic-share-preview.json) to your 8Hats account?» Two choices: Upload now or Cancel. Upload now explains: «Sends only the reviewed file to your 8Hats account.» Record yes only after the person chooses Upload now. Only Upload now authorizes the next command. For Cancel, “I don’t know” or no, run answer offer no.'),
+                'Ask one confirmation with the question tool, in these words: «Upload this summary (diagnostic-share-preview.json) to your 8Hats account?» Two choices: Upload now or Cancel. Upload now explains: «Sends the summary shown above to your 8Hats account → Reports.» Record yes only after the person chooses Upload now. Only Upload now authorizes the next command. For Cancel, “I don’t know” or no, run answer offer no.'),
             _run(cmd(work, out, 'answer', 'offer', 'yes', '--preview', 'PREVIEW_ID')),
             _do('Then run next for the normal share check.'))
 
 
 def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
-    if isinstance(flow.saved_receipt(out), dict):
+    if isinstance(flow._try_json(out / flow.UPLOADED_FILE), dict) or _value(ans, 'upload_uncertain') == 'there':
         return _after_share(work, out, ans, pkg, repeat=handoff)
     opened = flow._try_json(out / flow.OPENED_FILE) or {}
     memo = out / 'report.html'
@@ -708,38 +691,43 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
     return _step('share', _run(cmd(work, out, 'upload')), _do('Tell the person what it printed. Then run next.'))
 
 
-CLOSING_NEXT = '[8Hats AI Executive Benchmark](https://app.8hats.ai/benchmark) shows cohort progress. Participation and visibility are separate choices. Rankings require eligibility and at least 10 verified participants.'
+CLOSING_NEXT = ''
 CLOSING_NEXT_LOCAL = 'Open your report above to review your findings and copy its prompt back into this chat.'
 
 
 def _after_share(work, out, ans, pkg, *, repeat=False):
-    lang = flow.analysis_language(work)
-    # 7.25 (from a live test): the person reads two or three plain lines: the report is ready, its link and the
-    # next step. Commands, paths, counts and the upload record go to the agent only.
-    up = flow.saved_receipt(out)
+    up = flow._try_json(out / flow.UPLOADED_FILE)
     url = up.get('results_url') if isinstance(up, dict) else None
+    trusted = isinstance(url, str) and flow._same_origin(url, flow._app_base())
+    confirmed = not isinstance(up, dict) and _value(ans, 'upload_uncertain') == 'there'
     blocks = []
-    if url:
-        lines = [FINAL_SAY.format(url=url), CLOSING_NEXT]
-        blocks.append(_say('\n'.join(lines), lang))
+    done_state = 'no-offer' if _value(ans, 'offer') == 'no' else 'complete'
+    if trusted:
+        lines = (['Your results were already received.'] if repeat else []) + [
+            FINAL_SAY['en'][bool(up.get('results_exact'))].format(url=url)]
+        blocks.append(_say('\n'.join(lines)))
         blocks.append(_do('Give the saved link in chat and open it, unless the upload command already opened it. Do not resend. '
                           'Not for the chat: ' + _sent(out)))
     elif isinstance(up, dict):
-        blocks.append(_say(_sent(out)))
+        done_state = 'unverified-receipt'
+        blocks.append(_say('This run has no verified 8Hats receipt link. Open your 8Hats account → Reports ('
+                           + MINE + ') to check whether the result arrived before uploading again.'))
+    elif confirmed:
+        done_state = 'confirmed-in-reports'
+        blocks.append(_say(CONFIRMED_IN_REPORTS_SAY))
+        blocks.append(_do('Do not resend. Not for the chat: ' + _sent(out)))
     elif _value(ans, 'offer') == 'yes' and (out / flow.UNCERTAIN_FILE).exists():
         blocks.append(_say(UNSURE_SENT + ' If it is not there, you can try again. ' + flow.OTHER_WAYS))
     elif _value(ans, 'offer') == 'yes':
         blocks.append(_say(NO_RECORDED_UPLOAD + ' ' + flow.OTHER_WAYS))
-    elif globals().get('COMPANY'):
-        blocks.append(_say(SHARE_LATER[lang], lang))
     else:
         blocks.append(_say('Your report is ready: ' + (out / 'report.html').as_uri() + '\n' + CLOSING_NEXT_LOCAL + '\n'
-                           + SHARE_LATER[lang], lang))
-    if not url:
+                           + SHARE_LATER['en']))
+    if not trusted and not confirmed:
         blocks.append(_do('Not for the chat; say it only if the person asks where the file is: '
-                          + flow.manual_upload_file(out, lang)))
+                          + flow.manual_upload_file(out, 'en')))
     blocks.append(_do('End the run with the SAY above only: no commands, file paths, batch counts or other technical details.'))
-    return _step('done', *blocks, mixed_closing_block(pkg), done='no-offer' if _value(ans, 'offer') == 'no' else 'complete')
+    return _step('done', *blocks, mixed_closing_block(pkg), done=done_state)
 
 
 def next_steps_text(out):
@@ -752,16 +740,21 @@ def next_steps_text(out):
         lines.extend(['', '- ' + mixed])
     lines.append(detail_next_line(out))
     for step, label in (('consent', 'reading and labelling the excerpts'),
-                        ('offer', 'uploading this file to your account')):
+                        ('offer', 'uploading the file for the detailed report')):
         if _value(ans, step):
             lines.append(f"- {label}: {_value(ans, step)}")
     return '\n'.join(lines) + '\n'
 
 
 def detail_next_line(out):
-    up = flow.saved_receipt(out) or {}
-    if up.get('results_url'):
-        return f'{report.result_label(up.get("results_exact", False))}: {up["results_url"]}'
+    up = flow._try_json(Path(out) / flow.UPLOADED_FILE)
+    url = up.get('results_url') if isinstance(up, dict) else None
+    if isinstance(url, str) and flow._same_origin(url, flow._app_base()):
+        return f'{report.result_label(up.get("results_exact", False))}: {url}'
+    if isinstance(up, dict):
+        return f'This run has no verified 8Hats receipt link. Open your 8Hats account → Reports ({MINE}) to check whether the result arrived before uploading again.'
+    if _value(answers(out), 'upload_uncertain') == 'there':
+        return 'Open your 8Hats account → Reports to view your confirmed results file. Nothing more will be sent.'
     return report.DETAIL_BEFORE
 
 
@@ -829,8 +822,10 @@ def opening_step(same_command=False, work=None, out=None):
     then = 'Then run this same next command again, with the same options.' if same_command else 'Then run next.'
     sent = (cmd(work, out, 'answer', 'opening', 'sent') if work is not None and out is not None
             else 'python3 -B checkup.py answer opening sent')
-    s = _step('preview', {'kind': 'say', 'text': OPENING_SAY, 'how': AS_PRINTED},
-              _do('Send that SAY as your first chat message exactly as printed. 'f'Then run: {sent} {then}'))
+    import git_launch
+    say, do, markdown = git_launch.opening(flow.HERE / OPENING_IMAGE, OPENING_SAY, AS_PRINTED)
+    s = _step('preview', say, _do(f'{do}{sent} {then}'))
+    s['image_markdown'] = markdown
     s['step'] = 'opening'                 # numbered as the preview it comes before
     return s
 
@@ -913,12 +908,6 @@ def cmd_next(a):
                 and ((work / flow.PREVIEW_FILE).is_file() or (work / 'state.json').is_file()
                      or ((out / 'report.html').is_file() and (out / flow.ANSWERS_FILE).is_file()))):
             sys.exit('Could not resolve the Checkup run from these folders. Nothing was sent.')
-        state = flow._try_json(work / 'state.json')
-        package = flow._try_json(out / 'diagnostic-package.json')
-        if not isinstance(state, dict) or state.get('tool_version') != flow.TOOL_VERSION or (
-                (out / 'diagnostic-package.json').exists()
-                and (not isinstance(package, dict) or package.get('tool_version') != flow.TOOL_VERSION)):
-            sys.exit('This Checkup run was made by another version, so this plugin cannot continue it. Nothing was sent. Offer the person a new Checkup with this plugin.')
     out = Path(a.out)
     marker = out / flow.HANDOFF_FILE
     offer = _value(answers(out), 'offer')
@@ -928,8 +917,6 @@ def cmd_next(a):
     # The pasted intent replaces the optional question, not the normal Allow polling.
     pasted = handoff or (offer is None and flow.active_handoff(out) is not None)
     s = compute(a.work, a.out, handoff=True) if pasted else compute(a.work, a.out)
-    if s['step'] == 'done' or (out / 'report.html').is_file():
-        shutil.rmtree(Path(a.work) / 'units', ignore_errors=True)     # directory edition: excerpts never stay
     if s['step'] == 'done':
         marker.unlink(missing_ok=True)
     elif handoff:
@@ -965,7 +952,7 @@ def cmd_answer(a):
         flow._write_private(work / OPENING_FILE, dict(shown, sent=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')))
         print('Recorded. Run next.')
         return 0
-    if step == run_report.ANSWER:             # 7.25: the problem report's own consent
+    if step == run_report.ANSWER:             # 7.25: the problem report's own consent (contract run-report-1, W4)
         return _answer_run_report(work, out, value, getattr(a, 'preview', None))
     questions = _pending(work, out)
     ids = [q['id'] for q in questions]
@@ -1052,7 +1039,7 @@ def cmd_answer(a):
             sys.exit('not asked: run next')
         ans[step]['for'] = unsure.get('at')
         if value == 'there':                  # they saw the file in Reports: that is the upload, confirmed by them
-            ans['offer'] = {'value': 'no'}
+            (out / flow.HANDOFF_FILE).unlink(missing_ok=True)
             (out / flow.UNCERTAIN_FILE).unlink(missing_ok=True)
             (out / flow.LINK_RESULT_FILE).unlink(missing_ok=True)
     if step == 'upload_problem':

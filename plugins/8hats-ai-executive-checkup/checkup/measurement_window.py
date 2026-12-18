@@ -1,4 +1,4 @@
-"""Explicit measurement bounds shared by the CLI, log readers and share file."""
+"""Explicit measurement bounds shared by the CLI, log readers and Share-4."""
 from bisect import bisect_right
 from collections import Counter
 import datetime as dt

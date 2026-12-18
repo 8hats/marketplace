@@ -6,13 +6,19 @@ See how you work with AI agents. This free Claude Code plugin from 8Hats Lab giv
 
 With the plugin installed, open a new Claude Code session on your computer and ask “Run the free 8Hats AI Executive Checkup.” This plugin release uses Checkup version `2026-12-18-7.26`.
 
-You need Python 3.9 or newer and a session that can run local commands. The plugin checks its bundled, source-available Python scripts and runs on your computer using the Python standard library. It uses your usual AI plan. The Checkup messages and report are in English. Your history can be in any language.
+You need Python 3.9 or newer and a session that can run local commands. The plugin checks its bundled, source-available Python scripts and bundled local visual assets (images and fonts) before running on your computer using the Python standard library. All images and fonts are bundled locally, with zero remote asset fetches. It uses your usual AI plan. The Checkup messages and report are in English. Your history can be in any language.
 
 Review the folders Claude finds. Add or exclude folders, then confirm the list before Claude reads your history. Claude opens your local report and gives you a link to the local HTML file.
 
 ## What your report includes
 
-Claude Code runs a labelling subagent inside your own session using your existing AI plan (no external vendor or extra API key) to sort short excerpts from your sessions. With those labels, the report produces three core readings across your last 14 full days plus one rule to try this week. If the subagent is unavailable, the report shows measured scan counts only and leaves out readings that require labels.
+The illustrated local HTML report uses bundled local images and fonts (zero remote asset fetches) to show three core readings across your last 14 full days plus one rule to try this week:
+
+- **Power · Busiest minute:** how many AI agents were active in your busiest minute.
+- **Usage · AI activity:** daily AI agent time observed across the 14 days.
+- **Output · AI reports:** how many unique business jobs AI reported completing (each top-level job counts once; a completion claim alone does not verify delivery).
+
+Claude Code runs a labelling subagent inside your own session using your existing AI plan (no external vendor or extra API key) to sort short excerpts from your sessions for job and pattern readings. If the subagent is unavailable, the report shows measured scan counts only and leaves out readings that require labels.
 
 ## Share your report and explore the 8Hats AI Executive Benchmark
 

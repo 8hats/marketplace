@@ -1,4 +1,6 @@
-/* 8Hats Lab design tokens. The memo inlines everything below this comment. */
+/* Vendored from 8hats/design-system, tokens/web-8hats-lab.css at commit cd6eeba474053b62dc44a921a365dcf073da3518 (origin/main, 26 November 2026).
+   Do not edit here: copy the file again at a new pinned commit and change report.DESIGN_SYSTEM_COMMIT; test_diagnose.py
+   fails when this copy and the pinned commit differ. The memo inlines everything below this comment. */
 /*
  * 8Hats Lab — web tokens. Canon since 2026-09-08.
  * Source of truth: web/WEB-CANON.md §3, §3a, §4a. Edit the canon first, then this file; they must match.
@@ -51,8 +53,8 @@
   --brand-linkedin:#0A66C2;
   --brand-linkedin-deep:#004182;
 
-  /* marketing type — system fonts; 14px floor, 18px body (product screens: §4a below) */
-  --font:system-ui,-apple-system,'Segoe UI',sans-serif;
+  /* marketing type — Mulish only; 14px floor, 18px body (product screens: §4a below) */
+  --font:'Mulish',system-ui,-apple-system,'Segoe UI',sans-serif;
   --type-0:0.875rem;    /* 14px */
   --type-1:1.125rem;    /* 18px */
   --type-2:1.375rem;    /* 22px */
