@@ -1,4 +1,6 @@
 """Current Stage 1 readings. Only project() returns a report-safe aggregate."""
+from __future__ import annotations
+
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
 import datetime as dt
