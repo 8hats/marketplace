@@ -1,13 +1,13 @@
 {
-  "checkup_tree_sha1": "015f9c3c2c12cc33b12c2db228eefdc98e88ae32",
+  "checkup_tree_sha1": "8e1463126965c8260799d6bda383bcd3c8c711f6",
   "edition": "unified",
   "file_count": 90,
   "max_file_bytes": 244535,
   "method": "stage1-stream-job-v2",
   "plugin_version": "7.26.0",
   "scope": "confirmed-roots-claude-codex-v1",
-  "sha256sums_sha256": "bf645c42627f7ce4ebd1badd71bef836fa8262b2af59f725aab4ecac0b98e24a",
-  "source_commit": "aa1a20c06ed5568d571239de1953e18131a681eb",
+  "sha256sums_sha256": "89ad5c7bfd7ac90e6382f8959f5d17a6c901d886424cf01744209c23de88058d",
+  "source_commit": "56238961b99b3431f4b447e715fc4f1aeca577bc",
   "tool_version": "2026-12-18-7.26",
-  "total_bytes": 4219557
+  "total_bytes": 4223617
 }

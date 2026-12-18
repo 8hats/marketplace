@@ -142,6 +142,8 @@ class _ReadHealth:
     prefilter_lo = None
     prefilter_min_bytes = 0
     origin_ready = True
+    index_lo = None
+    boundary_hit = False
 
 
 def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_json=False, event_window=None):
@@ -171,13 +173,26 @@ def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_js
 _TAIL_STAMP_RE = re.compile(rb'"(?:timestamp|created_at)"\s*:\s*"([^"\\]+)"')
 _PREFILTER_KEEP = (
     b'session_meta', b'"type":"user"', b'"type": "user"', b'"role":"user"', b'"role": "user"',
-    b'user_message', b'USER_INPUT', b'is_subagent',
+    b'user_message', b'USER_INPUT', b'UserMessage', b'is_subagent',
     b'totalCostUSD', b'totalLinesAdded', b'totalLinesRemoved',
 )
 
 
-def _tail_before(f, lo):
-    """True only when f opens safely without symlinks, has >=1 parseable tail timestamp, and every tail timestamp < lo."""
+def _window_contains(lo, hi, health):
+    index_lo = getattr(health, 'index_lo', None)
+    def contains(stamp):
+        if stamp is None:
+            return False
+        if lo <= stamp < hi:
+            return True
+        if index_lo is not None and index_lo <= stamp < lo:
+            health.boundary_hit = True
+        return False
+    return contains
+
+
+def _tail_max_ts(f):
+    """Latest parseable tail timestamp when f opens safely without symlinks and every tail timestamp is parseable, else None."""
     try:
         with _open_nofollow(f) as fh:
             size = os.fstat(fh.fileno()).st_size
@@ -185,17 +200,24 @@ def _tail_before(f, lo):
                 fh.seek(size - 65536)
             tail = fh.read()
     except OSError:
-        return False
-    found = False
+        return None
+    latest = None
     for match in _TAIL_STAMP_RE.finditer(tail):
         stamp = ts(match.group(1).decode('ascii', errors='replace'))
-        if stamp is None or stamp >= lo:
-            return False
-        found = True
-    return found
+        if stamp is None:
+            return None
+        if latest is None or stamp > latest:
+            latest = stamp
+    return latest
 
 
-def _line_before(raw, prefilter_lo):
+def _tail_before(f, lo):
+    """True only when f opens safely without symlinks, has >=1 parseable tail timestamp, and every tail timestamp < lo."""
+    latest = _tail_max_ts(f)
+    return latest is not None and latest < lo
+
+
+def _line_before(raw, prefilter_lo, health=None):
     """True only when raw is a complete JSON-object line with >=1 parseable timestamp and every timestamp < prefilter_lo."""
     if not raw.endswith(b'\n'):
         return False
@@ -205,12 +227,17 @@ def _line_before(raw, prefilter_lo):
     for token in _PREFILTER_KEEP:
         if token in raw:
             return False
-    found = False
+    index_lo = getattr(health, 'index_lo', None)
+    found = saw_boundary = False
     for match in _TAIL_STAMP_RE.finditer(raw):
         stamp = ts(match.group(1).decode('ascii', errors='replace'))
         if stamp is None or stamp >= prefilter_lo:
             return False
+        if index_lo is not None and stamp >= index_lo:
+            saw_boundary = True
         found = True
+    if found and saw_boundary:
+        health.boundary_hit = True
     return found
 
 
@@ -225,7 +252,7 @@ def _records(lines, health, lo, hi, event_window):
             continue
         if (prefilter_lo is not None and health.parsed >= 5 and getattr(health, 'origin_ready', True)
                 and not (getattr(health, 'activity', None) and health.activity.labelling)
-                and len(raw) >= prefilter_min and _line_before(raw, prefilter_lo)):
+                and len(raw) >= prefilter_min and _line_before(raw, prefilter_lo, health)):
             continue
         health.line += 1
         try:
@@ -256,7 +283,7 @@ def _check_usage(record, key, health):
 def read_claude(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
     health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
-    contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
+    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
     ev, origin = [], None
     health.origin_ready = False
     seen_responses = set()
@@ -349,7 +376,7 @@ def read_claude(f, lo, hi, setup_counter=None, health=None, *, au_log=None, even
 def read_codex(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
     health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
-    contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
+    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
     rows, origin, sub, automated = [], None, False, False
     native_user_thread = False
     breaks, previous = set(), 0
@@ -699,7 +726,7 @@ def _safe_int(val):
 def read_antigravity(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
     health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
-    contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
+    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
     ev, origin, is_paseo, sub = [], None, False, False
     with _open_nofollow(f) as fh:
         for raw, record in _records(fh, health, lo, hi, event_window):
@@ -753,7 +780,7 @@ def read_antigravity(f, lo, hi, setup_counter=None, health=None, *, au_log=None,
 def read_gemini(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
     health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
-    contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
+    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
     ev = []
     with _open_nofollow(f) as fh:
         raw_bytes = fh.read()
@@ -863,8 +890,8 @@ def read_kimi(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_
     """Kimi Code CLI history (kimi_history): one session's main-agent wire, native or started by Paseo over ACP."""
     import kimi_history as kh
     import paseo_author as pa
-    contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
     health = health or au_log or _ReadHealth()
+    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
     with _open_nofollow(f) as fh:
         lines = [row for _, row in _records(fh, health, lo, hi, event_window)]
     recs = kh.records(lines)
@@ -1035,14 +1062,15 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
         errors = []
         plan.append((prov, log_files(home, prov, errors), errors))
     files_total = sum(len(files) for _, files, _ in plan)
-    files_scanned = 0
+    files_scanned = sessions_found = 0
     record_empty = stats.setdefault('scan_empty', {}) if (stats is not None and measurement is None and not keep_text) else None
     pending_empty = []
     if measurement is None and lo > dt.datetime.min.replace(tzinfo=dt.timezone.utc) + dt.timedelta(days=2):
         mtime_cutoff = lo - dt.timedelta(hours=24)
         prefilter_cutoff = lo - dt.timedelta(hours=1)
+        index_lo = lo - dt.timedelta(days=1)
     else:
-        mtime_cutoff = prefilter_cutoff = None
+        mtime_cutoff = prefilter_cutoff = index_lo = None
     for prov, files, errors in plan:
         activity = graph if not scope or prov in scope.allowed else None
         reader = (read_claude if prov == 'claude' else read_codex if prov == 'codex'
@@ -1056,7 +1084,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             stats['unreadable_until'] = 'unknown'   # files in a folder we cannot list: any day may hold their activity
         for f in files:
             if progress is not None and files_scanned:
-                progress(files_scanned, files_total, len(out), False)
+                progress(files_scanned, files_total, sessions_found, False)
             files_scanned += 1
             if prov == 'kimi':
                 import kimi_history
@@ -1085,17 +1113,18 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     if st is None:
                         st = os.lstat(f)
                     if (stat.S_ISREG(st.st_mode)
-                            and dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc) < mtime_cutoff
-                            and _tail_before(f, lo)):
-                        if record_empty is not None:
-                            pending_empty.append((str(f), prov, Path(f).stem, [st.st_size, st.st_mtime_ns]))
-                        if prov == 'kimi':
-                            kimi_seen.add(sid)
-                        if scope and prov in scope.readers:
-                            scope.readable = True
-                        if native is not None:
-                            native.update(_native_ids_of(f, prov))
-                        continue
+                            and dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc) < mtime_cutoff):
+                        latest = _tail_max_ts(f)
+                        if latest is not None and latest < lo:
+                            if record_empty is not None and index_lo is not None and latest < index_lo:
+                                pending_empty.append((str(f), prov, Path(f).stem, [st.st_size, st.st_mtime_ns]))
+                            if prov == 'kimi':
+                                kimi_seen.add(sid)
+                            if scope and prov in scope.readers:
+                                scope.readable = True
+                            if native is not None:
+                                native.update(_native_ids_of(f, prov))
+                            continue
                 from setup_profile import SessionCounter
                 counter = SessionCounter(prov) if keep_text or setup_counters or sources.CURRENT.get() is not None else None
                 event_window = EventWindow(measurement) if measurement else None
@@ -1105,6 +1134,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 options = {'event_window': event_window} if event_window else {}
                 health = _ReadHealth()
                 health.hash_digest = bool(keep_text or scope is not None)
+                if record_empty is not None:
+                    health.index_lo = index_lo
                 if prefilter_cutoff is not None and prov in ('claude', 'codex', 'antigravity'):
                     health.prefilter_lo = prefilter_cutoff
                     health.prefilter_min_bytes = 0 if not keep_text else 4096
@@ -1121,7 +1152,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     _harness(stats, prov, 'unreadable')
                     _unread_until(stats, f)
                 continue
-            if (record_empty is not None and not ev and not health.partial and not health.dropped_lines
+            if (record_empty is not None and index_lo is not None and not ev and not health.boundary_hit
+                    and not health.partial and not health.dropped_lines
                     and not health.truncated_tail_lines and (health.parsed or prov not in ('claude', 'codex'))
                     and not (file.sidechains or file.workers or file.worker or file.parent
                              or file.masked or file.masked_children or file.partial)
@@ -1231,6 +1263,9 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     session['unlinked_job_root'] = True
                 if replace_copy is None:
                     out.append(session)
+                    sessions_found += 1
+                    if progress is not None:
+                        progress(files_scanned, files_total, sessions_found, False)
                 else:
                     out[replace_copy] = session
         if errors and stats is not None:
@@ -1241,7 +1276,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             if (prov_k, sid_k) not in referenced:
                 record_empty[path_str] = meta
     if progress is not None:
-        progress(files_scanned, files_total, len(out), True)
+        progress(files_scanned, files_total, sessions_found, True)
     return out
 
 
