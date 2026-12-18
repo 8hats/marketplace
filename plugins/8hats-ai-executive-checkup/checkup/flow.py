@@ -107,6 +107,9 @@ RAW_SKELETON_FILE = 'diagnostic-raw-skeleton.json'
 BENCHMARK_DAILY_FILE = 'diagnostic-benchmark-daily.json'
 ANSWERS_FILE = 'answers.json'       # in checkup-out: the person's answers (consent, the number to watch, the offer, …)
 PREVIEW_FILE = 'preview.json'       # in checkup-work: counts only, from prepare --preview; no message text
+SCAN_INDEX_FILE = 'scan-index.json' # in checkup-work: empty/out-of-window file cache (size, mtime_ns); no message text
+PROGRESS_FILE = 'progress.json'     # in checkup-work: aggregate scan heartbeat counters only (no paths, no text)
+PROGRESS_INTERVAL_S = 60
 OPENED_FILE = 'opened.json'         # in checkup-out: which version of the memo `open` showed
 OWN_FILE = 'metric-own.txt'         # in checkup-out: the person's own measure in their words; never in the file for 8Hats
 CHECK_RAN_FILE = 'share-check.json' # in checkup-out: share-check's result on the file as it was then (sha256)
@@ -669,7 +672,52 @@ def run_health_check(*, since, until, work, out, setup_health=None, setup_health
     return _read_json(Path(work) / PREVIEW_FILE)
 
 
-def collect(a, keep_text=True):
+def _progress_callback(work, stage, interval=None):
+    if work is None:
+        return None
+    step = PROGRESS_INTERVAL_S if interval is None else interval
+    if interval is None:
+        raw = os.environ.get('CHECKUP_PROGRESS_INTERVAL_S')
+        if raw:
+            try:
+                val = float(raw)
+                if math.isfinite(val) and val >= 0:
+                    step = val
+            except ValueError:
+                pass
+    started = time.monotonic()
+    last = started
+    work = Path(work)
+
+    def emit(files_scanned, files_total, sessions_found, done=False):
+        nonlocal last
+        now = time.monotonic()
+        elapsed = now - started
+        if done:
+            if elapsed < step:
+                return
+        elif now - last < step:
+            return
+        last = now
+        payload = {
+            'stage': stage,
+            'files_scanned': int(files_scanned),
+            'files_total': int(files_total),
+            'sessions_found': int(sessions_found),
+            'elapsed_s': int(round(elapsed)),
+            'updated_at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        }
+        try:
+            _write_private(work / PROGRESS_FILE, payload)
+        except OSError:
+            pass
+        print(f'[checkup] {stage}: {files_scanned}/{files_total} files scanned, '
+              f'{sessions_found} sessions in window ({int(round(elapsed))}s elapsed)',
+              file=sys.stderr, flush=True)
+    return emit
+
+
+def collect(a, keep_text=True, *, scan_index=None, progress=None):
     """Read supported history; returns (sessions, mech, its, window, tz, author_filter, info). With
     keep_text=False (the preview) no text is kept and no excerpt is built: its is None and info carries the counts."""
     if getattr(a, 'scan_zone', None):     # prepare after the preview: the zone and its source were fixed there
@@ -717,8 +765,17 @@ def collect(a, keep_text=True):
         if PROJECT_ACTIVITY and sources.CURRENT.get() is not None and keep_text and calendar and days == 14:
             import activity_projection
             stats['activity_scope'] = activity_projection.Scope(providers)
+        skip_empty = None
+        if (keep_text and measurement is None and isinstance(scan_index, dict)
+                and scan_index.get('source_scope') == (sources.digest(sources.CURRENT.get()) if sources.CURRENT.get() is not None else None)
+                and scan_index.get('lo') == lo.isoformat()
+                and scan_index.get('hi') == hi.isoformat()
+                and bool(scan_index.get('include_sdk')) == bool(a.include_sdk)
+                and scan_index.get('providers') == list(providers)
+                and isinstance(scan_index.get('empty'), dict)):
+            skip_empty = scan_index['empty']
         sessions = d.read_sessions(home, lo, hi, False, a.include_sdk, providers=providers, stats=stats,
-                                   keep_text=keep_text, measurement=measurement)
+                                   keep_text=keep_text, measurement=measurement, skip_empty=skip_empty, progress=progress)
         mech = d.mechanics(sessions)
         mech['active_days'] = len({local(e[0], tz).date() for s in sessions for e in s['events'] if e[1] == 'person'})
         mech['days'] = max(days, mech['active_days'])
@@ -807,6 +864,9 @@ def collect(a, keep_text=True):
         info['empty_window'] = not sessions
         info['incomplete_coverage'] = unreadable or bool(stats.get('incomplete_coverage'))
     if not keep_text:
+        if measurement is None and isinstance(stats.get('scan_empty'), dict):
+            info['scan_empty'] = stats['scan_empty']
+            info['scan_providers'] = list(providers)
         info['lines'], info['persons'] = d.item_counts(sessions)
         return sessions, mech, None, window, tz, author_filter, info
     units = d.items(sessions)
@@ -1069,7 +1129,7 @@ def cmd_preview(a, work):
     if (work / 'state.json').exists() and getattr(a, 'request', None):
         sys.exit('Use a fresh work folder for a new measurement preview.')
     _keep_sdk_window(a, _try_json(work / PREVIEW_FILE) or {})
-    sessions, mech, _, window, _, _, info = collect(a, keep_text=False)
+    sessions, mech, _, window, _, _, info = collect(a, keep_text=False, progress=_progress_callback(work, 'scan_preview'))
     lines, persons = info['lines'], info['persons']
     pv = dict(agent=info['agent'], agent_limit=a.agent, tz_spec=a.tz, requested_days=a.days,
               include_sdk=bool(a.include_sdk), window=window, sessions=mech['sessions'],
@@ -1098,6 +1158,15 @@ def cmd_preview(a, work):
         _write_private(work / PREVIEW_FILE, pv)
     else:
         (work / PREVIEW_FILE).write_text(json.dumps(pv, indent=1), encoding='utf-8')
+        if info.get('scan_bounds'):
+            _write_private(work / SCAN_INDEX_FILE, {
+                'source_scope': pv.get('source_scope'),
+                'lo': info['scan_bounds'][0],
+                'hi': info['scan_bounds'][1],
+                'include_sdk': bool(a.include_sdk),
+                'providers': info.get('scan_providers') or list((a.agent,) if a.agent else AGENTS),
+                'empty': info.get('scan_empty') or {},
+            })
     if info.get('empty_window'):
         print('No eligible events in this measurement window. No report was created.')
     else:
@@ -1227,7 +1296,7 @@ def cmd_prepare(a):
         a.request = run_request(a, previous.get('request'))
     if a.preview:
         return cmd_preview(a, work)
-    other = sorted(p.name for p in work.iterdir() if p.name not in (PREVIEW_FILE, RUN_OPTIONS, OPENING_FILE, RUN_REPORT_FILE, sources.FILE)) if work.exists() else []
+    other = sorted(p.name for p in work.iterdir() if p.name not in (PREVIEW_FILE, RUN_OPTIONS, OPENING_FILE, RUN_REPORT_FILE, SCAN_INDEX_FILE, PROGRESS_FILE, sources.FILE)) if work.exists() else []
     if other:                                 # a run already started here, or files that are not this run's
         sys.exit(f'{work} holds {", ".join(other[:3])}: finish that run (run next), or start over with '
                  f'{_cmd(work, a.out, "reset")}')
@@ -1264,7 +1333,8 @@ def cmd_prepare(a):
     a.scan_as_of = preview.get('scan_as_of')
     a.scan_zone = (preview.get('window') or {}).get('timezone')
     a.tz_source, a.tz_certainty = preview.get('tz_source'), preview.get('tz_certainty')
-    sessions, mech, its, window, tz, author_filter, info = collect(a)
+    scan_index = _try_json(work / SCAN_INDEX_FILE)
+    sessions, mech, its, window, tz, author_filter, info = collect(a, scan_index=scan_index, progress=_progress_callback(work, 'scan'))
     measurement = measurement_for(a.request)
     if info.get('empty_window'):
         out = Path(a.out).resolve()
@@ -1499,15 +1569,33 @@ def _labeller_line(work):
     return text.splitlines()[0].strip() if text else ''
 
 
+ANY_MODEL_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{1,63}$')
+WIRE_MODEL_RE = re.compile(r'^(?:claude-[a-z0-9]|gpt-[a-z0-9]|o[1-9]|gemini-[a-z0-9])[a-z0-9._-]{0,62}$')
+_LABELLER_PRODUCT_CODES = frozenset({'claude-code', 'codex', 'cursor', 'gemini-cli', 'kimi-code'})
+_LABELLER_PRODUCT_WORDS = frozenset({'antigravity', 'gemini', 'cli', 'cursor', 'code', 'claude', 'codex', 'kimi', 'paseo', 'agent'}) | _LABELLER_PRODUCT_CODES
+_LABELLER_SECRET_PREFIXES = ('sk-', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'aiza', 'xoxb-', 'xoxp-', 'eyj')
+
+
+def _wire_model(tok):
+    return (isinstance(tok, str) and tok not in _LABELLER_PRODUCT_CODES
+            and (tok in MODELS or tok in KIMI_MODELS or (2 <= len(tok) <= 64 and bool(WIRE_MODEL_RE.match(tok)))))
+
+
 def labeller_problem(line):
     """None when the line names an allowed worker model, else why not (one short phrase)."""
-    if not LABELLER_RE.match(line or ''):
+    raw = (line or '').strip()
+    if not raw or not LABELLER_RE.match(raw) or any(bad in raw for bad in ('/', '\\', '..', '://')):
         return 'missing or invalid (one line: your product and the worker model)'
-    product, _ = labeller_codes(line)
-    ids = [x.lower() for x in MODEL_RE.findall(line)]
+    if raw.lower() == LABELLER_UNAVAILABLE:
+        return 'marks the worker model as unavailable'
+    parts = [p.lower() for p in raw.split()]
+    if any(p.startswith(_LABELLER_SECRET_PREFIXES) for p in parts):
+        return 'missing or invalid (one line: your product and the worker model)'
+    product, _ = labeller_codes(raw)
+    ids = [x.lower() for x in MODEL_RE.findall(raw)]
     want = WORKER_MODELS.get(product)
     kimi = [i for i in ids if i in KIMI_MODELS]
-    if kimi and any(i in MODELS and i not in KIMI_MODELS or i in LABEL_MODELS or i.startswith(('claude-', 'gpt-', 'gemini-'))
+    if kimi and any(i not in _LABELLER_PRODUCT_CODES and (i in MODELS and i not in KIMI_MODELS or i in LABEL_MODELS or i.startswith(('claude-', 'gpt-', 'gemini-')))
                     for i in ids):
         return 'names a Kimi model id and another model id; name only the one worker model that labels'
     if product == 'kimi-code' and not kimi:
@@ -1518,8 +1606,9 @@ def labeller_problem(line):
         if product == 'claude-code':
             return f'names no Sonnet worker model ({KIMI_WORKER_HINT}); the labelling needs it, not the parent model'
         return f'names no {want[0]} worker model; the labelling needs it, not the parent model'
-    if not want and not any(i in MODELS or i in LABEL_MODELS for i in ids):
-        return 'names no known model id'
+    if not want and not any(ANY_MODEL_RE.match(p) and any('a' <= c <= 'z' for c in p) and p not in _LABELLER_PRODUCT_WORDS
+                            for p in parts):
+        return 'names no valid model id'
     return None
 
 
@@ -1561,12 +1650,15 @@ def cmd_status(a):
     return 0
 
 
-# Claude and Codex first: a Kimi model behind either stays that product. «Kimi Code …» (also under Paseo) is Kimi Code.
-PRODUCTS = (('claude code', 'claude-code'), ('claude', 'claude-code'), ('codex', 'codex'), ('cursor', 'cursor'), ('gemini', 'gemini-cli'),
+# Claude and Codex first: a Kimi model behind either stays that product. Antigravity stays `other` even with Gemini models.
+PRODUCTS = (('claude code', 'claude-code'), ('antigravity', 'other'), ('kimi code', 'kimi-code'),
+            ('claude', 'claude-code'), ('codex', 'codex'), ('cursor', 'cursor'), ('gemini', 'gemini-cli'),
             ('kimi', 'kimi-code'))
 MODELS = ('claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-mythos-5-2',
-          'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6', 'gpt-5.6-sol', 'gpt-5.5', 'gemini-3-pro', 'gemini-3-flash') + KIMI_MODELS
-MODEL_RE = re.compile(r'(?i)[a-z0-9.-]+')
+          'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6', 'gpt-5.6-sol', 'gpt-5.5',
+          'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-pro', 'gemini-4-flash',
+          'gemini-3-pro', 'gemini-3-flash') + KIMI_MODELS
+MODEL_RE = re.compile(r'(?i)[a-z0-9._-]+')
 
 
 def labeller_codes(text):
@@ -1574,7 +1666,7 @@ def labeller_codes(text):
     matches a model-name pattern; anything else becomes «other»."""
     low = (text or '').lower()
     product = next((code for key, code in PRODUCTS if key in low), 'other')
-    model = next((x.lower() for x in MODEL_RE.findall(text or '') if x.lower() in MODELS), 'other')   # known ids only
+    model = next((x.lower() for x in MODEL_RE.findall(text or '') if _wire_model(x.lower())), 'other')
     return product, 'other' if model in KIMI_WIRE_HOLD else model
 
 
@@ -2189,7 +2281,7 @@ SCHEMA = {'format': ('exact', 'agent-diagnostic-share-1'), 'tool_version': ('enu
           'window': {'start_date': 'date', 'end_date': 'date', 'timezone': 'tz'},
           'counts': {k: INT for k in ('sessions', 'person_turns', 'person_turns_before_author_filter', 'person_turns_unknown_author',
                                       'active_days', 'days')},
-          'labeller_product': ('enum', {code for _, code in PRODUCTS} | {'other'}), 'labeller_model': ('enum', set(MODELS) | {'other'}),
+          'labeller_product': ('enum', {code for _, code in PRODUCTS} | {'other'}), 'labeller_model': 'labeller_model',
           'control_labels': [{'index': INT, 'kind': ('enum', set(d.KINDS)), 'claims_done': BOOL, 'work': ('enum', set(d.WORKS))}],
           'labelling_check': {'control_messages': INT, 'labelled': INT, 'agreed': INT, 'passed': BOOL},
           'label_counts': {'kind': {k: INT for k in d.KINDS}, 'proof_when_done': {p.replace('/', ''): INT for p in d.PROOFS},
@@ -2406,6 +2498,8 @@ def check_share(obj, schema=None, path='', problems=None):
             ok = False
     elif schema == 'tz':      # a zone name, or this computer's offset when Python has no zone database (Windows)
         ok = isinstance(obj, str) and (obj in _zones() or bool(OFFSET_LABEL_RE.match(obj)))
+    elif schema == 'labeller_model':
+        ok = obj == 'other' or _wire_model(obj)
     elif isinstance(schema, tuple) and schema[0] == 'exact':
         ok = obj == schema[1]
     elif isinstance(schema, tuple) and schema[0] == 'enum':
@@ -3521,6 +3615,12 @@ def cmd_link(a):
     pkg = _try_json(out / 'diagnostic-package.json')
     if isinstance(pkg, dict) and pkg.get('run_kind') == 'health_check':
         sys.exit('Submit the approved health-check file through Base.')
+    up = _try_json(out / UPLOADED_FILE)
+    ans = _try_json(out / ANSWERS_FILE) or {}
+    if not isinstance(up, dict) and isinstance(ans.get('upload_uncertain'), dict) and ans['upload_uncertain'].get('value') == 'there':
+        refresh_uploaded_report(out, a.work)
+        print('You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.')
+        return 0
     if a.check or getattr(a, 'wait', False):
         rst = _replace_state(out)
         if rst:
@@ -3663,21 +3763,35 @@ def _free_limit_message(response):
 def report_context(pkg, work, out, receipt=None):
     if receipt is None:
         receipt = _try_json(Path(out) / UPLOADED_FILE)
-    if not isinstance(receipt, dict) or not _same_origin(receipt.get('results_url'), _app_base()):
+    upload_status = None
+    if isinstance(receipt, dict):
+        if isinstance(receipt.get('results_url'), str) and _same_origin(receipt.get('results_url'), _app_base()):
+            upload_status = 'verified'
+        else:
+            receipt = {}
+            upload_status = 'unverified-receipt'
+    else:
         receipt = {}
+        ans = _try_json(Path(out) / ANSWERS_FILE) or {}
+        if isinstance(ans.get('upload_uncertain'), dict) and ans['upload_uncertain'].get('value') == 'there':
+            upload_status = 'confirmed-in-reports'
     return dict(pkg, _handoff_paths=(str(HERE), str(Path(work).resolve()), str(Path(out).resolve())),
-                _results_url=receipt.get('results_url'), _results_exact=receipt.get('results_exact', False))
+                _results_url=receipt.get('results_url'), _results_exact=receipt.get('results_exact', False),
+                _upload_status=upload_status)
 
 
 def refresh_uploaded_report(out, work):
     """Update the local CTA only. Leave the saved package and checked share bytes unchanged."""
     try:                       # the whole refresh, reads included, never stops a successful upload
         up = _try_json(out / UPLOADED_FILE)
-        if isinstance(up, dict):
+        ans = _try_json(out / ANSWERS_FILE) or {}
+        confirmed = not isinstance(up, dict) and isinstance(ans.get('upload_uncertain'), dict) and ans['upload_uncertain'].get('value') == 'there'
+        if isinstance(up, dict) or confirmed:
             (out / HANDOFF_FILE).unlink(missing_ok=True)
-        url = up.get('results_url') if isinstance(up, dict) else None
+        else:
+            return
         pkg = _try_json(out / 'diagnostic-package.json')
-        if not (isinstance(url, str) and _same_origin(url, _app_base()) and isinstance(pkg, dict) and (out / 'report.html').is_file()):
+        if not (isinstance(pkg, dict) and (out / 'report.html').is_file()):
             return
         share = out / 'diagnostic-share.json'
         d.report_html(report_context(pkg, work, out, up), out / 'report.html', pkg.get('memo_lang', 'en'),
@@ -3770,6 +3884,7 @@ def _upload_by_device(a, out, data, obj):
         up = _try_json(out / UPLOADED_FILE)
         ans = _try_json(out / ANSWERS_FILE) or {}
         if not isinstance(up, dict) and isinstance(ans.get('upload_uncertain'), dict) and ans['upload_uncertain'].get('value') == 'there':
+            refresh_uploaded_report(out, a.work)
             print('You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.')
             return 0
         if isinstance(up, dict):
@@ -3892,6 +4007,7 @@ def cmd_upload(a):
     up = _try_json(out / UPLOADED_FILE)
     ans = _try_json(out / ANSWERS_FILE) or {}
     if not isinstance(up, dict) and isinstance(ans.get('upload_uncertain'), dict) and ans['upload_uncertain'].get('value') == 'there':
+        refresh_uploaded_report(out, a.work)
         print('You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.')
         return 0
     if isinstance(up, dict) and not _link_state(out) and not _device_auth_state(out) and device_route(out):

@@ -489,6 +489,8 @@ def _kit_build():
 def local_request(pkg, example):
     """Keep the saved and sample destinations. Unsent runs expose a selectable prompt even without scripts."""
     from html import escape
+    if not example and pkg.get('_upload_status') in ('confirmed-in-reports', 'unverified-receipt'):
+        return ''
     paths = pkg.get('_handoff_paths')
     if example or pkg.get('_results_url') or not paths:
         return v2.upload_html(pkg, example)
@@ -515,8 +517,12 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     and the upload privacy line) goes into the kit's slot; ids the flow's chat texts name stay as they were."""
     from html import escape
     results = pkg.get('_results_url')
+    upload_status = pkg.get('_upload_status')
+    settled = bool(results) or upload_status in ('confirmed-in-reports', 'unverified-receipt')
     note = ('Example only · No upload. The next screen uses illustrative data.' if example else
             'Your report is saved in your account.' if results else
+            'You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.' if upload_status == 'confirmed-in-reports' else
+            'This run has no verified 8Hats receipt link. Open your 8Hats account → Reports to check whether the result arrived before uploading again.' if upload_status == 'unverified-receipt' else
             'Review the file with your AI agent before you approve the upload. You can also keep this report local.')
     # Keep empty/setup and scan-only explanations. File counts and failure reasons stay in local diagnostics.
     explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') == [au_report.SCAN_ONLY_REASON])
@@ -525,7 +531,7 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
             + status
             + local_request(pkg, example)
             + f'<p class="nt">{escape(note)}</p>'
-            + (f'<p class="nt">{escape(v2.PRIVACY)}</p>' if not example and not results else '')
+            + (f'<p class="nt">{escape(v2.PRIVACY)}</p>' if not example and not settled else '')
             + '</div></section>')
     head = (f'<meta name="referrer" content="no-referrer"><meta name="diagnostic-report-copy" content="{escape(copy_rev)}">'
             f'<meta name="checkup-report-kit" content="{KIT_SHA}"><style>{SLOT_CSS}</style>')

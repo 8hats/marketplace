@@ -1055,6 +1055,8 @@ def cmd_answer(a):
         ans = {key: saved for key, saved in ans.items() if key not in (*au_run.RATING_STEPS, 'au_share_ratings')}
         au_run.withdraw(out, flow._try_json(out / 'diagnostic-package.json') or {})
     (out / flow.ANSWERS_FILE).write_text(json.dumps(ans, indent=1, ensure_ascii=False), encoding='utf-8')
+    if step == 'upload_uncertain' and value == 'there':
+        flow.refresh_uploaded_report(out, work)
     if value == 'no' and step in ('consent', 'offer', 'allow'):
         (out / flow.HANDOFF_FILE).unlink(missing_ok=True)
     write_next_steps(out)
@@ -1083,7 +1085,7 @@ def _answer_run_report(work, out, value, preview_id):
     return 0
 
 
-RUN_FILES = {sources.FILE, flow.RUN_OPTIONS, OPENING_FILE, flow.RUN_REPORT_FILE, flow.RUN_REPORT_FILE + '.tmp', 'preview.json', 'state.json', 'TASK.md', 'CLASSIFY.md',
+RUN_FILES = {sources.FILE, flow.RUN_OPTIONS, OPENING_FILE, flow.RUN_REPORT_FILE, flow.RUN_REPORT_FILE + '.tmp', 'preview.json', flow.SCAN_INDEX_FILE, flow.PROGRESS_FILE, 'state.json', 'TASK.md', 'CLASSIFY.md',
              'practice-start.json', 'practice-answer.txt', 'practice.json'}
 OUT_FILES = {flow.HANDOFF_FILE, flow.SHARE_PREVIEW_FILE, flow.SHARE_PREVIEW_JSON, flow.SHARE_PREVIEW_NO_NAMES_JSON, 'answers.json', 'report.html', 'diagnostic-package.json', 'diagnostic-share.json', 'opened.json', 'metric-own.txt',
              'share-check.json', 'share-checked.json', 'uploaded.json', 'link.json', 'link-result.json', 'upload-uncertain.json',

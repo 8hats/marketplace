@@ -12,7 +12,7 @@ meaning of messages with one fixed classifier prompt (CLASSIFY.md), run through 
 Standard library only; no network calls of its own. The classifier step runs the person's CLI without saving the session
 (claude --no-session-persistence, codex --ephemeral), without tools or MCP servers, in an empty folder inside --out.
 """
-import argparse, datetime as dt, errno, glob, hashlib, html, json, math, os, random, re, shutil, statistics, subprocess, sys
+import argparse, datetime as dt, errno, glob, hashlib, html, json, math, os, random, re, shutil, stat, statistics, subprocess, sys
 from pathlib import Path
 
 import au_signs
@@ -138,6 +138,10 @@ class _ReadHealth:
     parsed = dropped_lines = truncated_tail_lines = 0
     line = 0
     partial = False
+    hash_digest = True
+    prefilter_lo = None
+    prefilter_min_bytes = 0
+    origin_ready = True
 
 
 def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_json=False, event_window=None):
@@ -164,11 +168,64 @@ def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_js
         evidence.dropped_lines += 1
 
 
+_TAIL_STAMP_RE = re.compile(rb'"(?:timestamp|created_at)"\s*:\s*"([^"\\]+)"')
+_PREFILTER_KEEP = (
+    b'session_meta', b'"type":"user"', b'"type": "user"', b'"role":"user"', b'"role": "user"',
+    b'user_message', b'USER_INPUT', b'is_subagent',
+    b'totalCostUSD', b'totalLinesAdded', b'totalLinesRemoved',
+)
+
+
+def _tail_before(f, lo):
+    """True only when f opens safely without symlinks, has >=1 parseable tail timestamp, and every tail timestamp < lo."""
+    try:
+        with _open_nofollow(f) as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if size > 65536:
+                fh.seek(size - 65536)
+            tail = fh.read()
+    except OSError:
+        return False
+    found = False
+    for match in _TAIL_STAMP_RE.finditer(tail):
+        stamp = ts(match.group(1).decode('ascii', errors='replace'))
+        if stamp is None or stamp >= lo:
+            return False
+        found = True
+    return found
+
+
+def _line_before(raw, prefilter_lo):
+    """True only when raw is a complete JSON-object line with >=1 parseable timestamp and every timestamp < prefilter_lo."""
+    if not raw.endswith(b'\n'):
+        return False
+    stripped = raw.strip()
+    if not (stripped.startswith(b'{') and stripped.endswith(b'}')):
+        return False
+    for token in _PREFILTER_KEEP:
+        if token in raw:
+            return False
+    found = False
+    for match in _TAIL_STAMP_RE.finditer(raw):
+        stamp = ts(match.group(1).decode('ascii', errors='replace'))
+        if stamp is None or stamp >= prefilter_lo:
+            return False
+        found = True
+    return found
+
+
 def _records(lines, health, lo, hi, event_window):
+    prefilter_lo = None if event_window is not None else getattr(health, 'prefilter_lo', None)
+    prefilter_min = getattr(health, 'prefilter_min_bytes', 0)
+    hash_digest = getattr(health, 'hash_digest', True)
     for raw in lines:
-        if getattr(health, 'activity', None):
+        if hash_digest and getattr(health, 'activity', None):
             health.activity.digest.update(raw)
         if not raw.strip():
+            continue
+        if (prefilter_lo is not None and health.parsed >= 5 and getattr(health, 'origin_ready', True)
+                and not (getattr(health, 'activity', None) and health.activity.labelling)
+                and len(raw) >= prefilter_min and _line_before(raw, prefilter_lo)):
             continue
         health.line += 1
         try:
@@ -201,6 +258,7 @@ def read_claude(f, lo, hi, setup_counter=None, health=None, *, au_log=None, even
     get_stamp = event_timestamp if event_window else ts
     contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
     ev, origin = [], None
+    health.origin_ready = False
     seen_responses = set()
     activity = getattr(health, 'activity', None)
     if activity is None and Path(f).parent.name == 'subagents':
@@ -236,6 +294,8 @@ def read_claude(f, lo, hi, setup_counter=None, health=None, *, au_log=None, even
             if setup_counter is not None:
                 setup_counter.feed(d, t, contains(t))
             origin = origin or d.get('entrypoint')
+            if origin:
+                health.origin_ready = True
             if au_log is not None and t and (event_window.before_window(t) if event_window else t < lo) and not d.get('isSidechain'):
                 au_log.trace.before_window |= d.get('type') in ('assistant', 'user')
             if not contains(t) or d.get('isSidechain'):
@@ -902,7 +962,8 @@ def paseo_stores(home, errors=None):
 
 
 def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
-                  providers=('claude', 'codex', 'antigravity', 'gemini', 'kimi'), stats=None, keep_text=True, setup_counters=False, *, measurement=None):
+                  providers=('claude', 'codex', 'antigravity', 'gemini', 'kimi'), stats=None, keep_text=True, setup_counters=False, *,
+                  measurement=None, skip_empty=None, progress=None):
     """Return ordered events (time, role, text, tokens) with a provider tag on each session.
     Optional stats count eligible SDK sessions even if excluded. Without keep_text, events only keep whether they had text.
     Set setup_counters to collect the setup evidence without retaining message text.
@@ -946,7 +1007,8 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
                 stats['unreadable_until'] = 'unknown'
         native = set()
         out = _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters,
-                             measurement=measurement, native=native, activity=activity)
+                             measurement=measurement, native=native, activity=activity,
+                             skip_empty=skip_empty, progress=progress)
         for store, local_agents in stores:
             out += _read_timelines(store, lo, hi, include_headless, include_sdk, providers, stats, keep_text,
                                    setup_counters, local_agents, native, measurement=measurement, activity=activity)
@@ -961,20 +1023,31 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
 
 
 def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters, *, measurement,
-                   native=None, activity=None):
+                   native=None, activity=None, skip_empty=None, progress=None):
     """native (optional set): gets the ids of every native stream that parsed or lay wholly before the window (so it was
     authoritative and needs no reading); a Paseo agent with one of these ids is never read from its timeline."""
     out = []
     seen, ambiguous = {}, set()
     scope = (stats or {}).get('activity_scope')
     graph = activity
+    plan = []
     for prov in providers:
-        activity = graph if not scope or prov in scope.allowed else None
         errors = []
+        plan.append((prov, log_files(home, prov, errors), errors))
+    files_total = sum(len(files) for _, files, _ in plan)
+    files_scanned = 0
+    record_empty = stats.setdefault('scan_empty', {}) if (stats is not None and measurement is None and not keep_text) else None
+    pending_empty = []
+    if measurement is None and lo > dt.datetime.min.replace(tzinfo=dt.timezone.utc) + dt.timedelta(days=2):
+        mtime_cutoff = lo - dt.timedelta(hours=24)
+        prefilter_cutoff = lo - dt.timedelta(hours=1)
+    else:
+        mtime_cutoff = prefilter_cutoff = None
+    for prov, files, errors in plan:
+        activity = graph if not scope or prov in scope.allowed else None
         reader = (read_claude if prov == 'claude' else read_codex if prov == 'codex'
                   else read_antigravity if prov == 'antigravity' else read_kimi if prov == 'kimi' else read_gemini)
         kimi_seen = set()
-        files = log_files(home, prov, errors)
         if scope and prov in scope.readers and not errors and not files:
             scope.readable = True  # a confirmed empty tree
         if errors and stats is not None:          # folders that could not be listed (counted; their files are unknown)
@@ -982,17 +1055,47 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             _harness(stats, prov, 'unreadable', len(errors))
             stats['unreadable_until'] = 'unknown'   # files in a folder we cannot list: any day may hold their activity
         for f in files:
+            if progress is not None and files_scanned:
+                progress(files_scanned, files_total, len(out), False)
+            files_scanned += 1
             if prov == 'kimi':
                 import kimi_history
                 sid = kimi_history.session_id(f)
                 if sid in kimi_seen:
                     continue            # the same session in the legacy store after Kimi Code (an import): read once
+            st = None
             try:
-                if (sources.CURRENT.get() is None and measurement is None and
-                        dt.datetime.fromtimestamp(os.path.getmtime(f), dt.timezone.utc) < lo):
-                    if native is not None:
-                        native.update(_native_ids_of(f, prov))
-                    continue
+                if skip_empty and measurement is None:
+                    cached = skip_empty.get(str(f))
+                    if cached is not None:
+                        try:
+                            st = os.lstat(f)
+                        except OSError:
+                            st = None
+                        if (st is not None and stat.S_ISREG(st.st_mode)
+                                and [st.st_size, st.st_mtime_ns] == cached):
+                            if prov == 'kimi':
+                                kimi_seen.add(sid)
+                            if scope and prov in scope.readers:
+                                scope.readable = True
+                            if native is not None:
+                                native.update(_native_ids_of(f, prov))
+                            continue
+                if mtime_cutoff is not None:
+                    if st is None:
+                        st = os.lstat(f)
+                    if (stat.S_ISREG(st.st_mode)
+                            and dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc) < mtime_cutoff
+                            and _tail_before(f, lo)):
+                        if record_empty is not None:
+                            pending_empty.append((str(f), prov, Path(f).stem, [st.st_size, st.st_mtime_ns]))
+                        if prov == 'kimi':
+                            kimi_seen.add(sid)
+                        if scope and prov in scope.readers:
+                            scope.readable = True
+                        if native is not None:
+                            native.update(_native_ids_of(f, prov))
+                        continue
                 from setup_profile import SessionCounter
                 counter = SessionCounter(prov) if keep_text or setup_counters or sources.CURRENT.get() is not None else None
                 event_window = EventWindow(measurement) if measurement else None
@@ -1001,6 +1104,10 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     counter.benchmark_since = lo
                 options = {'event_window': event_window} if event_window else {}
                 health = _ReadHealth()
+                health.hash_digest = bool(keep_text or scope is not None)
+                if prefilter_cutoff is not None and prov in ('claude', 'codex', 'antigravity'):
+                    health.prefilter_lo = prefilter_cutoff
+                    health.prefilter_min_bytes = 0 if not keep_text else 4096
                 file = health.activity = agent_activity.Native(prov, f)
                 au_log = au_signs.LogEvidence(prov) if keep_text else None
                 _, interactive, ev = reader(f, lo, hi, counter, health, au_log=au_log, **options)
@@ -1014,6 +1121,18 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     _harness(stats, prov, 'unreadable')
                     _unread_until(stats, f)
                 continue
+            if (record_empty is not None and not ev and not health.partial and not health.dropped_lines
+                    and not health.truncated_tail_lines and (health.parsed or prov not in ('claude', 'codex'))
+                    and not (file.sidechains or file.workers or file.worker or file.parent
+                             or file.masked or file.masked_children or file.partial)
+                    and not (counter and counter.benchmark_lookback)):
+                try:
+                    st = st or os.lstat(f)
+                    if stat.S_ISREG(st.st_mode):
+                        key_sid = file.session or (counter.root_id if counter else None) or Path(f).stem
+                        pending_empty.append((str(f), prov, key_sid, [st.st_size, st.st_mtime_ns]))
+                except OSError:
+                    pass
             persons = sum(1 for e in ev if e[1] == 'person')
             if activity and not health.parsed and prov in ('claude', 'codex'):
                 activity.partial = True
@@ -1116,6 +1235,13 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     out[replace_copy] = session
         if errors and stats is not None:
             stats.setdefault('history_errors', set()).add(prov)
+    if record_empty is not None and pending_empty:
+        referenced = (set(graph.parents.values()) | set(graph.launch)) if graph else set()
+        for path_str, prov_k, sid_k, meta in pending_empty:
+            if (prov_k, sid_k) not in referenced:
+                record_empty[path_str] = meta
+    if progress is not None:
+        progress(files_scanned, files_total, len(out), True)
     return out
 
 
@@ -1360,6 +1486,8 @@ def valid_label(o):
             and isinstance(o.get('prev_is_result'), bool) and o.get('proof') in PROOFS and o.get('work') in WORKS):
         return False
     if 'domain' in o and o['domain'] not in ('business', 'engineering'):
+        return False
+    if 'nudge' in o and not isinstance(o['nudge'], bool):
         return False
     import au_trace
     if any(k in o and (not isinstance(o[k], str) or o[k] not in allowed)
