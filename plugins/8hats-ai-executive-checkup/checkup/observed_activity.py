@@ -18,7 +18,7 @@ KEY = 'observed_activity_v1'
 # Release gate (16.12.2026). Off: the block is computed for the local package only; it is never offered,
 # never written into the upload and any file carrying it fails the share check. On since Cabinet confirmed the consumer
 # live with the staff projection fix (on production).
-OBSERVED_UPLOAD = True
+OBSERVED_UPLOAD = False
 # The private business breakdown stays null unless it is expressly authorized for upload.
 OBSERVED_BUSINESS = False
 PRIVATE_KEY = '_observed_activity_v1'       # local package only; never copied into the upload without consent

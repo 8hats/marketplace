@@ -717,6 +717,26 @@ def _progress_callback(work, stage, interval=None):
     return emit
 
 
+def _matching_scan_empty(scan_index, lo, hi, include_sdk, providers, *, for_boundary=False):
+    if not (isinstance(scan_index, dict) and isinstance(scan_index.get('empty'), dict)):
+        return None
+    scope = sources.digest(sources.CURRENT.get()) if sources.CURRENT.get() is not None else None
+    if (scan_index.get('source_scope') != scope or scan_index.get('hi') != hi.isoformat()
+            or bool(scan_index.get('include_sdk')) != bool(include_sdk)
+            or scan_index.get('providers') != list(providers)):
+        return None
+    if for_boundary:
+        blo = scan_index.get('boundary_lo')
+        try:
+            if not isinstance(blo, str) or lo < dt.datetime.fromisoformat(blo):
+                return None
+        except ValueError:
+            return None
+    elif scan_index.get('lo') != lo.isoformat():
+        return None
+    return scan_index['empty']
+
+
 def collect(a, keep_text=True, *, scan_index=None, progress=None):
     """Read supported history; returns (sessions, mech, its, window, tz, author_filter, info). With
     keep_text=False (the preview) no text is kept and no excerpt is built: its is None and info carries the counts."""
@@ -765,15 +785,8 @@ def collect(a, keep_text=True, *, scan_index=None, progress=None):
         if PROJECT_ACTIVITY and sources.CURRENT.get() is not None and keep_text and calendar and days == 14:
             import activity_projection
             stats['activity_scope'] = activity_projection.Scope(providers)
-        skip_empty = None
-        if (keep_text and measurement is None and isinstance(scan_index, dict)
-                and scan_index.get('source_scope') == (sources.digest(sources.CURRENT.get()) if sources.CURRENT.get() is not None else None)
-                and scan_index.get('lo') == lo.isoformat()
-                and scan_index.get('hi') == hi.isoformat()
-                and bool(scan_index.get('include_sdk')) == bool(a.include_sdk)
-                and scan_index.get('providers') == list(providers)
-                and isinstance(scan_index.get('empty'), dict)):
-            skip_empty = scan_index['empty']
+        skip_empty = (_matching_scan_empty(scan_index, lo, hi, a.include_sdk, providers)
+                      if keep_text and measurement is None else None)
         sessions = d.read_sessions(home, lo, hi, False, a.include_sdk, providers=providers, stats=stats,
                                    keep_text=keep_text, measurement=measurement, skip_empty=skip_empty, progress=progress)
         mech = d.mechanics(sessions)
@@ -1159,14 +1172,18 @@ def cmd_preview(a, work):
     else:
         (work / PREVIEW_FILE).write_text(json.dumps(pv, indent=1), encoding='utf-8')
         if info.get('scan_bounds'):
-            _write_private(work / SCAN_INDEX_FILE, {
-                'source_scope': pv.get('source_scope'),
-                'lo': info['scan_bounds'][0],
-                'hi': info['scan_bounds'][1],
-                'include_sdk': bool(a.include_sdk),
-                'providers': info.get('scan_providers') or list((a.agent,) if a.agent else AGENTS),
-                'empty': info.get('scan_empty') or {},
-            })
+            try:
+                _write_private(work / SCAN_INDEX_FILE, {
+                    'source_scope': pv.get('source_scope'),
+                    'lo': info['scan_bounds'][0],
+                    'hi': info['scan_bounds'][1],
+                    'boundary_lo': (dt.datetime.fromisoformat(info['scan_bounds'][0]) - dt.timedelta(days=1)).isoformat(),
+                    'include_sdk': bool(a.include_sdk),
+                    'providers': info.get('scan_providers') or list((a.agent,) if a.agent else AGENTS),
+                    'empty': info.get('scan_empty') or {},
+                })
+            except OSError:
+                pass
     if info.get('empty_window'):
         print('No eligible events in this measurement window. No report was created.')
     else:
@@ -1193,7 +1210,7 @@ def _mark_omitted(staged_sessions, sessions, all_items, its):
                 staged_sessions[item['session']].setdefault('benchmark_omitted', []).append(pos)
 
 
-def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts):
+def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts, *, scan_index=None, progress=None):
     """The Share-4 counters' own continuous read.
 
     The counters cover the 14 completed UTC days before the scan end, which begin before the local window. They are
@@ -1212,9 +1229,10 @@ def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_start
     if start >= lo:
         return None
     providers = (a.agent,) if a.agent else tuple(AGENTS)
+    skip_empty = _matching_scan_empty(scan_index, start, hi, a.include_sdk, providers, for_boundary=True)
     stats = {}
     wide = d.read_sessions(Path(a.home), start, hi, False, a.include_sdk, providers=providers, stats=stats,
-                           keep_text=True)
+                           keep_text=True, skip_empty=skip_empty, progress=progress)
     # One-to-one matching: both reads carry the log file each session came from (in memory
     # only), so a crossing session is matched to the run copy read from the same file, never to another session with the
     # same event times and roles. Only sessions without a source fall back to the session id, then to times and roles;
@@ -1446,7 +1464,8 @@ def cmd_prepare(a):
             print('Warning: raw telemetry staging failed and was skipped.', file=sys.stderr)
     if 'raw_skeleton_v1' in state and not a.days and not (state.get('request') or {}).get('measurement_window'):
         try:
-            boundary = benchmark_boundary(a, info['scan_bounds'], tz, sessions, its, all_items, label_starts)
+            boundary = benchmark_boundary(a, info['scan_bounds'], tz, sessions, its, all_items, label_starts,
+                                          scan_index=scan_index, progress=_progress_callback(work, 'scan_boundary'))
         except Exception:
             boundary = None
             print('Warning: the benchmark boundary read failed; the first benchmark day stays partial.', file=sys.stderr)
@@ -1461,6 +1480,7 @@ def cmd_prepare(a):
     state['au_providers'] = profiles
     state['au_provider_order'] = [s['provider'] for s in sessions]
     (work / 'state.json').write_text(json.dumps(state), encoding='utf-8')
+    (work / SCAN_INDEX_FILE).unlink(missing_ok=True)
     shutil.copy(HERE / 'CLASSIFY.md', work / 'CLASSIFY.md')
     persons = sum(1 for i in its if i['person'])
     ends = len(its) - persons
@@ -1573,18 +1593,19 @@ ANY_MODEL_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{1,63}$')
 WIRE_MODEL_RE = re.compile(r'^(?:claude-[a-z0-9]|gpt-[a-z0-9]|o[1-9]|gemini-[a-z0-9])[a-z0-9._-]{0,62}$')
 _LABELLER_PRODUCT_CODES = frozenset({'claude-code', 'codex', 'cursor', 'gemini-cli', 'kimi-code'})
 _LABELLER_PRODUCT_WORDS = frozenset({'antigravity', 'gemini', 'cli', 'cursor', 'code', 'claude', 'codex', 'kimi', 'paseo', 'agent'}) | _LABELLER_PRODUCT_CODES
+_LABELLER_NON_MODEL_WORDS = _LABELLER_PRODUCT_WORDS | frozenset({'unavailable', 'none', 'unknown', 'default', 'auto', 'parent', 'model'})
 _LABELLER_SECRET_PREFIXES = ('sk-', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'aiza', 'xoxb-', 'xoxp-', 'eyj')
 
 
 def _wire_model(tok):
     return (isinstance(tok, str) and tok not in _LABELLER_PRODUCT_CODES
-            and (tok in MODELS or tok in KIMI_MODELS or (2 <= len(tok) <= 64 and bool(WIRE_MODEL_RE.match(tok)))))
+            and (tok in MODELS or tok in KIMI_MODELS or (2 <= len(tok) <= 64 and bool(WIRE_MODEL_RE.fullmatch(tok)))))
 
 
 def labeller_problem(line):
     """None when the line names an allowed worker model, else why not (one short phrase)."""
     raw = (line or '').strip()
-    if not raw or not LABELLER_RE.match(raw) or any(bad in raw for bad in ('/', '\\', '..', '://')):
+    if not raw or not LABELLER_RE.fullmatch(raw) or any(bad in raw for bad in ('/', '\\', '..', '://')):
         return 'missing or invalid (one line: your product and the worker model)'
     if raw.lower() == LABELLER_UNAVAILABLE:
         return 'marks the worker model as unavailable'
@@ -1606,7 +1627,7 @@ def labeller_problem(line):
         if product == 'claude-code':
             return f'names no Sonnet worker model ({KIMI_WORKER_HINT}); the labelling needs it, not the parent model'
         return f'names no {want[0]} worker model; the labelling needs it, not the parent model'
-    if not want and not any(ANY_MODEL_RE.match(p) and any('a' <= c <= 'z' for c in p) and p not in _LABELLER_PRODUCT_WORDS
+    if not want and not any(ANY_MODEL_RE.fullmatch(p) and any('a' <= c <= 'z' for c in p) and p not in _LABELLER_NON_MODEL_WORDS
                             for p in parts):
         return 'names no valid model id'
     return None
@@ -1664,9 +1685,10 @@ MODEL_RE = re.compile(r'(?i)[a-z0-9._-]+')
 def labeller_codes(text):
     """Free text from LABELLER.txt → fixed codes for the share file: a product from a short list and a model id that
     matches a model-name pattern; anything else becomes «other»."""
-    low = (text or '').lower()
-    product = next((code for key, code in PRODUCTS if key in low), 'other')
-    model = next((x.lower() for x in MODEL_RE.findall(text or '') if _wire_model(x.lower())), 'other')
+    tokens = [x.lower() for x in MODEL_RE.findall(text or '')]
+    model = next((x for x in tokens if _wire_model(x)), 'other')
+    prod_text = ' '.join(x for x in tokens if not _wire_model(x))
+    product = next((code for key, code in PRODUCTS if key in prod_text), 'other')
     return product, 'other' if model in KIMI_WIRE_HOLD else model
 
 

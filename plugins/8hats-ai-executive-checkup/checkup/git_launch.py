@@ -21,7 +21,7 @@ def run_folders(args, here):
         setattr(args, name, str(path))
 
 
-def opening(image, text, how):
+def opening(image, text, how, combined=False):
     try:
         valid = not image.is_symlink() and hashlib.sha256(image.read_bytes()).hexdigest() == IMAGE_SHA256
     except OSError:
@@ -30,6 +30,13 @@ def opening(image, text, how):
         raise SystemExit('The local Pit Lane image is missing or changed. Restore the verified checkout before starting.')
     markdown = f'![8Hats Pit Lane]({image.as_uri()})'
     say = {'kind': 'say', 'text': text, 'how': how + ' Read the DO before composing your first answer.'}
+    tail = (
+        'Immediately ask the folder confirmation question below in the same turn '
+        '(no separate `answer opening sent` command is needed before asking).'
+        if combined else
+        'Never chain `answer opening sent && next` in one shell command '
+        'before the visible opening message has been sent. Only after sending that visible opening message in chat, run: '
+    )
     instruction = (
         f'Use the verified local JPG {json.dumps(str(image), ensure_ascii=False)} privately. '
         'Output a visible assistant reply message in chat (normal visible text — never only in thinking/reasoning '
@@ -39,6 +46,5 @@ def opening(image, text, how):
         f'include this local image in that same answer:\n{markdown}\n'
         'Never paste the path as text. A tool thumbnail does not count. Never download the image or open a window. '
         'If the terminal or client cannot display inline images, send the exact SAY text opening on its own without '
-        'pasting the file path and continue normally. Never chain `answer opening sent && next` in one shell command '
-        'before the visible opening message has been sent. Only after sending that visible opening message in chat, run: ')
+        f'pasting the file path and continue normally. {tail}')
     return say, instruction, markdown
