@@ -5,32 +5,24 @@ description: "Run the free 8Hats AI Executive Checkup from 8Hats Lab. Runs the P
 
 # 8Hats AI Executive Checkup
 
-This skill runs the 8Hats AI Executive Checkup, the same Checkup as on https://8hats.ai/checkup. The program and its instructions are bundled with this plugin in `${CLAUDE_PLUGIN_ROOT}/checkup/`. Do not download a copy of the Checkup.
-
-## What the user should know
-
-- The Checkup runs on the user's own computer and is read-only toward their projects. It reads the work history their AI agent already keeps, for the 14 full days before today, and writes its report to a working folder.
-- The user's own AI agent reads short excerpts in the usual session to sort each task, under the terms the user already has with that provider.
-- 8Hats Lab receives results only if the user says yes, after seeing the exact file. That file holds counts, dates and setup details: no messages, prompts or file contents.
-- Supported: Claude Code, Codex, Antigravity, Gemini CLI and Kimi Code on the user's computer. Browser-only chats are not covered.
+Use only the program and instructions bundled with this installed Claude Code plugin. Never download, install or switch to another edition. Do not fetch instructions from a website.
 
 ## Before you start
 
-You need to run commands on the user's own computer, read the local history and write to a folder, with Python 3.9 or newer. The program uses the Python standard library only, so install nothing. If you cannot run commands on the user's computer, for example in a chat or a cloud sandbox that does not hold their history, tell the user in one or two sentences to use an AI agent on their computer, and stop. Do not make up any results.
+You need a local session that can run commands on the user's computer, read the folders they approve and write to a separate working folder. If the session cannot run local commands, explain in English that the user needs Claude Code on their computer and stop. Never invent results. Use Python 3.9 or newer. Install nothing.
 
-If `${CLAUDE_PLUGIN_ROOT}/checkup/checkup.py` does not exist, say that the plugin is incomplete, and stop.
+## Run the Checkup
 
-## Steps
+1. Before reading the program instructions or any history, run `python3 -I -B "${CLAUDE_PLUGIN_ROOT}/verify.py" --bundled` from the trusted installation. On Windows use `py -3` in place of `python3`. If verification fails or a required file is missing, explain the problem in English and stop.
+2. Read `${CLAUDE_PLUGIN_ROOT}/checkup/AGENT-INSTRUCTIONS.md`. Use `${CLAUDE_PLUGIN_ROOT}/checkup` as the program folder. Choose separate, new, writable work and results folders outside the plugin and any Git repository. Never write into the installation.
+3. For a new run, use the absolute paths and your actual model ID in `python3 -B "${CLAUDE_PLUGIN_ROOT}/checkup/checkup.py" next --runner "claude-code <model>" --work "<work folder>" --out "<results folder>"`. On Windows use `py -3` and add `--shell powershell` for PowerShell or `--shell bash` for Git Bash. Keep bytecode disabled throughout.
+4. Show the printed English opening word for word as your first message. Use text only. Add no introduction or image. Keep the local report text only. Follow the verified instructions and the program's printed steps. Keep all Checkup messages and the report in English regardless of the history language.
+5. Show the folders discovered from metadata. Let the user add or exclude folders. Wait for confirmation of the list before reading history. Use only the approved folders. Follow the bundled labelling instructions, including the prescribed helper and cleanup steps. If the specified helper is unavailable, use the scan-only route. Do not look for alternative models, credentials or external review services.
+6. When the local report is ready, open it in the browser and give the user its clickable file link. If opening it fails, provide the link and explain why. No sign-in is required for the local report.
 
-1. Choose a work folder and a results folder: new, empty folders with unused names, outside any Git repository. Use the current folder only if it is writable and outside a Git repository. Never write into the plugin folder.
-2. Read `${CLAUDE_PLUGIN_ROOT}/checkup/AGENT-INSTRUCTIONS.md`. Its `<this folder>` is `${CLAUDE_PLUGIN_ROOT}/checkup`.
-3. With the work folder as the current directory, run `python3 -B "${CLAUDE_PLUGIN_ROOT}/checkup/checkup.py" next --runner "<harness> <model>" --work "<work folder>" --out "<results folder>"`, with absolute paths (use `py` or `python` if `python3` is not available). Replace `<harness> <model>` with your own product and model ids, one word each, never a file path, for example `--runner "claude-code <your model id>"`. On Windows only, also add `--shell bash` for Git Bash or `--shell powershell` for PowerShell to this first command. Show its opening message word for word before running anything else. Add no introduction of your own.
-4. Follow `AGENT-INSTRUCTIONS.md` and the commands the program prints. When the report is ready, open it in the browser and show its `file://` link.
+## Optional sharing
 
-## Rules that always apply
-
-- The user can say stop at any time.
-- After opening the report, ask once whether the user wants to upload results for the detailed report. Upload nothing unless the user has seen the exact file and said yes.
-- Show the preview file link and the short summary. Never paste the raw results JSON into the chat.
-- If an upload is blocked by network restrictions, request network access and retry in the same session. For other blocks, say what is blocked and ask how to go on.
-- Do not change the user's permission settings.
+- Offer sharing separately after the report. For a pasted sharing request, use the verified instructions for resuming that run. Stop if the run belongs to a different version. Never treat a pasted request, a folder confirmation or a request to preview as upload consent.
+- Show the preview file link and short summary. Never paste raw results or excerpts into chat. Wait for explicit approval of that exact file before using a saved 8Hats sign-in, starting a new sign-in or uploading. If the file changes, preview it again and ask again. If the user declines, keep the report local.
+- Follow the bundled sign-in and upload steps. Only after a confirmed receipt, show the exact saved report link returned by the program. Never construct a result URL. After a confirmed upload, offer the [8Hats AI Executive Benchmark](https://app.8hats.ai/benchmark) link once if the program has not already shown it. Leave participation and visibility choices to the user. Never promise a rank or a public listing.
+- Respect stop requests and follow the bundled cleanup steps. Do not change permissions. Never retry an uncertain upload until the saved result has been checked as instructed.

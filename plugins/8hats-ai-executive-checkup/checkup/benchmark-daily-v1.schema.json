@@ -11,7 +11,7 @@
       "const": "au-raw-skeleton-2"
     },
     "tool_version": {
-      "const": "2026-12-17-7.25"
+      "const": "2026-12-18-7.26"
     },
     "parser_rev": {
       "const": "benchmark-events-2"

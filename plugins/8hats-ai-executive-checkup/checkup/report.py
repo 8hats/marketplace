@@ -108,7 +108,7 @@ T = {
                         'permission, into the Claude Code or Codex you already use. 8Hats does not change the model.',
         'method_loop': ('It starts with the Onboarding training package, the same for everyone',
                         'Then we have a call: you tell us what your AI assistant still can\'t do for you',
-                        'We build its next training package for exactly that'),
+                        'We build its next training package for that'),
         'method_after': 'After that, you write to us what you need, and we prepare the next training package. Your next Checkup shows what changed. '
                         'The 8Hats subscription includes the Onboarding training package, the call, and the next training packages built for you.',
         'account_btn': 'Open your free 8Hats account',
@@ -594,7 +594,7 @@ MEASURE_EXPLAINER = (
     ('“Done” without proof.', 'The share of “done” messages with no test result, file, link or actual output. Lower is better.'),
     ('AI assistant works on its own (median).', 'The median time your AI assistant keeps working after your message. Longer is better.'),
 )
-DISPLAY_VERSION = '7.25'
+DISPLAY_VERSION = '7.26'
 DISCOVERY_CALL_URL = 'https://calendar.app.google/JYc4YexfbsxaDTF97'
 NIGHT_TIP_TITLE = 'Overnight tip'
 NIGHT_TIP = ('No savings figure: we show one from one hour a week. Before you stop, give your AI assistant one task with a '
@@ -657,7 +657,7 @@ S = {
     'call_how': 'You book it in your free 8Hats account: save your results there, and the calendar opens.',
     'call_direct': 'You book it in your free 8Hats account: upload your results there, then book the call.',
     'detail_h': 'Your detailed report', 'detail': 'Every number, what it means and your next step, free in your 8Hats account.',
-    'detail_btn': 'Get detailed report',
+    'detail_btn': 'Preview sharing',
     # 7.15 persona re-read (decision 4); true of diagnostic-share.json: numbers, coded setup bands, the date window, the time zone and
     # model, product, OS and shell names — share-check fails any other text
     'detail_upload': 'Opens your 8Hats account. Nothing is sent until you click Save there, and then only counts and setup details, '
@@ -840,9 +840,9 @@ def import_links(share):
     return f'{IMPORT_URL}#r={payload}', f'{IMPORT_URL}#r={payload}&next={NEXT_CALL}'
 
 
-DETAIL_REQUEST = 'Send my 8Hats AI Executive Checkup results to my 8Hats Lab account for the detailed report, with the Checkup plugin. Work folder: {1}. Results: {2}.'
+DETAIL_REQUEST = 'Preview my 8Hats AI Executive Checkup results for optional upload to my 8Hats account. Ask before sending. Use the Checkup plugin. Work folder: {1}. Results: {2}.'
 DETAIL_REQUEST_RU = ''
-DETAIL_BEFORE = ('Click “Get detailed report” to see the prompt. Copy it, or use Copy, then paste it into the same session where '
+DETAIL_BEFORE = ('Click “Preview sharing” to see the prompt. Copy it, or use Copy, then paste it into the same session where '
                  'you ran this Checkup.')
 
 
@@ -859,13 +859,13 @@ DETAIL_COPY_SCRIPT = ('<script>(() => { const b = document.getElementById("copy-
 def result_label(exact, lang='en'):
     if lang == 'ru':
         return '' if exact else ''
-    return 'Open your detailed report' if exact else 'Open your 8Hats reports'
+    return 'Open saved result' if exact else 'Open your 8Hats reports'
 
 
 def detail_button(results_url=None, lang='en', *, exact=False, paths=None, host=None, example=False, shared_copy=False):
     esc = html.escape
     secondary = '' if lang == 'ru' else 'Upload it yourself in Reports'
-    label = '' if lang == 'ru' else 'Get detailed report'
+    label = '' if lang == 'ru' else 'Preview sharing'
     if results_url:
         primary = f'<a class="cta2" href="{esc(results_url)}">{result_label(exact, lang)}</a>'
     elif paths:
@@ -1293,7 +1293,7 @@ REPORT_CONTRACT = {
     'total': 410,
     'calls': (('button', 'Copy for your AI assistant', 'one_thing', None),
               ('a', 'Book a free discovery call', 'calls', re.escape(DISCOVERY_CALL_URL)),
-              ('button', 'Get detailed report', 'calls', None),
+              ('button', 'Preview sharing', 'calls', None),
               ('a', 'Upload it yourself in Reports', 'calls', re.escape(DETAILS_URL))),
     'forbidden': ('#r=', 'Treat the scores above as a first look.'),
 }

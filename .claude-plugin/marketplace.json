@@ -39,7 +39,7 @@
     },
     {
       "name": "8hats-ai-executive-checkup",
-      "description": "See how powerful your AI agent is, and how you work with it. The free 8Hats AI Executive Checkup runs on your computer.",
+      "description": "Run the free 8Hats AI Executive Checkup in Claude Code. Read a local report on your AI activity and choose whether to save a summary to your 8Hats account.",
       "source": "./plugins/8hats-ai-executive-checkup",
       "category": "Productivity"
     }

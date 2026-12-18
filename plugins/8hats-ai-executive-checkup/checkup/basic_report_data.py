@@ -134,6 +134,9 @@ def _reading(value=None, display=None, unit=None, caveat=None, reason=None):
     return {'status': 'measured', 'value': value, 'display': display, 'unit': unit, 'caveat': caveat, 'reason': None}
 
 
+USAGE_PARTIAL_CAVEAT = 'Covers only the history we could read — real usage may be higher'   # owner 17.12, exact
+
+
 def readings(pkg):
     """Power = W.peak; Usage = W.session_minutes/60/14 (one decimal, AI agent-minutes below one hour); Output = B.no_proof.d
     (a 0 is measured when business groups were seen)."""
@@ -141,25 +144,31 @@ def readings(pkg):
     w = (ia or {}).get('window') or {}
     occ, sm, peak = w.get('occupied'), w.get('session_minutes'), w.get('peak')
     partial = history_partial(pkg)
-    active = ia is not None and _whole(occ, sm, peak) and occ > 0 and sm >= occ and peak >= 1
+    present = _whole(occ, sm, peak)
+    active = present and occ > 0 and sm >= occ and peak >= 1     # the aggregates agree
+    # Validation drops contradictory windows. Use rejected counts only to explain a missing value.
+    raw = _get(pkg, 'input_activity_v1', 'window')
+    raw_occ, raw_sm = _get(raw, 'occupied'), _get(raw, 'session_minutes')
+    disagree = not active and _whole(raw_occ, raw_sm) and (raw_occ > 0 or raw_sm > 0)
     idle = 'No active minutes were recorded.'
     power = (_reading(peak, _n(peak), 'AI chat active in your busiest minute' if peak == 1 else
                       'AI chats active in your busiest minute',
                       'The most you used at once' + (' in the history we could read. The real peak may be higher.'
                                                      if partial else '. It does not show how much your setup can handle.'))
              if active else _reading(reason=idle))
-    if active and not partial:
+    # Partial history changes the note, never the denominator.
+    if active:
         per_day = Decimal(sm) / DATES
         hours = per_day / 60
         number, unit = (v2._fixed(hours), 'AI agent-hours') if hours >= 1 else (v2._fixed(per_day), 'AI agent-minutes')
         usage = _reading(number, number, f'{unit} per calendar day, every chat added up',
+                         USAGE_PARTIAL_CAVEAT if partial else
                          'Three chats active for the same 20 minutes make one AI agent-hour'
                          + (', so a day can pass 24. ' if unit == 'AI agent-hours' else '. ')
                          + 'This is AI activity, not your working hours.')
         usage.update(unit_short='h' if unit == 'AI agent-hours' else 'min', minutes_per_day=str(v2._round(per_day)))
     else:
-        usage = _reading(reason='Part of the history is missing, so a daily average would mislead.' if active and partial
-                         else idle)
+        usage = _reading(reason='The activity counts in this report do not agree.' if disagree else idle)
     business = _get(pkg, 'domain_slices', 'business') or {}
     claims, gaps, tasks = _get(business, 'no_proof', 'd'), _get(business, 'no_proof', 'n'), business.get('tasks')
     seen = _whole(tasks) and tasks > 0
@@ -175,7 +184,7 @@ def readings(pkg):
     # The kit refuses read == 0 with eligible > 0; nothing read means the sampling line is unavailable (never refuse).
     output['read'] = ({'read': read, 'eligible': eligible} if _whole(read, eligible) and 0 < read <= eligible
                       else None)
-    return {'power': power, 'usage': usage, 'output': output}, {'active': active, 'partial': partial,
+    return {'power': power, 'usage': usage, 'output': output}, {'active': active, 'partial': partial, 'disagree': disagree,
                                                                 'session_minutes': sm if active else None,
                                                                 'occupied': occ if active else None}
 
@@ -293,9 +302,17 @@ KIT_INTERFACES = {'Claude Code', 'Codex', 'Antigravity'}          # Paseo needs 
 KIT_PROVIDERS = ('OpenAI', 'Anthropic', 'Google')
 
 
+def _current_activity(pkg):
+    if 'agent_activity_v2' in pkg:
+        from activity_projection import valid
+        if valid(pkg['agent_activity_v2']):
+            return {'agent_activity_v2': pkg['agent_activity_v2']}
+    return {}
+
+
 def kit_input(pkg, *, example=False):
     """(input dict with every field that could be filled, [(field, reason)] for the rest)."""
-    gaps, out = [], {'format': KIT_FORMAT, 'illustrative': bool(example)}
+    gaps, out = [], {'format': KIT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg)}
     names = harnesses(pkg)['names']
     if len(names) == 1 and names[0] in KIT_INTERFACES:
         out['interface'] = names[0]
@@ -394,7 +411,7 @@ def short_input(pkg, *, example=False, brand=None):
     if r['usage']['status'] == 'measured':
         usage = {'session_minutes': ctx['session_minutes']}
     else:
-        usage = {'reason': 'partial_history' if ctx['active'] and partial else 'no_activity'}
+        usage = {'reason': 'counts_disagree' if ctx['disagree'] else 'no_activity'}
     business = _get(pkg, 'domain_slices', 'business') or {}
     if r['output']['status'] == 'measured':
         read = r['output']['read'] or {}
@@ -410,7 +427,7 @@ def short_input(pkg, *, example=False, brand=None):
     driver_allowed = bool(not example and not notice['provisional'] and not partial
                           and brand.get('name') == '8Hats Lab' and v2.share_driver(pkg, brand))
     return {
-        'format': SHORT_FORMAT, 'illustrative': bool(example),
+        'format': SHORT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
         'interface': None,                       # Paseo needs proof from the history; none locally yet
         'harnesses': harnesses(pkg), 'providers': providers(pkg),
         'chats': sessions if _whole(sessions) and sessions > 0 else None,
@@ -423,7 +440,7 @@ def short_input(pkg, *, example=False, brand=None):
                                      if isinstance(g30, dict) and 'starts' in g30 and 'hist' in g30 else None)}
                      if ia and ctx['active'] else None),
         'power': power, 'usage': usage, 'output': output,
-        'show_multiplier': True,                 # keep the multiplier
+        'show_multiplier': False,                # no matched Stage 1 reference
         'detailed': kit_detailed(href, label),
         'driver_allowed': driver_allowed,
     }
@@ -433,7 +450,7 @@ def short_input(pkg, *, example=False, brand=None):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = '13868e549eef898b018d2208aff1d9d7e261ae36'
+KIT_SHA = '772a659a7c5330c33b4080e61b32e411565a06d6'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
@@ -460,7 +477,32 @@ def kit_detailed(href, label):
 def _kit_build():
     """Directory edition: the text-only page renderer, with the kit folders on the import path."""
     import directory_report
+    directory_report.verify_lock()
     return directory_report
+
+
+def local_request(pkg, example):
+    """Keep the saved and sample destinations. Unsent runs expose a selectable prompt even without scripts."""
+    from html import escape
+    paths = pkg.get('_handoff_paths')
+    if example or pkg.get('_results_url') or not paths:
+        return v2.upload_html(pkg, example)
+    host = pkg.get('_report_host')
+    tool = host if host in ('Claude Code', 'Codex') else 'AI agent'
+    request = report.DETAIL_REQUEST.format(*paths)
+    copied = f'Prompt copied. Paste it into the same {tool} chat where you ran Checkup.'
+    return (f'<div class="detail-request" id="detail-prompt">'
+            f'<h3>Send this prompt to {tool}</h3>'
+            f'<p class="detail-hint">Copy this prompt and paste it into the same {tool} chat where you ran Checkup.</p>'
+            f'<textarea id="detail-phrase" class="field" aria-label="Prompt for {tool}" readonly rows="7">'
+            f'{escape(request)}</textarea>'
+            '<noscript><p class="nt">Select the prompt and use Copy on your device.</p></noscript>'
+            '<div class="tr">'
+            f'<button id="copy-detail-again" class="btn" type="button" hidden data-copied="{copied}">'
+            f'{v2.COPY_ICON}Preview sharing</button>'
+            f'<a class="manual-upload" href="{escape(report.DETAILS_URL)}" target="_blank" rel="noopener">'
+            'Manual upload in Reports</a></div>'
+            '<p class="nt" id="detail-copy-status" role="status"></p></div>')
 
 
 def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
@@ -470,36 +512,72 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     results = pkg.get('_results_url')
     note = ('Example only · No upload. The next screen uses illustrative data.' if example else
             'Your report is saved in your account.' if results else
-            'Review the exact file with your AI agent before you approve the upload. You can also keep this report local.')
-    # The kit has no scan notice: ours keeps flow's reasons visible, and a run without conversations gets the
-    # owner-approved T11 sentence (au_report.EMPTY_REPORT_LINE). The history line is what the chat walkthrough reads.
-    status = '' if example else au_report.scan_banner(pkg).replace('<p role="status">', '<p class="nt" role="status">', 1)
-    history = '' if example else report.assistant_history_html(pkg)
-    slot = ('<section class="local-next" aria-label="Detailed report request"><div class="w">'
-            + status + history + f'<p class="nt">{escape(note)}</p>'
+            'Review the file with your AI agent before you approve the upload. You can also keep this report local.')
+    # Keep empty/setup and scan-only explanations. File counts and failure reasons stay in local diagnostics.
+    explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') == [au_report.SCAN_ONLY_REASON])
+    status = au_report.scan_banner(pkg) if explain and not example else ''
+    slot = ('<section class="local-next" aria-label="Optional sharing"><div class="w">'
+            + status
+            + local_request(pkg, example)
+            + f'<p class="nt">{escape(note)}</p>'
             + (f'<p class="nt">{escape(v2.PRIVACY)}</p>' if not example and not results else '')
-            + v2.upload_html(pkg, example) + '</div></section>')
+            + '</div></section>')
     head = (f'<meta name="referrer" content="no-referrer"><meta name="diagnostic-report-copy" content="{escape(copy_rev)}">'
             f'<meta name="checkup-report-kit" content="{KIT_SHA}"><style>{SLOT_CSS}</style>')
-    script = SLOT_SCRIPT + (copy_script or '')
-    page, _ = _kit_build().short_page(short_input(pkg, example=example, brand=brand), slot, head, script)
+    data = short_input(pkg, example=example, brand=brand)
+    scripts = copy_script or au_report.COPY
+    if data['detailed']['href'] == '#detail-prompt':
+        scripts = DETAIL_JUMP + scripts
+    page, _ = _kit_build().short_page(data, slot, head, scripts)
     return page
 
 
+# Without scripts the fragment still scrolls. With scripts, copy synchronously within the
+# original click so the browser can use its user activation, including in a local file.
+DETAIL_JUMP = """<script>
+(() => {
+  const link = document.querySelector('.tease a.btn[href="#detail-prompt"]');
+  const prompt = document.getElementById('detail-prompt');
+  const field = document.getElementById('detail-phrase');
+  const copy = document.getElementById('copy-detail-again');
+  if (!link || !prompt || !field || !copy) return;
+  link.addEventListener('click', event => {
+    if (copy.hidden || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    prompt.scrollIntoView({block: 'start'});
+    field.focus({preventScroll: true});
+    copy.click();
+  });
+})();
+</script>"""
+
+
 SLOT_CSS = """
-.local-next .w{display:grid;gap:8px;padding-top:8px;padding-bottom:8px}
-.local-next .detail-request{margin-top:8px}.local-next .detail-request summary{cursor:pointer;font-weight:700}
-.local-next textarea{display:block;width:100%;margin-top:8px;padding:12px;font:inherit;border-radius:6px}
-.local-next .later a,.local-next .detail-request a{font-weight:700}
-.local-next .assistant-history{font-size:15px}
+.local-next .w{display:grid;gap:8px;padding-block:16px;grid-template-columns:minmax(0,1fr)}
+.local-next .detail-request{margin-top:12px;max-width:780px;scroll-margin-top:20px}
+.local-next textarea{display:block;width:100%;margin-top:12px;padding:14px 16px;font:inherit;font-size:16px;
+  color:var(--ink);background:#fff;border:1px solid var(--mute);border-radius:8px;resize:vertical;overflow-wrap:anywhere;field-sizing:content;min-height:6em}
+.local-next button[hidden]{display:none}
+.local-next .btn svg{width:22px;height:22px;flex:none}
+.local-next .btn{justify-content:center}
+.local-next .tr{margin-top:16px}
+.local-next .nt[role=status]:not(:empty){margin-top:12px;font-weight:700}
+#compare .pl b{font-size:clamp(20px,2.2vw,30px);line-height:1.2}
+#compare .pl .long{display:block;overflow-wrap:anywhere;letter-spacing:-.025em}
+@media screen and (max-width:680px){
+  #compare .pods{grid-template-columns:minmax(0,1fr);gap:32px}
+  #compare .pod h3{font-size:18px;min-height:0}
+  #compare .pd{height:152px;margin-top:10px}
+  #compare .pc .art{height:72px}
+  #compare .pc i{height:calc(var(--h)*80px)}
+  #compare .pl{margin-top:8px}
+  #compare .pl .long{font-size:18px}
+  #compare .pl p{font-size:14px}
+  #compare .x{margin-top:10px}
+}
+@media(scripting:none){body :is(.inv,[data-share],[data-prompt],[data-feedback]){display:none}}
 @media print{.local-next{display:none}}
 """
-
-SLOT_SCRIPT = """<script>(() => {
-document.querySelectorAll('a[href="#detail-prompt"]').forEach(a => a.addEventListener('click', e => {
-  const d = document.getElementById('detail-prompt'); if (d && d.tagName === 'DETAILS') {d.open = true; e.preventDefault(); d.scrollIntoView({block: 'start'});}}));
-if (location.hash === '#detail-prompt') { const d = document.getElementById('detail-prompt'); if (d) d.open = true; }
-})();</script>"""
 
 
 def main(argv=None):

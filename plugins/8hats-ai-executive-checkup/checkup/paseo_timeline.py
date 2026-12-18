@@ -14,7 +14,7 @@
 4. The database is opened read-only (URI mode=ro, then immutable=1 if the daemon holds a lock). Any other schema raises
    UnsupportedTimeline, which the caller reports as partial history, never as zero.
 
-Model ids from agent records pass a closed allowlist (contract checkup-kimi-1 D1), else «other».
+Model ids from agent records pass a closed allowlist, else «other».
 """
 import errno
 import json
@@ -60,12 +60,14 @@ def index(home):
     base = pa.db_path(home).parent / 'agents'
     out = {}
     try:
-        paths = sorted(base.glob('*/*.json'))
+        if base.is_symlink() or base.parent.is_symlink():
+            return out
+        paths = sorted(pa.agent_paths(home))
     except OSError:
         return out
     for path in paths:
         try:
-            if path.is_symlink():
+            if path.is_symlink() or not path.is_file():
                 continue
             record = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
@@ -85,6 +87,8 @@ def index(home):
             'session_id': session if isinstance(session, str) and session else None,
             'model': model if isinstance(model, str) else None,      # in memory only; shared through model_code
             'automated': any(k in labels for k in pa.AUTOMATED_LABELS),
+            'parent': labels.get('paseo.parent-agent-id') if isinstance(labels.get('paseo.parent-agent-id'), str) else None,
+            'scheduled': any(k in labels for k in ('paseo.schedule-id', 'paseo.schedule-run')),
             'internal': record.get('internal') is True,
         }
     return out
@@ -120,19 +124,25 @@ def _check(db, path):
 
 
 # Only these values leave SQLite. No text, detail text, arguments or client message ids.
-_QUERY = ("SELECT r.item_type, json_extract(r.row, '$.timestamp'), json_extract(r.row, '$.provider'), r.turn_id, "
+# Only the structural marker leaves SQLite. A normal mention of Checkup is not a worker assignment.
+_TEXT = "CASE WHEN json_valid(row) THEN ltrim(json_extract(row, '$.item.text')) END"
+_LABEL = (f"item_type = 'user_message' AND ({_TEXT} GLOB 'Read *CLASSIFY.md*' OR "
+          f"{_TEXT} GLOB '# Task for *CLASSIFY.md*labels/LABELLER.txt*') AND "
+          f"({_TEXT} GLOB '*units/batch-[0-9]*.jsonl*' OR {_TEXT} GLOB '*units/calibration-[12].jsonl*')")
+_QUERY = (f"SELECT CASE WHEN {_LABEL} THEN 'checkup_label' ELSE r.item_type END, "
+          "json_extract(r.row, '$.timestamp'), json_extract(r.row, '$.provider'), r.turn_id, "
           "json_extract(r.row, '$.item.status'), json_extract(r.row, '$.item.error') IS NOT NULL, "
           "(r.client_message_id GLOB 'msg_[0-9]*' OR r.client_message_id GLOB 'draft_msg_[0-9]*'), "
           "length(coalesce(json_extract(r.row, '$.item.text'), '')) > 0, json_extract(r.row, '$.item.detail.type'), "
           "r.seq_start "
-          "FROM timeline_rows r WHERE r.scope_id = ? AND r.retired_by IS NULL ORDER BY r.seq_start")
+          "FROM timeline_rows r WHERE r.scope_id = ? AND r.retired_by IS NULL AND json_valid(r.row) ORDER BY r.seq_start")
 
 
 def read_agent(home, agent_id):
     """(records, partial) for one Paseo agent's root scope. records: dicts with only the structural values above.
     partial: the scope lost earlier rows (pruned or rewound), so coverage is incomplete."""
     path = pa.db_path(home)
-    if not path.is_file():
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
         raise FileNotFoundError(errno.ENOENT, 'no Paseo database', str(path))
     db = _connect(path)
     try:
@@ -141,11 +151,56 @@ def read_agent(home, agent_id):
                            (agent_id,)).fetchone()
         if scope is None:
             return [], False
+        damaged = db.execute('SELECT 1 FROM timeline_rows WHERE scope_id = ? AND retired_by IS NULL '
+                             'AND json_valid(row) IS NOT 1 LIMIT 1', (scope[0],)).fetchone()
         rows = db.execute(_QUERY, (scope[0],)).fetchall()
     except sqlite3.Error as error:
         raise UnsupportedTimeline(path, f'query: {type(error).__name__}')
     finally:
         db.close()
-    partial = (isinstance(scope[1], int) and scope[1] > 1) or scope[2] is not None
+    partial = bool(damaged) or (isinstance(scope[1], int) and scope[1] > 1) or scope[2] is not None
     keys = ('item_type', 'timestamp', 'provider', 'turn', 'status', 'error', 'typed', 'has_text', 'tool_kind', 'seq')
     return [dict(zip(keys, row)) for row in rows], partial
+
+
+def children(home, wanted, seen=None):
+    """Structural child observations, independent of whether the native *root* was available.
+
+    Keep the legacy read_agent API root-only. No child inputs, tool payloads or message text leave SQLite.
+    """
+    path = pa.db_path(home)
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        raise FileNotFoundError(errno.ENOENT, 'no Paseo database', str(path))
+    db = _connect(path)
+    try:
+        _check(db, path)
+        scopes = db.execute('SELECT id, agent_id, subagent_id, min_seq, rewind FROM timeline_scopes')
+        for scope, aid, sub, minimum, rewind in scopes:
+            if seen:
+                seen(aid)
+            if sub is None or aid not in wanted:
+                continue
+            if not isinstance(sub, str) or not sub:
+                raise UnsupportedTimeline(path, 'missing subagent id')
+            partial = (isinstance(minimum, int) and minimum > 1) or rewind is not None
+            rows = db.execute(f"""
+                SELECT item_type, json_valid(row),
+                       CASE WHEN json_valid(row) THEN json_extract(row, '$.timestamp') END,
+                       {_LABEL}
+                FROM timeline_rows WHERE scope_id = ? AND retired_by IS NULL ORDER BY seq_start
+            """, (scope,))
+            stamps, worker, regular = [], False, False
+            for kind, valid, stamp, own in rows:
+                if not valid:
+                    partial = True
+                elif kind == 'user_message':
+                    worker = bool(own)
+                    regular |= not worker
+                elif kind in ACTIVITY and not worker:
+                    stamps.append(stamp)
+                    regular = True
+            yield aid, sub, stamps, partial, worker and not regular
+    except sqlite3.Error as error:
+        raise UnsupportedTimeline(path, f'child query: {type(error).__name__}')
+    finally:
+        db.close()

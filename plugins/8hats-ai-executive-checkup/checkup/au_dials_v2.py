@@ -103,7 +103,7 @@ def score_dials(*, tasks_per_month, parallel_share, peak_sessions, subagent_shar
 def rework_hours(starts_per_month, returned, outcome_d):
     """Monthly hours at 15 minutes per returned task, on the outcome denominator, from the exported integers.
 
-    The one formula every reader uses (producer, share validation, Cabinet):
+    The one formula every reader uses (producer, share validation, the 8Hats app):
     round_half_up(starts_per_month × returned × 15 / (outcome_d × 60), 1), in exact arithmetic. No binary float.
     """
     if None in (starts_per_month, returned, outcome_d) or outcome_d == 0:

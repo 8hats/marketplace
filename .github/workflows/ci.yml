@@ -204,6 +204,14 @@ jobs:
           sys.exit(1 if errors else 0)
           PY
 
+      # Run both Checkup gates BEFORE compileall so __pycache__/*.pyc files
+      # are not created inside plugins/8hats-ai-executive-checkup/checkup/.
+      - name: Checkup public zero-Cyrillic gate
+        run: python3 -I -B scripts/check-checkup-public-gates.py
+
+      - name: Checkup bundled manifest verification
+        run: python3 -I -B plugins/8hats-ai-executive-checkup/verify.py --bundled
+
       - name: Python scripts compile
         run: |
           if [ -d plugins ]; then python3 -m compileall -q plugins; else echo "no vendored plugins"; fi

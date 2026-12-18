@@ -1,13 +1,13 @@
 """Agent-independent flow of the diagnostic: scripts do everything except reading what the messages mean.
 
-Every command but `next` needs --work and --out (the run's folders); `next` prints each command in full, with both.
+Every command needs --work and --out (the run's folders); `next` prints each command in full, with both.
 
     python3 checkup.py prepare --agent claude|codex   # reads that agent's logs, counts mechanics, writes batches + TASK.md
     (the person's own agent labels the batches as TASK.md says)
     python3 checkup.py status                         # which batches still need labels
     python3 checkup.py report                         # memo + totals + the file for option 2; deletes the text
     python3 checkup.py open                           # opens the memo in the browser
-    python3 checkup.py share-check                    # option 2: proves the file holds no personal data
+    python3 checkup.py share-check                    # option 2: checks the previewed summary before sharing
     python3 checkup.py link [--check|--wait]          # opens the 8Hats page; the person signs in and clicks Allow
     python3 checkup.py upload                         # only after the person's yes: sends the checked file to their account
 
@@ -57,12 +57,15 @@ import webbrowser
 from pathlib import Path, PurePath
 
 import diagnose as d
+import history_sources as sources
 import setup_profile as setup
 import au_share
-from measurement_window import MeasurementWindow, lost_stores, parse_timestamp, scan_loss, scan_warnings, utc_text
+from measurement_window import (MeasurementWindow, lost_stores, parse_timestamp, scan_loss, scan_warnings,
+                                unreadable_by_harness, utc_text)
 
 HERE = Path(__file__).resolve().parent
-TOOL_VERSION = '2026-12-17-7.25'  # 7.25: run_report (run-report-1) kept locally for every run, untested-setup notice, --runner; share file shape as 7.24
+PROJECT_ACTIVITY = True  # enabled only by the current 8Hats share file build
+TOOL_VERSION = '2026-12-18-7.26'
 VERSION_724 = '2026-12-17-7.24'  # 7.24: no add-on names or machine inventory in the free run; machine binding; share file shape as 7.21 + binding
 VERSION_723 = '2026-12-09-7.23'  # 7.23: its own version id; share file shape as 7.21
 VERSION_721 = '2026-12-08-7.21'  # 7.20 (provisional): setup.delivery — does the AI assistant see its instructions; 7.21 and 7.22 both carry this id
@@ -74,7 +77,7 @@ VERSION_716 = '2026-12-04-7.16'  # 7.16: the memo in the app's side panel with a
 VERSION_715 = '2026-12-03-7.15'  # 7.15: a one-paragraph start and the locked memo structure; share file shape as 7.10
 VERSION_714 = '2026-12-02-7.14'  # 7.14: three first-screen text fixes from the 7.13 persona read-back; share file shape as 7.10
 VERSION_713 = '2026-12-01-7.13'  # 7.13: the short memo on design tokens; share file shape as 7.10
-VERSION_712 = '2026-11-30-7.12'  # 7.12: upload by the person's 8Hats key when present; share file shape as 7.10
+VERSION_712 = '2026-11-30-7.12'  # 7.12: share file shape as 7.10
 VERSION_711 = '2026-11-29-7.11'  # 7.11: a quiet run; share file shape as 7.10
 VERSION_710 = '2026-11-28-7.10'  # 7.8: the optional work_potential block for the account (Q12i/Q12k). Minor names
 EARLIER_VERSIONS = (VERSION_719, VERSION_718, VERSION_717, VERSION_716, VERSION_715, VERSION_714, VERSION_713, VERSION_712, VERSION_711, VERSION_710,   # 7.15: the SCHEMA enum
@@ -281,7 +284,8 @@ def _rr_scan(a, sessions, stats, providers, home, keep_text):
         return
     try:
         import paseo_timeline
-        agents = paseo_timeline.index(home)
+        agents = {aid: row for store in d.paseo_stores(home)
+                  for aid, row in paseo_timeline.index(store).items()}
     except Exception:
         agents = {}
     read = tuple(providers) + (('other',) if set(providers) >= {'claude', 'codex', 'kimi'} else ())
@@ -392,6 +396,8 @@ def paseo_client_zone(home):
     (`cadence.timezone`), as (zone, certainty), or None. Paseo runs agents on a server but the app on the person's own
     device sets the schedules' zone, so it is the person's zone even when the server's clock is UTC. Symbolic links are
     not followed; a UTC majority, too few schedules or no clear majority give None."""
+    if sources.CURRENT.get() is not None and Path(home) / '.paseo' not in sources.selected('paseo'):
+        return None
     folder = Path(home) / '.paseo' / 'schedules'
     try:
         if folder.is_symlink() or Path(home, '.paseo').is_symlink() or not folder.is_dir():
@@ -603,9 +609,9 @@ def _run_request(a, previous=None):
         except ModuleNotFoundError as exc:
             if exc.name != 'au_share':
                 raise
-            raise ValueError('Run kind requires a Share-4 build.') from None
+            raise ValueError('Run kind requires a share file build.') from None
         if not au_share.SHARE_EXTENDED:
-            raise ValueError('Run kind requires a Share-4 build.')
+            raise ValueError('Run kind requires a share file build.')
         request['run_kind'] = kind
     if kind == 'health_check':
         if not bounds or (previous.get('run_kind') != 'health_check' and (since is None or until is None)):
@@ -708,6 +714,9 @@ def collect(a, keep_text=True):
     def load(days):
         stats.clear()
         lo = scan_start(days)
+        if PROJECT_ACTIVITY and sources.CURRENT.get() is not None and keep_text and calendar and days == 14:
+            import activity_projection
+            stats['activity_scope'] = activity_projection.Scope(providers)
         sessions = d.read_sessions(home, lo, hi, False, a.include_sdk, providers=providers, stats=stats,
                                    keep_text=keep_text, measurement=measurement)
         mech = d.mechanics(sessions)
@@ -757,7 +766,7 @@ def collect(a, keep_text=True):
         if not SHARE_EXTENDED:
             _rr('failed', getattr(a, 'work', None), stage, 'build_without_share4')
             sys.exit(history_problem(unreadable))
-        # A Share-4 baseline can record the setup when there are no logs to label.
+        # A share file baseline can record the setup when there are no logs to label.
         setup_only = True
     if unreadable:
         print(HISTORY_PARTIAL)
@@ -770,11 +779,17 @@ def collect(a, keep_text=True):
             'clock_skew': bool(stats.get('clock_skew')), 'setup_only': setup_only,
             # absorbed anomalies are counts in our files; only a whole lost store is loss (scan_loss)
             'warnings': scan_warnings(stats), 'lost_stores': lost_stores(stats.get('history_errors'), sessions),
+            'unreadable_by_harness': unreadable_by_harness(stats),
             'unreadable_until': _unread_until_text(stats.get('unreadable_until')),
             'benchmark_lookback': sorted(stats.get('benchmark_lookback', ())),
             'paseo_authors': bool(stats.get('paseo_authors')),
+            'agent_activity': stats.get('agent_activity'),
             'as_of': as_of.isoformat(),
             'scan_bounds': [lo.isoformat(), hi.isoformat()]}
+    if info['agent_activity'] is not None:
+        activity = info['agent_activity']
+        activity['window_days'] = days
+        activity['agent_hours_per_day'] = activity['agent_minutes'] / (60 * days) if activity['activity_available'] else None
     if tz_source:
         info.update(tz_source=tz_source, tz_certainty=tz_certainty, host_zone=resolve_tz(None)[1])
     if measurement is None:
@@ -794,7 +809,13 @@ def collect(a, keep_text=True):
     if not keep_text:
         info['lines'], info['persons'] = d.item_counts(sessions)
         return sessions, mech, None, window, tz, author_filter, info
-    return sessions, mech, d.items(sessions), window, tz, author_filter, info
+    units = d.items(sessions)
+    if 'activity_scope' in stats:
+        import activity_projection
+        snapshot = activity_projection.capture(local(lo, tz), local(hi, tz), sessions, units, stats)
+        if snapshot is not None:
+            info['activity_review'] = snapshot
+    return sessions, mech, units, window, tz, author_filter, info
 
 
 TASK = """# Task for the agent: label {lines} in {batches}
@@ -841,7 +862,7 @@ def run_option(work, key):
 
 
 def analysis_language(work):
-    return 'en'     # directory edition: English only
+    return 'en'
 
 
 def shell_for(work=None, env=None, platform=None):
@@ -1057,6 +1078,8 @@ def cmd_preview(a, work):
               lines=lines, persons=persons, ends=lines - persons, batches=-(-lines // BATCH),
               history_warning=info['history_warning'], sdk_sessions=info['sdk_sessions'], scan_days=info['scan_days'],
               assistant_history=assistant_history(sessions, a.agent, info['history_errors']))
+    if sources.CURRENT.get() is not None:
+        pv['source_scope'] = sources.digest(sources.CURRENT.get())
     if info.get('paseo_authors'):
         pv['paseo_authors'] = True
     if info.get('request'):
@@ -1102,7 +1125,7 @@ def _mark_omitted(staged_sessions, sessions, all_items, its):
 
 
 def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts):
-    """The Share-4 counters' own continuous read.
+    """The share file counters' own continuous read.
 
     The counters cover the 14 completed UTC days before the scan end, which begin before the local window. They are
     built from one read of [first UTC day, scan end] and keep every session and day that read scans, whatever the
@@ -1192,6 +1215,8 @@ def cmd_prepare(a):
     import au_run
     import au_signs
     work = Path(a.work).resolve()
+    if sources.LAUNCH and sources.CURRENT.get() is None:
+        sys.exit('Run next and confirm the history folders first.')
     if a.include_sdk is None:
         sdk_answer = answered(a.out, 'sdk')
         previous = _try_json(work / PREVIEW_FILE) or {}
@@ -1202,7 +1227,7 @@ def cmd_prepare(a):
         a.request = run_request(a, previous.get('request'))
     if a.preview:
         return cmd_preview(a, work)
-    other = sorted(p.name for p in work.iterdir() if p.name not in (PREVIEW_FILE, RUN_OPTIONS, OPENING_FILE, RUN_REPORT_FILE)) if work.exists() else []
+    other = sorted(p.name for p in work.iterdir() if p.name not in (PREVIEW_FILE, RUN_OPTIONS, OPENING_FILE, RUN_REPORT_FILE, sources.FILE)) if work.exists() else []
     if other:                                 # a run already started here, or files that are not this run's
         sys.exit(f'{work} holds {", ".join(other[:3])}: finish that run (run next), or start over with '
                  f'{_cmd(work, a.out, "reset")}')
@@ -1223,6 +1248,9 @@ def cmd_prepare(a):
     if a.request != preview.get('request', {}):
         sys.exit('Measurement scope changed. Run prepare --preview and approve the new preview.')
     recorded = (_try_json(Path(a.out) / ANSWERS_FILE) or {}).get('consent', {})
+    if sources.LAUNCH and (not recorded.get('analysis_preview') or
+                           preview.get('source_scope') != sources.digest(sources.CURRENT.get())):
+        sys.exit('Run next to preview the confirmed history folders first.')
     if bound := recorded.get('analysis_preview'):
         import steps
         if (bound != steps.analysis_preview_id(preview, analysis_language(work))
@@ -1299,6 +1327,7 @@ def cmd_prepare(a):
              'scan_bounds': info['scan_bounds'], 'include_sdk': bool(a.include_sdk),
              'clock_skew': info['clock_skew'], 'partial_dates': info.get('partial_dates', False),
              'warnings': info['warnings'], 'lost_stores': info['lost_stores'],
+             'unreadable_by_harness': info['unreadable_by_harness'],
              'unreadable_until': info['unreadable_until'],
              'eligible_items': len(all_items), 'benchmark_lookback': info['benchmark_lookback'],
              'sdk_excluded': info['sdk_sessions'] if not a.include_sdk else 0,
@@ -1311,6 +1340,11 @@ def cmd_prepare(a):
              'calibration': {'files': list(CAL_FILES[:len(cal_keys)]), 'keys': cal_keys} if cal_keys else None}
     if info.get('tz_source'):
         state.update(tz_source=info['tz_source'], tz_certainty=info['tz_certainty'])
+    if 'activity_review' in info:
+        import activity_projection
+        state['activity_review'] = activity_projection.stage(info['activity_review'], its)
+    elif not PROJECT_ACTIVITY and info.get('agent_activity') is not None:
+        state['agent_activity'] = info['agent_activity']  # local only
     state['label_sampling'] = sampling
     if label_starts is not None:
         state['label_starts'] = label_starts
@@ -1446,7 +1480,7 @@ def load_labels(work, state):
 KIMI_MODELS = ('kimi-k2.5', 'kimi-k2.6', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed')
 WORKER_MODELS = {'claude-code': ('claude-sonnet-',), 'codex': ('gpt-6.2-sol',), 'kimi-code': KIMI_MODELS}
 KIMI_WORKER_HINT = 'on a Kimi Code subscription, the Kimi model it is set to: k3.1-pro or kimi-for-coding'
-# Wire hold (checkup-kimi-2): lifted 17.12. The Cabinet is live and accepts
+# Kimi model ids are sent as they are: the 8Hats app accepts
 # every id of KIMI_MODELS (also with `[1m]`) for product `claude-code`; an unknown id becomes `other` there and is never
 # refused. So every Kimi id leaves the machine as itself. The empty tuple is kept as the one switch should a hold return.
 KIMI_WIRE_HOLD = ()
@@ -1606,7 +1640,7 @@ def work_potential(state, sessions, items, labels, reliable):
     result = {'observed_nights': len(observed) if has_night_data else None, 'night_count': night_count}
     window_days = days = state['mech']['days']
     if days < 7 and not state.get('request', {}).get('measurement_window'):
-        # Preserve the older illustration's exposure basis on the Cabinet wire.
+        # Preserve the older illustration's exposure basis on the 8Hats app wire.
         days = max(1, (dt.date.fromisoformat(window['end_date']) - dt.date.fromisoformat(window['start_date'])).days)
     affected = tasks_count = None
     if reliable:
@@ -1829,12 +1863,17 @@ def cmd_report(a):
         reasons.append(SCAN_ONLY_REASON)
     elif missing:
         reasons.append('Some messages are missing labels.')
+    # Coverage of the provider histories is separate from label completeness and the readable window.
+    if state.get('history_errors'):
+        pkg.update(quality='provisional', incomplete_coverage=True)
     if reasons:
         pkg.update(quality='provisional', incomplete_coverage=True, scan_reasons=reasons)
     if reasons or 'label_starts' in state:
         pkg['work_potential'] = None
     if 'warnings' in state:
         pkg['scan_warnings'] = dict(state['warnings'])     # local package only: counts for our later analysis
+    if state.get('unreadable_by_harness'):
+        pkg['unreadable_by_harness'] = dict(state['unreadable_by_harness'])   # local only, closed names and counts
     pkg['history_limited'] = bool(state.get('agent_limit'))
     pkg['window_complete'] = bool(state.get('request', {}).get('measurement_window') and not state.get('partial_dates'))
     pkg['memo_lang'] = a.lang
@@ -1858,7 +1897,9 @@ def cmd_report(a):
             from au_share import raw_structural_problems
 
             domain_tasks, coverage = [], {}
-            raw = raw_skeleton.document(state, labels, domain_tasks=domain_tasks, coverage=coverage)
+            from agent_activity import BusinessJobs
+            jobs = BusinessJobs() if labels and 'agent_activity' in state else None
+            raw = raw_skeleton.document(state, labels, domain_tasks=domain_tasks, coverage=coverage, jobs=jobs)
             if raw_structural_problems(raw):
                 raise ValueError('raw telemetry failed its privacy check')
             _write_private(out / RAW_SKELETON_FILE, raw)
@@ -1868,6 +1909,11 @@ def cmd_report(a):
         else:
             from au_domain import compute_slices
 
+            if jobs is not None:
+                state['agent_activity'].update(jobs.result(state))
+                # Normal AU cleanup saves this state. With --keep-text there is no cleanup pass.
+                if a.keep_text:
+                    _write_private(work / 'state.json', state)
             pkg['domain_slices'] = compute_slices(domain_tasks)
             import observed_activity
             observed_activity.remember_business(domain_tasks)
@@ -1883,7 +1929,7 @@ def cmd_report(a):
         pkg['ateam_v2_dials'] = from_package(pkg, batch_cap_hit='label_starts' in state,
                                             cursor_rules=state.get('cursor_rules_present', False))
     if 'raw_skeleton_v1' in pkg and importlib.util.find_spec('benchmark_daily') is not None:
-        # Share-4: raw 14-calendar-day counts so the server can recompute any index formula later.
+        # share file: raw 14-calendar-day counts, kept as counts only.
         try:
             import benchmark_daily
             from au_share import _telemetry_problems
@@ -1895,6 +1941,9 @@ def cmd_report(a):
             print('Warning: the 14-day benchmark counts could not be safely built and were skipped.', file=sys.stderr)
         else:
             pkg['benchmark_daily'] = counters
+    if PROJECT_ACTIVITY and 'activity_review' in state:
+        import activity_projection
+        activity_projection.attach(pkg, state, labels if check['passed'] and not drift else {})
     import observed_activity
     observed_activity.attach(pkg, state, labels, (_try_json(out / ANSWERS_FILE) or {}).get(observed_activity.ANSWER))
     share = share_payload(pkg, labels, check, control_labels)
@@ -1955,7 +2004,7 @@ def cmd_report(a):
 
 def cmd_choose(a):
     """The number the person chooses to watch: one of two the diagnostic counts, or their own measure.
-    It goes into the memo; the file for the detailed report gets only its fixed code."""
+    It goes into the memo; the results file gets only its fixed code."""
     if a.carry_forward and a.choice not in CHOICES_V8:      # A_works_on_own is a valid stored choice in v8
         print(f'The stored choice {a.choice} is no longer offered.')
         return 0
@@ -2017,7 +2066,7 @@ def cmd_choose(a):
     steps.write_next_steps(out)
     name = METRIC_NAMES.get(key, "the person's own measure")
     print(f'chosen: {name}; memo updated: {out / "report.html"}')
-    print(f'the file for the detailed report carries only the code {key}')
+    print(f'the results file carries only the code {key}')
     print(f'show the memo again: {_cmd(a.work, out, "open")}')
     return 0
 
@@ -2052,7 +2101,7 @@ REPORT_READY = {
     True: 'Your report is ready and open in the browser. If you don’t see it, open it here: [Open your report]({link})',
     False: 'Your report is ready. Open it here: [Open your report]({link})',
 }
-REPORT_READY_SIGNS = 'It shows your five dials and the #1 rule to add first. '
+REPORT_READY_SIGNS = 'It shows your readings and a prompt to try. '
 REPORT_READY_LOCAL = 'Nothing has been uploaded to 8Hats.'
 
 
@@ -2435,69 +2484,6 @@ def setup_bullet(obj):
             "    to yours;\n")
 
 
-SHARE_TEXT = {
-    'en': """What this file contains — diagnostic-share.json ({size} bytes), which is uploaded or attached to an email:
-{setup_bullet}  • counts: how many sessions, messages and active days were counted;
-  • for each measure: the number of cases assessed and how many met its condition (for example “62 of 227”), the share
-    and its range;
-  • durations: time AI assistants worked on their own per session, time between your messages in the detailed report,
-    total AI assistant working minutes, and the number of tokens the AI assistants used;
-  • the numbers behind the memo's monthly time estimate (minutes per month and the task counts it rests on) and the
-    number of nights your AI assistants worked (a count, no times); the dollar figure in the memo is not in the file;
-  • totals of the labels (how many messages were “sent back”, “accepted”, …) and how many labels are missing;
-  • the result of the control check (how many test messages from 8Hats the AI assistant labelled as expected);
-  • the date window, your time zone, the kind of AI assistant and the model name, and the tool version;
-  • the number you chose to watch, if you chose one, as a code: M4 (“done” without proof), M2 (sent back for rework),
-    or «own» for a measure of your own, whose words are not in the file.
-What it does not contain: no message text, no personal or custom names, no email addresses, no file or folder names, no project or client
-names, no links, no times of day — only numbers, dates, your time zone, and fixed words such as the model family or a public tool name from 8Hats' list. Check result: {verdict} (it checks that the
-file holds only these fields, as numbers, dates and fixed codes; it does not check that the numbers are right).
-The file itself, exactly as it would be sent: {path}
-Your assistant shows it to you before any upload, and whenever you ask.
-
-To get the detailed report: share-check itself sends nothing to 8Hats, and sending the file is your decision.
-Sharing is optional. If you do not want an account, keep the memo and stop here.
-The file is sent only after your yes to the detailed report. If your AI assistant has your 8Hats key and you have turned
-on saving Checkups from it in your 8Hats account, the file goes straight to your account, with no page to open and
-nothing to click; you can turn that permission off in your account at any time.
-Otherwise your assistant opens the 8Hats page in your browser and gives you its one-time link. You sign
-in there (free; the first sign-in creates your account) and click Allow under this consent: 8Hats stores the result
-(metrics, dates and setup details, no prompts or other message text) in your account, to send you a detailed report
-and to track your progress; only authorised 8Hats staff can see it, and you can delete it at any time in your
-account. Allow lets your assistant add this one file to your account, once; it cannot see anything else there. Your
-assistant uploads the file as soon as you click Allow. The page works for 30 minutes; if it runs out, your
-assistant offers a new one.
-You then see right away, in your 8Hats account, your free private detailed report and one concrete step to take
-now; you can also delete them there. The run is saved as a measurement point: the first one is your starting point.
-Run the Checkup again in two weeks: your account compares runs two weeks apart and shows how your numbers changed.
-If you would rather not, there are two other ways:
-  - open {app} to upload this file: {path}
-    diagnostic-share.json is the single numbers-only file your 8Hats account needs. I can reveal it in Finder or Explorer.
-  - or send the email below with this file attached: copy it into a new email in your mail program, attach the file,
-    check it and send it yourself; then we reply by email with a more detailed report, free of charge.
-
-Emailing the file does not skip the account: we reply to the same address with a sign-in link, and your results appear
-in your 8Hats account once you sign in with that email.
----------- email to copy ----------
-To: {to}
-Subject: 8Hats AI Executive Checkup — detailed report
-Attachment: diagnostic-share.json
-
-Hello 8Hats team,
-
-please send me the detailed report for the attached Checkup results.
-
-I agree that 8Hats stores the attached Checkup results and coarse setup in my 8Hats account. The setup contains my AI
-assistant, surfaces, model families, usage and estimated-cost bands, tool, skill, plugin and MCP counts and categories, and settings such as
-permission modes and sandbox, to compare setups and tailor advice.{environment_email} The file has no names of my
-own skills, servers, projects, repositories or accounts, and no message text. I agree to this storage to send me
-a detailed report and to track my progress. Only authorised 8Hats staff can see them. I can ask to delete them at any
-time by replying to this email.
----------- end of email ----------""",
-    'ru': '',
-}
-
-
 SHARE_PREVIEW_FILE = 'share-previewed.json'
 SHARE_PREVIEW_JSON = 'diagnostic-share-preview.json'
 SHARE_PREVIEW_NO_NAMES_JSON = 'diagnostic-share-preview-without-names.json'   # 7.23 only; removed with the other previews
@@ -2546,13 +2532,21 @@ def previewed_digest_for_yes(out, preview_id):
 
 
 SHARE_DISCLOSURE = {
-    'en': ('Here is exactly what will be sent: counts, dates and setup details. Skill, plugin and connector names are not '
-           'included. Models are listed by family only. No message text, code or file contents.'),   # 7.24: no add-on names
+    'en': ('This is the file that will be uploaded: counts, dates and setup details. Skill, plugin and connector names are not '
+           'included. The labelling model ID may be included. No message text, code or file contents.'),   # 7.24: no add-on names
     'ru': '',
 }
 
 
 def share_validation(obj, data, out):
+    if (not isinstance(obj, dict) or obj.get('tool_version') != TOOL_VERSION
+            or not isinstance(obj.get('local_result'), dict)
+            or obj['local_result'].get('tool_version') != TOOL_VERSION
+            or ('raw_skeleton_v1' in obj and (not isinstance(obj['raw_skeleton_v1'], dict)
+                or obj['raw_skeleton_v1'].get('tool_version') != TOOL_VERSION))
+            or ('benchmark_daily' in obj and (not isinstance(obj['benchmark_daily'], dict)
+                or obj['benchmark_daily'].get('collector_version') != TOOL_VERSION))):
+        return ['This file does not match this Checkup version.']
     import au_run
     if not au_share.SHARE_EXTENDED and au_share.is_extended(obj):
         return share_problems(obj)
@@ -2569,8 +2563,8 @@ UPLOAD_HOLD = ('This run includes Kimi Code or the history of other AI agents ru
 
 
 def upload_hold(work):
-    """checkup-kimi-1 D3: while setup_profile.KIMI_UPLOAD is off, a run with Kimi sessions or Paseo-timeline sessions
-    (provider «kimi» or «other») offers no upload, so no value the current Cabinet cannot read is ever sent."""
+    """While setup_profile.KIMI_UPLOAD is off, a run with Kimi sessions or Paseo-timeline sessions
+    (provider «kimi» or «other») offers no upload, so no value the current 8Hats app cannot read is ever sent."""
     if setup.KIMI_UPLOAD:
         return False
     state = _try_json(Path(work).resolve() / 'state.json') or {}
@@ -2624,10 +2618,10 @@ def cmd_share_check(a):
             summary = '\n\n'.join(('\n'.join(intro), categories, *consent, au_share.SHARE4_OPEN[a.lang]))
             summary += '\n\n' + au_share.preview_summary(obj, lang=a.lang)
             size = '' if ru else 'Size'
-            open_label = '' if ru else 'Open the exact file'
+            open_label = '' if ru else 'Open the file'
         else:
             summary = au_share.preview_summary(obj) + '\nContains no messages, prompts, or file contents.'
-            size, open_label = 'Size', 'Open the exact preview'
+            size, open_label = 'Size', 'Open the preview'
         import observed_activity
         offer = observed_activity.offer_lines(_try_json(f.parent / 'diagnostic-package.json') or {}, obj,
                                               (_try_json(f.parent / ANSWERS_FILE) or {}).get(observed_activity.ANSWER))
@@ -2661,38 +2655,13 @@ def cmd_share_check(a):
         for problem in problems:
             print(problem)
         return 1 if problems else 0
-    lang = a.lang if a.lang in SHARE_TEXT else 'en'
-    if au_share.is_extended(obj):
-        if problems:
-            _share4_check_failed(problems)
-        print(('' if lang == 'ru' else 'PASSED. Checked file') + f': {f}')
-        return 0
-    verdict = ('PASSED' if lang == 'en' else '') if not problems else ('FAILED' if lang == 'en' else '')
-    environment_email = ''
-    if not problems and obj['tool_version'] in (VERSION_723, VERSION_721, VERSION_719):     # 7.24: no environment readings
-        environment_email = (
-            " I also agree to share the computer and project-folder settings listed above: administrators group, "
-            "company management, remote session, which listed apps and installers (or another installer) are installed, the other AI "
-            "assistant's session-file count, project-folder counts and repository use, repository host "
-            "categories, and two Windows settings."
-        )
-    if not problems and obj['tool_version'] in SHAPE_721:
-        environment_email += DELIVERY_EMAIL
-    text = SHARE_TEXT[lang].format(size=len(data), verdict=verdict, to=SHARE_TO, app=APP_UPLOAD, path=f,
-                                   setup_bullet=setup_bullet(obj) if lang == 'en' else '',
-                                   environment_email=environment_email)
-    summary, _, email = text.partition('\n\n' + ('To get the detailed report' if lang == 'en' else ''))
     if problems:
-        print(summary)
-        for p in problems[:20]:
-            print('  ! ' + p)
-        print('do not send this file; tell 8Hats what the check reported' if lang == 'en'
-              else '')
-    else:
-        print(text)
-    return 1 if problems else 0
+        _share4_check_failed(problems)
+    print(f'PASSED. Checked file: {f}')
+    return 0
 
-OTHER_WAYS = ('You can upload it yourself in Reports at https://app.8hats.ai/dashboard/diagnostics. First review the exact file in a fresh preview and say yes again before uploading.')
+
+OTHER_WAYS = ('You can upload it yourself in Reports at https://app.8hats.ai/dashboard/diagnostics. First review the file in a fresh preview and say yes again before uploading.')
 
 
 def manual_upload_file(out, lang='en'):
@@ -2700,7 +2669,7 @@ def manual_upload_file(out, lang='en'):
     if lang == 'ru':
         return ('')
     return (f'File: {path}\n'
-            'diagnostic-share.json is the single numbers-only file your 8Hats account needs. '
+            'diagnostic-share.json contains counts, dates and setup details for your 8Hats account. '
             'I can reveal it in Finder or Explorer.')
 
 
@@ -2711,15 +2680,7 @@ def _print_upload_message(message, out):
 
 
 def _app_base():
-    """https://app.8hats.ai, or EIGHTHATS_APP_BASE / DIAGNOSE_APP_URL for tests: https on an 8hats.ai host, or http on this computer only."""
-    base = (os.environ.get('EIGHTHATS_APP_BASE') or os.environ.get('DIAGNOSE_APP_URL') or APP_BASE).strip().rstrip('/')
-    u = urllib.parse.urlsplit(base)
-    host = (u.hostname or '').lower()
-    ok = ((u.scheme == 'https' and (host == '8hats.ai' or host.endswith('.8hats.ai'))) or
-          (u.scheme == 'http' and host in ('127.0.0.1', 'localhost')))
-    if not ok or u.path or u.query or u.fragment or u.username or u.password:
-        sys.exit(f'DIAGNOSE_APP_URL / EIGHTHATS_APP_BASE must be an https address on 8hats.ai (or http://127.0.0.1 for tests), not {base!r}')
-    return f'{u.scheme}://{u.netloc}'
+    return APP_BASE
 
 
 def _device_base():
@@ -2745,30 +2706,26 @@ def _same_origin(url, base):
     return u.scheme == b.scheme and u.netloc == b.netloc
 
 
-def _cabinet_url(res, base, rid=None):
-    """The server's results address when it is ours, otherwise the cabinet page (with the result anchor when the id encodes)."""
-    if isinstance(res, str) and _same_origin(res, base):
-        return res
-    url = base + '/dashboard/diagnostics'
-    if isinstance(rid, str) and rid:
-        try:
-            url += '#result-' + urllib.parse.quote(rid, safe='')
-        except (UnicodeError, TypeError):
-            pass
-    return url
-
-
 def _result_receipt(response, base):
-    res = response.get('results_url')
-    url = _cabinet_url(res, base, response.get('result_id'))
-    parsed = urllib.parse.urlsplit(url)
-    result_ids = urllib.parse.parse_qs(parsed.query).get('result', [])
-    query_exact = len(result_ids) == 1 and re.fullmatch(
-        r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', result_ids[0], re.IGNORECASE)
-    exact = (isinstance(res, str) and _same_origin(res, base)
-             and (parsed.path.rstrip('/') not in ('', '/dashboard', '/dashboard/diagnostics')
-                  or parsed.fragment.startswith('result-') or bool(query_exact)))
-    return {'results_url': url, 'results_exact': exact}
+    url = response.get('results_url')
+    rid = response.get('result_id')
+    match = re.fullmatch(re.escape(APP_BASE) + r'/dashboard/diagnostics[?]result=([a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12})',
+                         url if isinstance(url, str) else '')
+    if (base != APP_BASE or not match or ('result_id' in response and rid != match[1])
+            or response.get('tool_version', TOOL_VERSION) != TOOL_VERSION):
+        sys.exit('The upload could not be confirmed. Check Reports before retrying.')
+    return {'results_url': url, 'results_exact': True, 'tool_version': TOOL_VERSION}
+
+
+def saved_receipt(out):
+    path = Path(out) / UPLOADED_FILE
+    if not path.exists():
+        return None
+    up = _try_json(path)
+    if not isinstance(up, dict) or up.get('tool_version') != TOOL_VERSION or up.get('results_exact') is not True:
+        sys.exit('The saved upload could not be confirmed. Check Reports before retrying.')
+    _result_receipt(up, APP_BASE)
+    return up
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -2814,7 +2771,7 @@ def _call(method, url, body=None, secret=None, raw=None, headers=None, content_t
         obj = {}
     obj = obj if isinstance(obj, dict) else {}
     wait = (headers.get('Retry-After') if headers is not None else None) or ''
-    if status == 429 and 'retry_after_seconds' not in obj and wait.strip().isdigit():   # the key route says it in a header
+    if status == 429 and 'retry_after_seconds' not in obj and wait.strip().isdigit():   # the server may send a response header
         obj['retry_after_seconds'] = int(wait.strip())
     return status, obj
 
@@ -3058,12 +3015,12 @@ def _device_token(base):
     token = rec.get('token')
     if not _valid_device_token(token):
         return None
-    # Cabinet rule: a token is bind-only until device/bind succeeded; an unbound token is never used for uploads.
+    # The 8Hats app rule: a token is bind-only until device/bind succeeded; an unbound token is never used for uploads.
     import device_key
     stored = rec.get('machine_fingerprint')
     if not device_key.valid_fingerprint(stored) or device_key.machine_fingerprint(rec.get('account_salt')) != stored:
         return None
-    # every request after bind is signed with the machine key (Cabinet machine proof): no key, no token
+    # every request after bind is signed with the machine key (the 8Hats app machine proof): no key, no token
     if device_key.decode32(rec.get('signing_seed')) is None or not _valid_device_id(rec.get('device_id')):
         return None
     return token
@@ -3074,7 +3031,7 @@ def _valid_device_id(value):
 
 
 def _device_proof(method, url, body, idempotency_key=''):
-    """The X-8Hats-* machine proof for one request with the bound device token (Cabinet machine proof), or None
+    """The X-8Hats-* machine proof for one request with the bound device token (the 8Hats app machine proof), or None
     when device.json has no usable machine key."""
     import device_key
     rec = setup.read_device()
@@ -3086,7 +3043,7 @@ def _device_proof(method, url, body, idempotency_key=''):
     return device_key.proof_headers(seed, method, url, body, device_id, fp, idempotency_key)
 
 
-DEVICE_SCOPES = ('diagnostics:write', 'packages:read')
+DEVICE_SCOPES = ('diagnostics:write',)
 MACHINE_PROOF_NEXT = 'Signing in again does not fix this, so no new sign-in was started.'
 
 
@@ -3109,8 +3066,8 @@ def _save_device_token(base, token, *, scopes=None, device_id=None, account_salt
 
 
 def _replace_link(base, r):
-    """The Cabinet's /connect?replace=<id> page from a 409 replace_required answer, as a full URL on `base`, or None.
-    The Cabinet sends replace_path (relative); its hotfix adds replace_url (absolute), which is read first."""
+    """The 8Hats app's /connect?replace=<id> page from a 409 replace_required answer, as a full URL on `base`, or None.
+    The 8Hats app sends replace_path (relative); its hotfix adds replace_url (absolute), which is read first."""
     for key in ('replace_url', 'replace_path', 'url', 'connect_url', 'next'):
         value = r.get(key) if isinstance(r, dict) else None
         if isinstance(value, str):
@@ -3149,7 +3106,7 @@ def replace_say(url):
 
 def _replace_wait(a, out, st, *, first=False):
     """A 409 replace_required does not end the run. Show the replace page, then retry device/bind with the
-    SAME sign-in token (the Cabinet answers an idempotent 200 once the person clicked Replace), every REPLACE_STEP
+    SAME sign-in token (the 8Hats app answers an idempotent 200 once the person clicked Replace), every REPLACE_STEP
     seconds, for at most REPLACE_SECONDS from the first 409. On timeout nothing is sent, the report stays local and the
     run report counts replace_pending."""
     base = _device_base()
@@ -3197,8 +3154,8 @@ def _replace_wait(a, out, st, *, first=False):
 
 def _device_bind(base, token):
     """Issue the machine key at this sign-in: POST /api/agent/device/bind {machine_fingerprint, public_key} with the
-    new (bind-only) token. Cabinet's device is (account, machine_fingerprint): a known pair attaches to the existing
-    device. Returns ('bound', None), ('replace_required', url) when the plan's computer limit is reached (Cabinet 409),
+    new (bind-only) token. The 8Hats app's device is (account, machine_fingerprint): a known pair attaches to the existing
+    device. Returns ('bound', None), ('replace_required', url) when the plan's computer limit is reached (the 8Hats app 409),
     or ('failed', info)."""
     import device_key
     doc = setup.read_device()
@@ -3207,7 +3164,7 @@ def _device_bind(base, token):
     fp = device_key.machine_fingerprint(doc.get('account_salt'))
     if fp is None:
         return ('failed', {'error': 'no_machine_fingerprint'})
-    # a retry after replace_required must send the SAME public key (Cabinet's idempotent 200 compares it;
+    # a retry after replace_required must send the SAME public key (the 8Hats app's idempotent 200 compares it;
     # a new key gives 409 binding_changed), so the key of the first bind is kept in the private device file until bound
     seed = device_key.decode32(doc.get('bind_seed')) if isinstance(doc.get('bind_seed'), str) else None
     seed = seed if seed is not None and len(seed) == 32 else os.urandom(32)
@@ -3228,11 +3185,11 @@ def _device_bind(base, token):
         return ('failed', {'status': status, **(r if isinstance(r, dict) else {})})
     doc.pop('bind_seed', None)
     doc.update(machine_fingerprint=fp, signing_seed=device_key.encode(seed))
-    # Cabinet rule: a known machine attaches the sign-in to its EXISTING device, whose id the bind answer gives;
+    # The 8Hats app rule: a known machine attaches the sign-in to its EXISTING device, whose id the bind answer gives;
     # the machine proof must name that id (the sign-in row from device/token is closed).
     if isinstance(r, dict) and _valid_device_id(r.get('device_id')):
         doc['device_id'] = r['device_id']
-    # Cabinet CONTRACT-device-upgrade-v2 OPEN 1: the bind answer's scopes are what this device may do; without them
+    # The bind answer's scopes are what this device may do; without them
     # keep what device/token gave (never widen). Never sends 'previous', never calls device/upgrade.
     scopes = r.get('scopes') if isinstance(r, dict) else None
     if isinstance(scopes, list) and scopes and all(isinstance(x, str) and re.fullmatch(r'[a-z][a-z0-9_:.-]{0,63}', x)
@@ -3315,7 +3272,7 @@ def _device_metadata(payload_obj):
         'scopes': list(DEVICE_SCOPES),
         'device_label': device_label,
         'diagnostic_format': fmt,
-        'device_bind': True,                 # Cabinet rule: the token is bind-only until POST device/bind
+        'device_bind': True,                 # The 8Hats app rule: the token is bind-only until POST device/bind
     }
     if os_val:
         meta['os'] = os_val
@@ -3490,6 +3447,8 @@ def cmd_link(a):
     if isinstance(pkg, dict) and pkg.get('run_kind') == 'health_check':
         sys.exit('Submit the approved health-check file through Base.')
     if a.check or getattr(a, 'wait', False):
+        _gate(out, 'offer', work=a.work)
+        _checked_file(out)
         rst = _replace_state(out)
         if rst:
             return _replace_wait(a, out, rst)
@@ -3556,7 +3515,7 @@ def cmd_link(a):
             'allowed': f'allowed: the person signed in and clicked Allow, which is their yes to this upload. Run {_cmd(a.work, out, "upload")}',
             'cancelled': 'cancelled: the person clicked Cancel on the page; nothing was sent. ' + OTHER_WAYS,
             'used': 'used: the file was already uploaded with this link. The results: ' +
-                    _result_receipt(r, base)['results_url'],
+                    (_result_receipt(r, base)['results_url'] if state == 'used' else ''),
             'expired': 'expired: the link works for 30 minutes. Run link again if the person still wants to share.'}
         if state in said:
             _print_upload_message(said[state], out)
@@ -3629,7 +3588,7 @@ def _free_limit_message(response):
 
 def report_context(pkg, work, out, receipt=None):
     if receipt is None:
-        receipt = _try_json(Path(out) / UPLOADED_FILE)
+        receipt = saved_receipt(out)
     if not isinstance(receipt, dict) or not _same_origin(receipt.get('results_url'), _app_base()):
         receipt = {}
     return dict(pkg, _handoff_paths=(str(HERE), str(Path(work).resolve()), str(Path(out).resolve())),
@@ -3639,7 +3598,7 @@ def report_context(pkg, work, out, receipt=None):
 def refresh_uploaded_report(out, work):
     """Update the local CTA only. Leave the saved package and checked share bytes unchanged."""
     try:                       # the whole refresh, reads included, never stops a successful upload
-        up = _try_json(out / UPLOADED_FILE)
+        up = saved_receipt(out)
         if isinstance(up, dict):
             (out / HANDOFF_FILE).unlink(missing_ok=True)
         url = up.get('results_url') if isinstance(up, dict) else None
@@ -3734,7 +3693,7 @@ def _upload_by_device(a, out, data, obj):
         return 1
     payload_sha256 = hashlib.sha256(data).hexdigest()
     with _device_upload_lock(out):
-        up = _try_json(out / UPLOADED_FILE)
+        up = saved_receipt(out)
         if isinstance(up, dict):
             res = up.get('results_url') if isinstance(up.get('results_url'), str) else base + '/dashboard/diagnostics'
             refresh_uploaded_report(out, a.work)
@@ -3774,7 +3733,7 @@ def _upload_by_device(a, out, data, obj):
             refresh_uploaded_report(out, a.work)
             import steps
             steps.write_next_steps(out)
-            print('Your detailed report: ' + receipt['results_url'])
+            print('Your results were received. Open the saved result in your 8Hats account: ' + receipt['results_url'])
             return 0
         if (status == 401 and err == 'invalid_machine_proof') or (status == 403 and err == 'machine_binding_mismatch') \
                 or (status == 409 and err == 'bind_required'):
@@ -3846,7 +3805,8 @@ def cmd_upload(a):
     _gate(out, 'offer', work=a.work)
     if upload_hold(a.work):
         sys.exit(UPLOAD_HOLD)
-    up = _try_json(out / UPLOADED_FILE)
+    text, obj = _checked_file(out)
+    up = saved_receipt(out)
     if isinstance(up, dict) and not _link_state(out) and not _device_auth_state(out) and device_route(out):
         res = up.get('results_url') if isinstance(up.get('results_url'), str) else _app_base() + '/dashboard/diagnostics'
         refresh_uploaded_report(out, a.work)
@@ -3869,7 +3829,6 @@ def cmd_upload(a):
                   + _cmd(a.work, out, 'upload', '--after-checking'))
             return 1
         (out / UNCERTAIN_FILE).unlink()     # the person looked: the file is not in their account
-    text, obj = _checked_file(out)
     if use_device:
         return _upload_by_device(a, out, text.encode('utf-8'), obj)
     if not st:
@@ -3980,7 +3939,7 @@ def main(argv):
             p.add_argument('--text-file', help='the same, read from a file')
         if name == 'share-check':
             p.add_argument('--without-names', action='store_true', help=argparse.SUPPRESS)
-            p.add_argument('--preview', action='store_true', help='prepare the exact local preview without sending')
+            p.add_argument('--preview', action='store_true', help='prepare the local preview without sending')
         if name == 'run-report':
             p.add_argument('--preview', action='store_true', help='build the problem report and show it without sending')
         if name in ('prepare', 'collect', 'next'):
@@ -4003,10 +3962,12 @@ def main(argv):
         if name == 'next':
             p.add_argument('--without-names', action='store_true', help=argparse.SUPPRESS)
             p.add_argument('--handoff', action='store_true', help='continue an explicit request to share this existing run')
-            p.add_argument('--language', choices=('en',), help='save the consent language for this run')
+            p.add_argument('--language', choices=('en',), help=argparse.SUPPRESS)
             p.add_argument('--shell', choices=('bash', 'powershell'), help='save the command shell for this run')
             p.add_argument('--json', dest='as_json', action='store_true', help='the step as JSON, for programs')
         if name == 'answer':
+            if sources.LAUNCH:
+                p.add_argument('--path', action='append', help='one folder to add or exclude, repeat for more')
             p.add_argument('--preview', metavar='PREVIEW_ID', help='required preview ID for offer yes')
             p.add_argument('--analysis-preview', help='analysis preview ID printed by next')
             p.add_argument('step')
@@ -4048,23 +4009,20 @@ def main(argv):
             # The rolling scan includes the requested finished dates even across DST.
             # Preview records this wider consent scope using the existing requested_days field.
             a.days = (a.benchmark_days or benchmark_daily.DEFAULT_DAYS) + 2
-    if a.cmd != 'next' and not dev and (a.work is None or a.out is None):     # a shortened command fails loudly
-        import steps
-        work_, out_ = Path(a.work or HERE / 'checkup-work').resolve(), Path(a.out or HERE / 'checkup-out').resolve()
-        sh = shell_for(work_)
-        rest = [x for i, x in enumerate(argv) if x not in ('--work', '--out') and (i == 0 or argv[i - 1] not in ('--work', '--out'))]
-        exact = ' '.join([steps._python(sh), _q(HERE / 'checkup.py', sh)] + [_q(x, sh) for x in rest]
-                         + ['--work', _q(work_, sh), '--out', _q(out_, sh)])
-        sys.exit(f'{a.cmd} needs --work and --out, as next prints them: run the command next printed, exactly. For the usual '
-                 f'folders it is:\n{exact}')
-    a.work = a.work or 'checkup-work'
-    a.out = a.out or 'checkup-out'
+    if not a.work or not a.out:
+        ap.error('Pass separate --work and --out folders outside the plugin.')
+    work_dir, result_dir = Path(a.work).resolve(), Path(a.out).resolve()
+    if work_dir == result_dir or any(folder == HERE or HERE in folder.parents for folder in (work_dir, result_dir)):
+        ap.error('Pass separate --work and --out folders outside the plugin.')
     global SHELL
     work = Path(a.work)
-    lang = getattr(a, 'language', None)
+    a.lang = 'en'
+    lang = 'en' if getattr(a, 'language', None) else None
     shell = getattr(a, 'shell', None) or os.environ.get('DIAGNOSTIC_SHELL', '').lower()
     saved = _try_json(work / RUN_OPTIONS) or {}
     chosen = dict(saved)
+    if 'language' in chosen:
+        chosen['language'] = 'en'
     for key, value, allowed in (('language', lang, ('en',)), ('shell', shell, ('bash', 'powershell'))):
         if value in allowed and (key not in saved or getattr(a, key, None)):
             chosen[key] = value
@@ -4075,7 +4033,15 @@ def main(argv):
     if a.cmd != 'reset' and (getattr(a, 'runner', None) is not None or a.cmd in ('prepare', 'collect')):
         _rr('set_runner', work, getattr(a, 'runner', None), detect_agent() or os.environ.get('DIAGNOSTIC_RUNNER_AGENT'))
     try:
-        return _main(a, ap, work, dev)
+        if not sources.LAUNCH:
+            return _main(a, ap, work, dev)
+        import steps
+        scope = steps.source_scope(a, work, Path(a.out))
+        token = sources.CURRENT.set(scope)
+        try:
+            return _main(a, ap, work, dev)
+        finally:
+            sources.CURRENT.reset(token)
     except (SystemExit, KeyboardInterrupt):
         raise
     except Exception as exc:     # C3: an unexpected crash is recorded by its class (closed table), never its message

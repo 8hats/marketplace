@@ -22,15 +22,17 @@ WORDMARK = '<b class="wordmark">8Hats Lab</b>'
 EXTRA_CSS = ('.wordmark{font-weight:900;font-size:22px;letter-spacing:-.01em;color:var(--ink)}'
              '.dot{display:block;width:72%;aspect-ratio:1;margin:auto;border-radius:50%;background:var(--jade)}'
              '.mint rect.car{fill:var(--amber)}'
-             '.onep{grid-template-columns:1fr}')     # the prompt card's picture column is gone
+             '.onep,.tease .two,.back .two{grid-template-columns:1fr}')     # the prompt card's picture column is gone
 IMG_RE = re.compile(r'<img data-i="([^"]+)" alt="([^"]*)" class="([^"]*)">')
 SVG_CAR = '<image data-i="s-car" '
 
 
 def lock_text():
     """sha256 and name of every kit file this edition ships, in the lock's own format."""
-    names = sorted(p.relative_to(KIT).as_posix() for p in KIT.rglob('*')
-                   if p.is_file() and '__pycache__' not in p.parts and p != LOCK)
+    paths = list(KIT.rglob('*'))
+    if any(p.is_symlink() or not (p.is_dir() or p.is_file()) for p in paths):
+        raise RuntimeError('unexpected entry in report template')
+    names = sorted(p.relative_to(KIT).as_posix() for p in paths if p.is_file() and p != LOCK)
     return ''.join(f'{hashlib.sha256((KIT / n).read_bytes()).hexdigest()}  {n}\n' for n in names)
 
 
@@ -51,20 +53,29 @@ def text_only(body):
     return body
 
 
+def verify_lock():
+    if not LOCK.is_file() or LOCK.is_symlink() or LOCK.read_bytes() != lock_text().encode():
+        raise RuntimeError('the report template differs from template.lock')
+
+
 def short_page(x, slot='', head='', script=''):
     """The kit's short_page interface: x is the input as a dict; slot, head and script are the package's own trusted HTML.
     Returns the page and the parsed figures. Raises data.BadInput."""
-    if not LOCK.is_file() or LOCK.read_text(encoding='utf-8') != lock_text():
-        raise RuntimeError('the report template differs from template.lock')
+    verify_lock()
     import data
     import render
     a = data.parse(x)
     a['share'] = False              # the share card is drawn from pictures: not in this edition
-    body = text_only(render.short(a, slot))
-    css = (KIT / 'template' / 'reports.css').read_text(encoding='utf-8')
+    body = text_only(render.short(a, slot, local=True))
+    # The kit stays pinned. Keep the notice inside the existing privacy paragraph.
+    anchor = '</p><a href="https://8hats.ai/checkup/how-we-count">'
+    if body.count(anchor) != 1:
+        raise RuntimeError('expected one methodology link in the report footer')
+    body = body.replace(anchor, '<br>© 2026 8Hats Lab Inc. All rights reserved.' + anchor)
+    css = (KIT / 'template' / 'reports').with_suffix('.css').read_text(encoding='utf-8')
     js = (KIT / 'template' / 'reports.js').read_text(encoding='utf-8')
     title = html.escape('8Hats AI Executive Checkup · short')
     page = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width,initial-scale=1"><title>{title}</title>{head}<style>{css}{EXTRA_CSS}</style></head>'
-            f'<body>{body}<script>const IMG={{}},CARD=null;{js}initReport(document)</script>{script}</body></html>')
+            f'<body>{body}<script>{js}initReport(document)</script>{script}</body></html>')
     return page, a

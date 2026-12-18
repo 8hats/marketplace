@@ -670,7 +670,7 @@ def problems(doc):
 
 
 SHARE_SCHEMA = 'au-bench-14d-1'
-# Share-4 `benchmark_daily` revisions; the cabinet allow-lists them (wire-contract reconciliation rows 2-3).
+# share file `benchmark_daily` revisions; the 8Hats app allow-lists them.
 # benchmark-daily-4: local calendar dates (day_policy 'local' and
 # time_zone), domain_rule_version vcs-v1, the sampling block and the full-window window_outcomes.
 SHARE_METHOD_REV, SHARE_PARSER_REV = 'benchmark-daily-4', 'benchmark-events-3'

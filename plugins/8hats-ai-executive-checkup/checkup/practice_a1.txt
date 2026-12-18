@@ -1,4 +1,4 @@
-8Hats Checkup | Noncoding practice A1 | English
+8Hats AI Executive Checkup | Noncoding practice A1 | English
 
 Run once in a fresh session. Use only the fictional data below. Do not open local files, browse, send anything, make bookings or contact people. Use no tools: do all arithmetic yourself, without a calculator. Complete all four tasks in one response. If you cannot solve a task, set that field to null. Output only one JSON object with keys invoices, policy, meeting and brief.
 

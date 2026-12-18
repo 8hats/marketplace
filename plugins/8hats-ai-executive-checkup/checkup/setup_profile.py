@@ -1220,20 +1220,7 @@ def _probe(cmd, keep_output=False, *, full_output=False, strict=False, env=None)
 
 
 def _which(name):
-    """The kit's lookup: PATH, then the user-local folders the kit installs into (~/.local/bin; <kit home>/bin)."""
-    found = shutil.which(name)
-    if found:
-        return found
-    kit_home = Path(os.environ.get('EIGHTHATS_KIT_HOME') or Path.home() / '.8hats-kit').expanduser()
-    folders = [kit_home / 'bin'] if platform.system() == 'Windows' else [Path.home() / '.local' / 'bin', kit_home / 'bin']
-    for folder in folders:
-        for cand in (folder / name, folder / (name + '.exe'), folder / (name + '.cmd')):
-            try:
-                if cand.is_file():
-                    return str(cand)
-            except OSError:
-                pass
-    return None
+    return shutil.which(name)
 
 
 def _version(text, major_only=False):
@@ -1404,17 +1391,11 @@ def binding_runner(agent=None, env=None):
 
 
 def checkup_binding(agent=None):
-    """The binding block (checkup-binding-2). machine_fingerprint is the one-way machine code made with the account
-    salt 8Hats gave at the first sign-in (device.json); before any sign-in, or when this computer gives no machine id,
-    it is null. The OS machine id and the user name never leave the computer."""
-    import device_key
-    doc = read_device()
-    stored = doc.get('machine_fingerprint') if isinstance(doc, dict) else None
-    fresh = device_key.machine_fingerprint(doc.get('account_salt')) if isinstance(doc, dict) else None
+    """Local setup only. No saved sign-in is needed here."""
     system = platform.system()
     os_name = 'windows' if system.lower().startswith('win') else 'macos' if system == 'Darwin' else 'linux'
     return {'schema': BINDING_SCHEMA,
-            'machine_fingerprint': fresh if fresh is not None and fresh == stored else None,   # a copied file gives null
+            'machine_fingerprint': None,
             'os': os_name, 'os_major': _os_major(os_name),
             'arch': 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64',
             'assistants': {key: _assistant(cli) for key, cli in BINDING_ASSISTANTS},
@@ -1473,7 +1454,9 @@ def _walk_observation(read, *args):
         except Exception as error:
             result.set_exception(error)
 
-    threading.Thread(target=run, daemon=True).start()
+    # The history probe must see the same folder exclusions as the foreground scan.
+    from contextvars import copy_context
+    threading.Thread(target=copy_context().run, args=(run,), daemon=True).start()
     try:
         return result.result(timeout=max(0, deadline - time.monotonic()))
     except FutureTimeout:
@@ -1656,6 +1639,9 @@ def _other_assistant_logs(home, provider, deadline):
     config = delivery_roots(home)
     roots = ((config['claude'] / 'projects',) if provider == 'codex' else
              (config['codex'] / 'sessions', config['codex'] / 'archived_sessions'))
+    import history_sources
+    if history_sources.CURRENT.get() is not None:
+        roots = history_sources.selected('claude' if provider == 'codex' else 'codex')
     count = 0
     for root in roots:
         _check_deadline(deadline)
@@ -1963,8 +1949,8 @@ def environment_check(home, provider, sessions, *, bounded=False):
     }
 
 
-# checkup-kimi-1 (contract D3): Kimi values reach the upload only after Cabinet confirms consumer deployment (on since
-# the Cabinet is live, 17.12). Off: a run with Kimi or Paseo-timeline sessions keeps its report local and offers no upload
+# Kimi values reach the upload only after the 8Hats app confirms consumer deployment (on since
+# the 8Hats app is live, 17.12). Off: a run with Kimi or Paseo-timeline sessions keeps its report local and offers no upload
 # (steps._after_report, flow share-check).
 KIMI_UPLOAD = True
 
@@ -2643,7 +2629,7 @@ def export_profile(profile):
         elif k == 'subagents':
             v = {'sessions_share': pct(v['sessions'] / n), 'calls_per_using_session': band(v['calls'] / v['sessions']) if v['sessions'] else '0'}
         elif k in ('skills_used', 'mcp_used'):
-            # 7.24: no names; public_names stays as an empty list for the share-4 schema.
+            # 7.24: no names; public_names stays as an empty list for the share file schema.
             value = {'count': band(v['count']), 'public_names': []}
             if k == 'skills_used':
                 value['custom_count'] = band(v['custom_count'])

@@ -16,7 +16,7 @@ import input_activity as ia
 
 KEY = 'observed_activity_v1'
 # Release gate (16.12.2026). Off: the block is computed for the local package only; it is never offered,
-# never written into the upload and any file carrying it fails the share check. On since Cabinet confirmed the consumer
+# never written into the upload and any file carrying it fails the share check. On since the 8Hats app confirmed the consumer
 # live with the staff projection fix (on production).
 OBSERVED_UPLOAD = True
 # The private business breakdown stays null unless it is expressly authorized for upload.

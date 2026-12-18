@@ -8,9 +8,9 @@ REV = 2
 OUTCOMES = frozenset({'result_delivered', 'required_question', 'mixed_required', 'progress', 'other',
                       'optional_offer', 'unknown'})
 ANSWERS = frozenset({'approval_only', 'adds_input', 'unknown'})
-PERMISSION = re.compile(r"(?:shall i|want me to|may i|should i proceed|ready for me to|продолжить)"
+PERMISSION = re.compile(r"(?:shall i|want me to|may i|should i proceed|ready for me to)"
                         r"[^.!?。！？]{0,90}[.!?。！？]?$", re.I)
-OPTIONAL = re.compile(r"(?:if you(?:'d like| want)|optional next step|если хотите)", re.I)
+OPTIONAL = re.compile(r"(?:if you(?:'d like| want)|optional next step)", re.I)
 
 CODEX_OPS = dict(spawn_agent='subagent', send_input='direct', send_message='direct',
                  followup_task='direct', wait_agent='wait', wait='wait')

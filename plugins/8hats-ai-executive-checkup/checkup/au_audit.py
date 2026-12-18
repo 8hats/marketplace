@@ -24,19 +24,16 @@ IDLE_BOUNDARY = 900
 
 NEW_TOPIC = re.compile(
     r'^\s*(?:new (?:task|topic|request)\b|unrelated (?:task|topic|request)\b|(?:switch(?:ing)?|mov(?:e|ing) on) to\b|'
-    r'(?:separately|scope expansion|separate (?:task|request|topic))\s*[:,]|'
-    r'нов(?:ая задача|ая тема|ое поручение)\b|отдельн(?:о|ая задача)\s*[:,])', re.I)
+    r'(?:separately|scope expansion|separate (?:task|request|topic))\s*[:,])', re.I)
 CORRECTION = re.compile(
     r'^\s*(?:(?:please\s+)?(?:fix|correct|redo|rework)\b|bug\s*[:：]|'
-    r'(?:this|it|that)\s+(?:still\s+)?(?:fails|is (?:wrong|broken)|doesn.t work)\b|'
-    r'исправ(?:ь|ьте|ить)\b|переделай\b|не работает\b|ошибка\s*[:：])', re.I)
+    r'(?:this|it|that)\s+(?:still\s+)?(?:fails|is (?:wrong|broken)|doesn.t work)\b)', re.I)
 DONE = re.compile(
-    r'^\s*(?:done|fixed|completed|finished|implemented|готово|исправлено|выполнено)'
+    r'^\s*(?:done|fixed|completed|finished|implemented)'
     r'(?=\s*(?:[,.!:;—–]|$))', re.I | re.M)
 PROOF = re.compile(
     r'^\s*(?:(?:all\s+)?(?:tests|checks)\s+(?:passed|are passing)|'
-    r'\d+\s+passed\b|(?:pytest|check|test)\s+exit(?: code)?\s*[=:]?\s*0\b|'
-    r'тесты прошли\b)', re.I | re.M)
+    r'\d+\s+passed\b|(?:pytest|check|test)\s+exit(?: code)?\s*[=:]?\s*0\b)', re.I | re.M)
 REVIEW = re.compile(
     r'\b(claude|anthropic|codex|openai|chatgpt|gemini|google|antigravity)\s+'
     r'(?:(?:independently\s+)?(?:reviewed|verified|confirmed|cross-checked|checked)\b|'

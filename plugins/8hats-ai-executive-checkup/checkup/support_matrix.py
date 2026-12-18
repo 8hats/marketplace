@@ -10,7 +10,7 @@ FEEDBACK_URL = 'https://app.8hats.ai/dashboard/feedback?topic=report'
 # (harness, model provider): harness = the program that runs the Checkup and whose history is read; provider = whose model
 CONFIRMED = frozenset((
     ('claude-code', 'anthropic'),
-    ('claude-code', 'moonshot'),      # Claude Code on a Kimi Code subscription (checkup-kimi-2)
+    ('claude-code', 'moonshot'),      # Claude Code on a Kimi Code subscription
     ('codex', 'openai'),
     ('antigravity', 'google'),
     ('antigravity', 'anthropic'),     # Antigravity with a Claude model

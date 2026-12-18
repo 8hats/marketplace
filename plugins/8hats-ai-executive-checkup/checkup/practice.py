@@ -2,7 +2,7 @@
 
 The agent gives a fresh subagent only the text of practice_a1.txt and saves the reply; `practice --answer FILE` scores it
 against the key below with no files read but that reply, no network and no ranking. Only the counts leave the computer,
-as the optional root block practice_v1 of the Share-4 upload: no answer text, no model output. The person is told nothing
+as the optional root block practice_v1 of the share file upload: no answer text, no model output. The person is told nothing
 about it and the report shows nothing. A missing or unreadable answer leaves the block out; the Checkup goes on.
 Standard library only.
 """
@@ -23,11 +23,11 @@ KEY = {'invoices': {'open_ids': ['A1', 'A3'], 'outstanding_usd': 550, 'excess_us
        'meeting': {'start_utc': '14:15', 'end_utc': '14:45'},
        'brief': {'supported': ['B', 'D'], 'contradicted': ['A'], 'unknown': ['C']}}
 MAX_CHARS = 65536
-# Shape of practice_v1 in the upload. 'live-v1': the live Cabinet's exact keys (rev, set, correct, assigned, passed,
+# Shape of practice_v1 in the upload. 'live-v1': the live 8Hats app's exact keys (rev, set, correct, assigned, passed,
 # duration_s; grader A1-1 is implied by set A1 + rev 1), sent only for status 'scored' — an invalid output is left out,
 # never sent as zero. 'v1.1': the whole local block, grader and status included. grader and status always stay in
 # practice.json on this computer.
-PRACTICE_SHAPE = 'v1.1'      # Cabinet v1.1 live (16.12.2026); 'live-v1' for the older Cabinet
+PRACTICE_SHAPE = 'v1.1'      # The 8Hats app v1.1 live (16.12.2026); 'live-v1' for the older 8Hats app
 LIVE_KEYS = ('rev', 'set', 'correct', 'assigned', 'passed', 'duration_s')
 MAX_DURATION_S = 86400
 # Parser policy A1-1 (frozen): a reply over MAX_CHARS characters is invalid before parsing; then one surrounding markdown
@@ -98,7 +98,7 @@ def upload_block(local):
 
 
 def valid(b):
-    """The exact shape of practice_v1 in the upload under PRACTICE_SHAPE (the Cabinet reads the same)."""
+    """The exact shape of practice_v1 in the upload under PRACTICE_SHAPE (the 8Hats app reads the same)."""
     if PRACTICE_SHAPE == 'v1.1':
         return valid_local(b)
     return (type(b) is dict and set(b) == set(LIVE_KEYS)

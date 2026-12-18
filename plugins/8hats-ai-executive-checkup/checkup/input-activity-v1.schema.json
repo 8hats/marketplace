@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Checkup input_activity_v1 (rev 1): aggregate activity counts per request",
-  "description": "Optional root block of the Share-4 upload. Numbers and nulls only: no content, dates, names, ids or file paths. Structural shape only; cross-field invariants (sums, histogram totals, medians, week sums) are enforced by input_activity.valid and the Cabinet validator input-activity.ts.",
+  "description": "Optional root block of the results upload. Numbers and nulls only: no content, dates, names, ids or file paths. Structural shape only; cross-field invariants (sums, histogram totals, medians, week sums) are enforced by input_activity.valid and the Cabinet validator input-activity.ts.",
   "$defs": {
     "count": {
       "type": "integer",

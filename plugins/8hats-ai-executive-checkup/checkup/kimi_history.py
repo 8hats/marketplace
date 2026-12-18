@@ -1,4 +1,4 @@
-"""Kimi Code CLI history (checkup-kimi-1): discovery and one normalised stream per session.
+"""Kimi Code CLI history: discovery and one normalised stream per session.
 
 Two stores, both written by Kimi's own CLI, whether it runs in a terminal or under Paseo over ACP:
 - Kimi Code (current): $KIMI_CODE_HOME, default ~/.kimi-code; sessions/<workspace>/<session>/agents/main/wire.jsonl.
@@ -90,7 +90,14 @@ def log_files(home, errors=None, environ=None):
         if errors is not None:
             errors.append(str(folder))
 
-    for store, root in roots(home, environ):
+    import history_sources
+    doc = history_sources.CURRENT.get()
+    stores = roots(home, environ)
+    if doc is not None:
+        selected = history_sources.selected('kimi')
+        stores = {(r['store'], Path(r['root'])): None for r in doc['rows']
+                  if r['provider'] == 'kimi' and Path(r['path']) in selected}
+    for store, root in stores:
         if root.is_symlink():
             continue
         if store == CODE:
@@ -102,8 +109,11 @@ def log_files(home, errors=None, environ=None):
                     elif _has_files(session):
                         unsupported(session)
         else:
-            folders = [s for w in _dirs(root / 'sessions', failed) for s in _dirs(w, failed)]
-            folders += _dirs(root / 'imported_sessions', failed)
+            folders = []
+            if doc is None or root / 'sessions' in selected:
+                folders = [s for w in _dirs(root / 'sessions', failed) for s in _dirs(w, failed)]
+            if doc is None or root / 'imported_sessions' in selected:
+                folders += _dirs(root / 'imported_sessions', failed)
             for session in folders:
                 wire = session / 'wire.jsonl'
                 if _regular(wire):
@@ -219,6 +229,7 @@ def records(lines):
             t, kind, p = _stamp(d.get('timestamp'), 's'), env['type'], env.get('payload')
             p = p if isinstance(p, dict) else {}
             if t is None:
+                unknown += 1
                 continue
             if kind in ('TurnBegin', 'SteerInput'):
                 out.append({'kind': 'input', 'time': t, 'text': _text(p.get('user_input')), 'visible': None})
@@ -259,6 +270,7 @@ def records(lines):
         known += 1
         t = _stamp(d.get('time'), 'ms')
         if t is None:
+            unknown += 1
             continue
         if kind in ('turn.prompt', 'turn.steer'):
             turn_records = True
@@ -274,7 +286,11 @@ def records(lines):
             role = m.get('role')
             if role == 'assistant':
                 mid = m.get('id') if isinstance(m.get('id'), str) and m.get('id') else None
-                calls = [c for c in (_call(x, i, len(out)) for i, x in enumerate(m.get('toolCalls') or ())) if c]
+                tools = m.get('toolCalls') or []
+                if not isinstance(tools, list):
+                    unknown += 1
+                    tools = []
+                calls = [c for c in (_call(x, i, len(out)) for i, x in enumerate(tools)) if c]
                 row = {'kind': 'reply', 'time': t, 'id': mid, 'text': _text(m.get('content')), 'calls': calls,
                        'usage': usage(m.get('usage'))}
                 if mid and mid in replies:                       # the same message written again (retry, repair): once

@@ -34,9 +34,8 @@ REPEAT_MIN_WORDS = 8
 SHORT_BRIEF_LIMIT = 15
 WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
 PARAGRAPHS = re.compile(r'\n[^\S\n]*\n')
-ASSENTS = frozenset({'yes', 'ok', 'okay', 'go', 'sure', 'yep', 'да', 'ок', 'окей', 'ага'})
-NUDGES = frozenset({'ну что', 'статус', 'ты закончил', 'ты закончила', 'есть новости', 'продолжай',
-                    'any update', 'any updates', 'status', 'are you done', 'did you finish', 'continue'})
+ASSENTS = frozenset({'yes', 'ok', 'okay', 'go', 'sure', 'yep'})
+NUDGES = frozenset({'any update', 'any updates', 'status', 'are you done', 'did you finish', 'continue'})
 
 REPEAT = 'repeated text — not proof that you had to explain again; a template pasted into two works also counts'
 SHORT = 'short new tasks explicitly accepted without a send-back before the next task; silence is not acceptance'
@@ -71,7 +70,9 @@ class LogEvidence:
         self.seen_ids = set()
         self.trace = au_trace.Trace(provider)
         self.rows = []
+        self.parsed = self.line = 0
         self.dropped_lines = 0
+        self.truncated_tail_lines = 0     # 7.25: a live file's unfinished last line (skipped, counted, never a drop)
 
     def feed(self, row, event, stamp=None):
         kind = row.get('type')
@@ -159,25 +160,6 @@ class LogEvidence:
         return {'covered': self.covered, 'handoffs': sorted(set(
                     [positions[i] for i in self.calls] + [a[0] for a in trace['work']])),
                 'trace': trace, 'review': self.trace.review.signals, 'activity': sorted((pos, at) for pos, values in stamps.items() for at in values)}
-
-
-def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_json=False, event_window=None):
-    if evidence is None or not raw.strip() or (malformed_json and not raw.endswith(b'\n')):
-        return
-    if timestamp is None:
-        # A damaged record can still have an intact timestamp field.
-        match = re.search(rb'"timestamp"\s*:\s*"([^"\\]+)"', raw)
-        if match:
-            from diagnose import event_timestamp, ts
-            parse = event_timestamp if event_window else ts
-            timestamp = parse(match[1].decode('ascii', errors='replace'))
-    if event_window:
-        event_window.observe(timestamp)
-        in_window = event_window.contains(timestamp)
-    else:
-        in_window = timestamp is None or lo <= timestamp < hi
-    if in_window:
-        evidence.dropped_lines += 1
 
 
 def _claude_owner_row(row):

@@ -7,14 +7,16 @@ MAKERS = ['Anthropic', 'OpenAI', 'Google', 'Moonshot AI']
 REASONS = {'no_activity', 'partial_history', 'no_business_work', 'counts_disagree', 'not_read'}
 PROVIDERS = ['OpenAI', 'Anthropic', 'Google', 'Unidentified']
 # The button text to the detailed report. A fixed list, so a name can never reach a page through it.
-LABELS = ['Open detailed report', 'Get detailed report', 'Preview detailed report', 'Open your detailed report', 'Open your 8Hats Lab reports', 'Open Reports']
+LABELS = ['Open detailed report', 'Preview sharing', 'Preview detailed report', 'Open saved result', 'Open your 8Hats Lab reports', 'Open Reports']
 # The only places a report links to for the detailed report. Nothing in the address is free text: the one variable part is a result's UUID.
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 ROUTE = rf'/sample-report|/dashboard\?added=link|/dashboard/diagnostics(?:\?result=(?:latest|{UUID})|\?from=diagnostic-memo#upload-diagnostic)?'
 INTERFACES = ['Paseo', 'Claude Code', 'Codex', 'Antigravity']
 REQUIRED = {'format', 'illustrative', 'interface', 'providers', 'chats', 'scope', 'input_activity_v1', 'five_plus_minutes',
             'daily_session_minutes', 'runs', 'domain_slices', 'business_flags', 'business_quality', 'message_sampling'}
-OPTIONAL = {'provider_minutes', 'launches', 'groups_without_category', 'detailed_href', '_note'}
+# Counts for the reference part of the detailed report. Every one is optional in both inputs: null or left out reads Not measured.
+EXTRA = ['tool_attempts', 'tool_minutes', 'peak_minutes', 'engineering_done']
+OPTIONAL = {'provider_minutes', 'launches', 'groups_without_category', 'detailed_href', '_note', *EXTRA}
 
 
 class BadInput(Exception):
@@ -57,7 +59,8 @@ def pause(x, where):
     long = [(m, n) for m, n in h if m >= 10]
     return dict(starts=x['starts'], active=x['active'], mean=x['active'] / x['starts'], median=mid / 2, calls=x['calls'], mcalls=x['median_calls_x2'] / 2,
                 nocalls=x['no_calls'], long=sum(n for _, n in long), longmin=sum(m * n for m, n in long),
-                bins=[sum(n for m, n in h if a <= m < b) for a, b in ((0, 1), (1, 3), (3, 5), (5, 10), (10, 10 ** 9))])
+                bins=[sum(n for m, n in h if a <= m < b) for a, b in ((0, 1), (1, 3), (3, 5), (5, 10), (10, 10 ** 9))],
+                bands=[sum(n for m, n in h if a <= m < b) for a, b in ((0, 1), (1, 3), (3, 10), (10, 30), (30, 10 ** 9))])  # the same bands as runs.buckets
 
 
 def check_window(w, where):
@@ -105,6 +108,28 @@ def launches_block(la):
     return la
 
 
+def tool_attempts_block(v, pauses):
+    need(is_count(v) and all(v >= g['calls'] for g in pauses if g and g['calls'] is not None), 'tool_attempts: every recorded tool attempt, at least as many as the ones linked to input')
+    return v
+
+
+def tool_minutes_block(v):
+    counts(v, ['total', 'two_plus'], 'tool_minutes')
+    need(v['two_plus'] <= v['total'] <= 20160, 'tool_minutes: two_plus cannot be larger than total')
+    return v
+
+
+def peak_minutes_block(v, w):
+    need(is_count(v) and 1 <= v <= (w['overlap'] if w['peak'] > 1 else w['occupied']), 'peak_minutes: minutes at the busiest level, at least one and within the active minutes')
+    return v
+
+
+def engineering_done_block(v):
+    counts(v, ['messages', 'no_proof'], 'engineering_done')
+    need(v['no_proof'] <= v['messages'], 'engineering_done: no_proof cannot be larger than messages')
+    return v
+
+
 def load_short(x, named_other=False):
     """The short report alone. Any main number may be missing, with a reason code; the page then says Not measured."""
     keys(x, ['format', 'illustrative', 'interface', 'harnesses', 'providers', 'chats', 'setup', 'partial_history', 'activity', 'power', 'usage', 'output', 'detailed', 'driver_allowed', 'show_multiplier'], 'input')
@@ -141,7 +166,6 @@ def load_short(x, named_other=False):
             got[k] = o
     need(not got['power'] or w and got['power']['value'] == w[3], 'power.value must equal activity.window.peak')
     need(not got['usage'] or w and got['usage']['session_minutes'] == w[0], 'usage.session_minutes must equal activity.window.session_minutes')
-    need(not (partial and got['usage']), 'usage: with a partial history give the reason partial_history, a daily average would mislead')
     o = got['output'] or dict(value=None, read=None, eligible=None, business_groups=None, without_category=None)
     need(all(o[k] is None or is_count(o[k]) for k in o), 'output: whole numbers or null')
     need((o['read'] is None) == (o['eligible'] is None) and (o['read'] is None or 0 < o['read'] <= o['eligible']), 'output: read and eligible go together, and read cannot be larger')
@@ -162,11 +186,11 @@ def load_short(x, named_other=False):
     return dict(ex=x['illustrative'], setup=setup, chats=x['chats'], peak=got['power'] and w[3], avg=None if t is None else (20 * t + 840) // 1680 / 10, hours=None if t is None else t / 840,
                 daily=None if t is None else per_day(t), claims=o['value'], fallback=o['without_category'], biz=o['business_groups'], read=o['read'], eligible=o['eligible'],
                 why={k: x[k].get('reason') for k in got}, partial=partial, pairs=su['pairs'] if su['status'] == 'untested' else None, untested=su['status'] == 'untested', driver=d,
-                share=not partial and su['status'] != 'untested' and bool(t) and bool(got['power']), href=href, label=label, only_short=True, mult=x['show_multiplier'])
+                share=not partial and su['status'] != 'untested' and bool(t) and bool(got['power']), href=href, label=label, only_short=True, mult=x['show_multiplier'], all_read=x['driver_allowed'])
 
 
 SHORT_FIELDS = ['format', 'illustrative', 'interface', 'harnesses', 'providers', 'chats', 'setup', 'partial_history', 'activity', 'power', 'usage', 'output', 'detailed', 'driver_allowed', 'show_multiplier']
-BLOCKS = ['g10', 'g30', 'g60', 'five_plus_minutes', 'daily_session_minutes', 'runs', 'provider_minutes', 'launches', 'task_groups', 'sent_back', 'no_proof', 'business_flags', 'business_quality', 'message_sampling']
+BLOCKS = ['g10', 'g30', 'g60', 'five_plus_minutes', 'daily_session_minutes', 'runs', 'provider_minutes', 'launches', 'task_groups', 'sent_back', 'no_proof', 'business_flags', 'business_quality', 'message_sampling'] + EXTRA
 
 
 def load_detailed(x):
@@ -203,7 +227,9 @@ def load_detailed(x):
     why, got = {}, {}
 
     def block(k, check):
-        v = bl.get(k, {'reason': 'not_read'})
+        v = bl.get(k)
+        if v is None:  # null and left out are the same: nobody measured it
+            v = {'reason': 'not_read'}
         if isinstance(v, dict) and set(v) == {'reason'}:
             need(v['reason'] in REASONS, f'blocks.{k}.reason: one of {sorted(REASONS)}')
             why[k], got[k] = v['reason'], None
@@ -275,8 +301,17 @@ def load_detailed(x):
         need(a['read'] is None or (a['read'], a['eligible']) == (v['read'], v['eligible']), 'message_sampling differs from output')
         return v
 
+    def attempts(v):
+        return tool_attempts_block(v, [got[k] for k in ('g10', 'g30', 'g60')])
+
+    def busiest(v):
+        seen(w)
+        seen(a['peak'])
+        return peak_minutes_block(v, w)
+
     for k, check in (('five_plus_minutes', five), ('daily_session_minutes', days), ('runs', runs_block), ('provider_minutes', minutes), ('launches', launches_block), ('task_groups', groups),
-                     ('sent_back', sent), ('no_proof', proof), ('business_flags', flagged), ('business_quality', quality_block), ('message_sampling', sampled)):
+                     ('sent_back', sent), ('no_proof', proof), ('business_flags', flagged), ('business_quality', quality_block), ('message_sampling', sampled),
+                     ('tool_attempts', attempts), ('tool_minutes', tool_minutes_block), ('peak_minutes', busiest), ('engineering_done', engineering_done_block)):
         block(k, check)
     g, r, ms = got['task_groups'], got['runs'], got['message_sampling']
     if g and a['biz'] is None:
@@ -289,7 +324,7 @@ def load_detailed(x):
     a.update(only_short=False, total=t, clock=w and w['occupied'], overlap=o, five=got['five_plus_minutes'], best=got['daily_session_minutes'] and max(got['daily_session_minutes']),
              proof=got['no_proof'], eng=g and g['engineering'], tasks=g and g['all'], sb=got['sent_back'], flags=got['business_flags'] and [got['business_flags'][k] for k in FLAGS],
              q=got['business_quality'], unread=ms and ms['unreadable_tasks'], runs=r and r[0]['count'], p50=r and r[0]['p50_seconds'] / 60, p90=r and r[0]['p90_seconds'] / 60, buckets=r and r[1],
-             minutes=got['provider_minutes'], spawns=got['launches'] and [got['launches'][k] for k in ('attempts', 'chats', 'largest_chat')], pause={k: got[f'g{k}'] for k in (10, 30, 60) if got[f'g{k}']})
+             minutes=got['provider_minutes'], spawns=got['launches'] and [got['launches'][k] for k in ('attempts', 'chats', 'largest_chat')], pause={k: got[f'g{k}'] for k in (10, 30, 60) if got[f'g{k}']}, **{k: got[k] for k in EXTRA})
     return a
 
 
@@ -301,8 +336,87 @@ def load(path):
     return parse(x)
 
 
+def valid_activity_v2(v):
+    """The extension is optional. A contradiction drops the entire extension."""
+    def closed(obj, fields):
+        return type(obj) is dict and obj.keys() == set(fields.split())
+
+    def safe(n):
+        return is_count(n) and n <= 2**53 - 1
+
+    if not closed(v, 'method_rev scope_rev window_days readers activity_coverage chat_coverage activity jobs_coverage jobs'):
+        return False
+    if (v['method_rev'] != 'stage1-stream-job-v2' or v['scope_rev'] != 'confirmed-roots-claude-codex-v1'
+            or not safe(v['window_days']) or v['window_days'] != 14
+            or v['readers'] not in (['claude-code'], ['codex'], ['claude-code', 'codex'])):
+        return False
+    ac, cc, jc = v['activity_coverage'], v['chat_coverage'], v['jobs_coverage']
+    if any(c not in ('complete', 'partial', 'unavailable') for c in (ac, cc, jc)):
+        return False
+    a, j = v['activity'], v['jobs']
+    if ac == 'unavailable':
+        if a is not None or cc != 'unavailable':
+            return False
+    else:
+        if not closed(a, 'agent_minutes occupied_minutes peak_agents peak_user_chats sdk_minutes sdk_unknown_minutes '
+                         'human_origin_minutes automation_origin_minutes origin_unknown_minutes identity_conflicts'):
+            return False
+        if not all(safe(n) for k, n in a.items() if k != 'peak_user_chats'):
+            return False
+        t, o, p, c = a['agent_minutes'], a['occupied_minutes'], a['peak_agents'], a['peak_user_chats']
+        if not (t == o == p == 0 or (1 <= o <= 20221 and p >= 1 and o + p - 1 <= t <= o * p)):
+            return False
+        human = a['human_origin_minutes']
+        if (c is None) != (cc == 'unavailable'):
+            return False
+        if c is not None and (not safe(c) or c > min(p, human) or (c == 0 and cc != 'complete')):
+            return False
+        if human and not c:
+            return False
+        if cc == 'complete' and (ac != 'complete' or a['origin_unknown_minutes']):
+            return False
+        if (a['sdk_minutes'] + a['sdk_unknown_minutes'] > t
+                or a['human_origin_minutes'] + a['automation_origin_minutes'] + a['origin_unknown_minutes'] != t
+                or (ac == 'complete' and a['identity_conflicts'])):
+            return False
+    if jc == 'unavailable':
+        return j is None
+    if not closed(j, 'unique_business_jobs_claimed checked_business_jobs accepted_business_jobs business_claim_messages '
+                     'unresolved_business_claims eligible_items labelled_items jobs_sampled'):
+        return False
+    if not all(safe(n) for k, n in j.items() if k not in ('eligible_items', 'labelled_items', 'jobs_sampled')):
+        return False
+    u, b, r = j['unique_business_jobs_claimed'], j['checked_business_jobs'], j['unresolved_business_claims']
+    if u > b or j['accepted_business_jobs'] > b or u + r > j['business_claim_messages']:
+        return False
+    e, l, sampled = j['eligible_items'], j['labelled_items'], j['jobs_sampled']
+    if sampled is not None and type(sampled) is not bool:
+        return False
+    if e is None and l is None:
+        if sampled is not None:
+            return False
+    else:
+        if not safe(e) or not safe(l) or l > e or sampled != (l < e):
+            return False
+        # With no labels and no independent job or claim evidence, jobs must be unavailable.
+        if e and not l and not b and not j['business_claim_messages']:
+            return False
+    return jc != 'complete' or (e is not None and l == e and sampled is False and not r)
+
+
 def parse(x):
     need(isinstance(x, dict), 'an object is expected')
+    fields = x.copy()
+    v = fields.pop('agent_activity_v2', None)
+    a = parse_charts(fields)
+    # The approved driver, reference and social labels use incompatible units.
+    a.update(driver=None, mult=False, share=False)
+    if valid_activity_v2(v):
+        a['agent_activity_v2'] = v
+    return a
+
+
+def parse_charts(x):
     if x.get('format') == 'checkup-short-input-v1':
         return load_short(x)
     if x.get('format') == 'checkup-detailed-input-v1':
@@ -363,6 +477,11 @@ def parse(x):
     nc = x.get('groups_without_category')
     need(nc is None or is_count(nc) and nc <= bu, 'groups_without_category: a whole number no larger than the business groups')
 
+    extra = {k: x.get(k) for k in EXTRA}
+    for k, check in (('tool_attempts', lambda v: tool_attempts_block(v, ps.values())), ('tool_minutes', tool_minutes_block), ('peak_minutes', lambda v: peak_minutes_block(v, w)), ('engineering_done', engineering_done_block)):
+        if extra[k] is not None:
+            check(extra[k])
+
     dh = x.get('detailed_href', 'detailed.html')
     need(isinstance(dh, str) and re.fullmatch(rf'detailed\.html|/sample-report|/dashboard/diagnostics\?result={UUID}', dh), 'detailed_href: detailed.html, /sample-report or /dashboard/diagnostics?result=UUID')
     return dict(ex=x['illustrative'], setup=[('AI interface', x['interface']), ('AI providers', ' · '.join(pv))], why={}, partial=False, untested=False, share=True, href=dh, label='Open detailed report', only_short=False, mult=True,
@@ -370,4 +489,4 @@ def parse(x):
                 five=five, best=max(days), claims=d['business']['no_proof']['d'], proof=d['business']['no_proof']['n'], biz=bu, eng=en, tasks=al, sb=sb,
                 flags=[fl[k] for k in FLAGS], q=q, fallback=nc, read=ms['read'], eligible=ms['eligible'], unread=ms['unreadable_tasks'], p50=r['p50_seconds'] / 60,
                 p90=r['p90_seconds'] / 60, runs=r['count'], buckets=b, minutes=pm, spawns=la and [la['attempts'], la['chats'], la['largest_chat']], pause=ps,
-                driver=driver(ia, sc))
+                driver=driver(ia, sc), all_read=True, **extra)

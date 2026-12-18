@@ -1,4 +1,4 @@
-"""Closed structural telemetry for the local report and Share-4 v3.2."""
+"""Closed structural telemetry for the local report and share file."""
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import date, datetime
@@ -9,8 +9,8 @@ import re
 
 LEGACY_SCHEMA = 'au-raw-skeleton-1'
 SCHEMA = 'au-raw-skeleton-2'
-# kimi (checkup-kimi-1): the observed_activity_v1 family key. FAMILIES are the values a session or task row may carry;
-# PROVIDERS are the fixed breakdown keys on the wire; kimi since the checkup-kimi-1 gate opened (the Cabinet has deployed it).
+# kimi: the observed_activity_v1 family key. FAMILIES are the values a session or task row may carry;
+# PROVIDERS are the fixed breakdown keys on the wire; kimi since the 8Hats app accepts it.
 PROVIDERS = ('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'other')
 FAMILIES = ('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'other')
 CLASSES = ('read', 'edit', 'bash', 'search', 'subagent', 'mcp', 'other')
@@ -82,6 +82,8 @@ def stage(sessions, items, starts, tz):
             'lines_deleted': int(counter['removed']) if numeric(counter.get('removed')) else None,
             'files_touched': counter.get('structural_files_touched'), 'aborted_turns': counter.get('structural_aborted'),
         })
+        if session.get('unlinked_job_root'):
+            staged[-1]['unlinked_job_root'] = True
     return staged
 
 
@@ -241,7 +243,7 @@ def active_minutes(events):
     return round(active_seconds(events) / 60, 1)
 
 
-def document(state, labels, *, domain_tasks=None, coverage=None):
+def document(state, labels, *, domain_tasks=None, coverage=None, jobs=None):
     from au_domain import classify_domain
     from au_share import screen
     from au_signs import _task_pauses, _exchange
@@ -273,6 +275,12 @@ def document(state, labels, *, domain_tasks=None, coverage=None):
         sure = set(staged.get('confirmed_humans', ()))
         unresolved = any(labels.get(flags[0], {}).get('author') is None and pos not in sure for pos, flags in own.items())
         human_turns = None if unresolved else len(own)
+        if jobs is not None:
+            for pos, flags in own.items():
+                if pos in sure or labels.get(flags[0], {}).get('author') == 'person':
+                    jobs.human_inputs += 1
+                else:
+                    jobs.unknown_inputs += 1
         included = {pos for pos, event in enumerate(rows) if pos in own or (event[1] == 'agent' and pos not in ignored)}
         rows_own = [event for pos, event in enumerate(rows) if pos in included]
         if not rows_own:
@@ -336,6 +344,8 @@ def document(state, labels, *, domain_tasks=None, coverage=None):
             kinds[estimated_kind(begin, end, confirmed, timeline, calls, call_times)] += 1
         evidence = state.get('au_evidence', ())
         source = evidence[i] if i < len(evidence) else {}
+        if jobs is not None:
+            pending = {flags[0] for flags in own.values()} | {staged['terminal']}
         for j, (group, following) in enumerate(task_groups(own, labels, omitted)):
             begin = group[0][0]
             counted = not (j == 0 and group[0][2]['kind'] != 'new_task' and any(pos < begin for pos in estimated))
@@ -357,6 +367,13 @@ def document(state, labels, *, domain_tasks=None, coverage=None):
                 domain = classify_domain([label for _, _, label in group], task['task_kind'],
                                          evidence=task_kind(selected_calls))
                 replies = {lab['kind'] for _, _, lab in group[1:]}
+                if jobs is not None:
+                    # The reader clips to the requested window before staging. Only replies in this group
+                    # supply claims, including the last reply labelled on the following opener.
+                    pending.difference_update(own[pos][0] for pos, _, _ in group[1:])
+                    pending.discard(staged['terminal'] if following is None else own[following][0])
+                    root_index = None if staged.get('unlinked_job_root') else i
+                    jobs.group(root_index, group, proofs, domain, 'accept' in replies)
                 claimed = after_claim = False
                 for j, (_, _, lab) in enumerate(group):   # a label's claims_done is about the agent reply after it
                     after_claim |= claimed and j > 0 and lab['kind'] in ('sent_back', 'took_over')
@@ -370,6 +387,12 @@ def document(state, labels, *, domain_tasks=None, coverage=None):
             tasks.append(task)
             if counted:
                 kinds[task['task_kind']] += 1
+        if jobs is not None:
+            # No eligible opener before this reply (for example across a sampling gap).
+            # The following user's request cannot tell us the domain of that earlier reply.
+            for key in pending:
+                if labels.get(key, {}).get('claims_done') is True:
+                    jobs.observe(None, None, 1)
     for item in state['items']:
         if item['id'] not in labels:
             continue

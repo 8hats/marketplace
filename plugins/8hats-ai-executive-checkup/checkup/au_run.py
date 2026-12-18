@@ -127,7 +127,7 @@ def add_results(pkg, state, labels, answers):
 
 
 def share_v3(a, flow):
-    """Emit an explicit cabinet-test preview without touching the v2 export."""
+    """Emit an explicit account-test preview without touching the v2 export."""
     out = flow.Path(a.out).resolve()
     flow._gate(out, 'consent', work=a.work)
     pkg = flow._try_json(out / 'diagnostic-package.json') or {}
@@ -174,7 +174,8 @@ def _rating(value):
 
 def clean(work, out, state, answers, answers_file):
     """Once the memo is written, keep no staged AU readings or ratings in the run files."""
-    if 'au_evidence' in state or 'au_evidence' in state.get('benchmark_boundary', {}):
+    if 'activity_review' in state or 'au_evidence' in state or 'au_evidence' in state.get('benchmark_boundary', {}):
+        state.pop('activity_review', None)
         state.pop('au_evidence', None)
         state.get('benchmark_boundary', {}).pop('au_evidence', None)
         (work / 'state.json').write_text(json.dumps(state), encoding='utf-8')

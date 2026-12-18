@@ -1,4 +1,4 @@
-"""8Hats Checkup: the command a person's AI agent runs, for example `python3 checkup.py next`.
+"""8Hats AI Executive Checkup: the command a person's AI agent runs, for example `python3 checkup.py next`.
 
 The steps are in AGENT-INSTRUCTIONS.md. The code lives in diagnose.py and the modules next to it; this file only starts it.
 """

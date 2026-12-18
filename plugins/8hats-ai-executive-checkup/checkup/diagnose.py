@@ -16,8 +16,10 @@ import argparse, datetime as dt, errno, glob, hashlib, html, json, math, os, ran
 from pathlib import Path
 
 import au_signs
+import history_sources as sources
 
 from measurement_window import EventWindow, event_timestamp
+import agent_activity
 
 HERE = Path(__file__).resolve().parent
 MEMO_LANGS = ('en', 'ru')              # the languages the memo code can write
@@ -35,7 +37,7 @@ SKIP = ('<command-name>', '<local-command', 'Caveat:', '<task-notification>', '[
         'This session is being continued', '<environment_context>', '<user_instructions>', '# AGENTS.md', '<turn_aborted>',
         '<user_shell_command>', '<system-reminder>', '<permissions instructions>', '<skill>', '<paseo-system>')
 INTERACTIVE_CLAUDE = {None, 'cli', 'claude-vscode', 'claude-desktop', 'claude-jetbrains'}
-INTERACTIVE_CODEX = {None, 'codex_cli_rs', 'codex_vscode', 'codex-tui'}
+INTERACTIVE_CODEX = {None, 'codex_cli_rs', 'codex_vscode', 'codex-tui', 'Codex Desktop'}
 CODEX_AUTOMATION_ORIGINATORS = ('codex_exec', 'exec')
 # Claude sessions run through the Agent SDK (Paseo and similar hosts) carry these; one-prompt `claude -p` runs do too,
 # so with --include-sdk only sessions with at least two person turns count, and agents' relays are filtered by author.
@@ -132,35 +134,112 @@ def person_text(s):
     return s.strip() if isinstance(s, str) and s.strip() and not is_automated_turn(s) else None
 
 
-def read_claude(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None):
+class _ReadHealth:
+    """One source file, including preview reads where no text or trace is retained."""
+    parsed = dropped_lines = truncated_tail_lines = 0
+    line = 0
+    partial = False
+
+
+def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_json=False, event_window=None):
+    if (malformed_json and evidence.parsed and not raw.endswith(b'\n')
+            and raw.lstrip().startswith(b'{')):
+        # 7.25: the file is being written; its unfinished last line is skipped and counted
+        # as a warning, never a dropped line, and never makes the file, session or harness partial.
+        evidence.truncated_tail_lines += 1
+        return
+    if timestamp is None:
+        # A damaged record can still have an intact timestamp field.
+        match = re.search(rb'"timestamp"\s*:\s*"([^"\\]+)"', raw)
+        if match:
+            parse = event_timestamp if event_window else ts
+            timestamp = parse(match[1].decode('ascii', errors='replace'))
+    if event_window:
+        if timestamp is None:
+            evidence.partial = True
+        event_window.observe(timestamp)
+        in_window = event_window.contains(timestamp)
+    else:
+        in_window = timestamp is None or lo <= timestamp < hi
+    if in_window:
+        evidence.dropped_lines += 1
+
+
+def _records(lines, health, lo, hi, event_window):
+    for raw in lines:
+        if getattr(health, 'activity', None):
+            health.activity.digest.update(raw)
+        if not raw.strip():
+            continue
+        health.line += 1
+        try:
+            row = json.loads(raw)
+        except (ValueError, RecursionError):
+            count_unreadable_line(health, raw, lo, hi, malformed_json=True, event_window=event_window)
+            continue
+        if not isinstance(row, dict) or not row:
+            count_unreadable_line(health, raw, lo, hi, event_window=event_window)
+            continue
+        health.parsed += 1
+        yield raw, row
+
+
+def _check_usage(record, key, health):
+    """Invalid counters are missing evidence. Keep the rest of the message and its action."""
+    usage = record.get(key)
+    if usage is None:
+        return
+    fields = ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens',
+              'cached_input_tokens', 'total_tokens')
+    if not isinstance(usage, dict) or any(type(usage[k]) is not int or usage[k] < 0
+                                          for k in fields if usage.get(k) is not None):
+        health.partial = True
+        record.pop(key)
+
+
+def read_claude(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
+    health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
     contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
     ev, origin = [], None
     seen_responses = set()
-    with open(f, 'rb') as fh:
-        for raw in fh:
-            try:
-                d = json.loads(raw)
-            except ValueError:
-                au_signs.count_unreadable_line(au_log, raw, lo, hi, malformed_json=True, event_window=event_window)
-                continue
-            if not isinstance(d, dict):
-                au_signs.count_unreadable_line(au_log, raw, lo, hi, event_window=event_window)
-                continue
+    activity = getattr(health, 'activity', None)
+    if activity is None and Path(f).parent.name == 'subagents':
+        activity = agent_activity.Native('claude', f)
+    with _open_nofollow(f) as fh:
+        for raw, d in _records(fh, health, lo, hi, event_window):
             t = get_stamp(d.get('timestamp'))
+            if (not isinstance(d.get('type'), str) or isinstance(d.get('sessionId'), (list, dict))
+                    or isinstance(d.get('entrypoint'), (list, dict)) or isinstance(d.get('uuid'), (list, dict))):
+                count_unreadable_line(health, raw, lo, hi, t, event_window=event_window)
+                continue
+            if d.get('type') in ('user', 'assistant'):
+                message = d.get('message')
+                if (t is None or not isinstance(message, dict)
+                        or not isinstance(message.get('content') or [], (str, list))
+                        or isinstance(message.get('id'), (dict, list))):
+                    count_unreadable_line(health, raw, lo, hi, t, event_window=event_window)
+                    continue
+                _check_usage(message, 'usage', health)
+                if activity:
+                    activity.claude(d, t, contains(t), text_of)
+                    if (d['type'] == 'user' and not d.get('isMeta') and not d.get('isSidechain')
+                            and not activity.child and not activity.labelling and t < lo
+                            and person_text(text_of(message.get('content')))):
+                        sender = paseo_resolve(paseo_author(d), claude_person_mark(d))
+                        activity.human |= sender == 'person' or sender is None and claude_person_mark(d)
+            if activity and (activity.child or activity.labelling):
+                if activity.labelling and d.get('type') == 'assistant' and isinstance(d.get('uuid'), str):
+                    activity.masked.add(d['uuid'])
+                continue
             if event_window and not d.get('isSidechain') and d.get('type') in ('user', 'assistant'):
                 event_window.observe(t)
             if setup_counter is not None:
                 setup_counter.feed(d, t, contains(t))
             origin = origin or d.get('entrypoint')
-            if t is None and d.get('type') in ('user', 'assistant') and not d.get('isSidechain'):
-                au_signs.count_unreadable_line(au_log, raw, lo, hi, event_window=event_window)
             if au_log is not None and t and (event_window.before_window(t) if event_window else t < lo) and not d.get('isSidechain'):
                 au_log.trace.before_window |= d.get('type') in ('assistant', 'user')
             if not contains(t) or d.get('isSidechain'):
-                continue
-            if d.get('type') in ('user', 'assistant') and not isinstance(d.get('message'), dict):
-                au_signs.count_unreadable_line(au_log, raw, lo, hi, t, event_window=event_window)
                 continue
             if au_log is not None:
                 au_log.feed(d, len(ev), t)
@@ -168,13 +247,19 @@ def read_claude(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None
             if d.get('type') == 'assistant':
                 u = m.get('usage') or {}
                 tok = sum(int(u.get(k) or 0) for k in ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
-                txt = '\n'.join(b.get('text', '') for b in m.get('content') or [] if isinstance(b, dict) and b.get('type') == 'text')
+                txt = '\n'.join(b['text'] for b in m.get('content') or []
+                                if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str))
                 blocks = m.get('content') or []
                 action = bool(txt or any(isinstance(block, dict) and block.get('type') == 'tool_use' for block in blocks))
                 key = (m.get('id'), txt, tuple(str(block.get('id')) for block in blocks
                                              if isinstance(block, dict) and block.get('type') == 'tool_use'))
-                if setup_counter is not None and (not action or key[0] and key in seen_responses):
-                    setup_counter.structural_ignored.append(len(ev))
+                if activity and isinstance(d.get('uuid'), str):
+                    activity.ids[len(ev)] = d['uuid']
+                if not action or key[0] and key in seen_responses:
+                    if activity:
+                        activity.ignored.add(len(ev))
+                    if setup_counter is not None:
+                        setup_counter.structural_ignored.append(len(ev))
                 if key[0]:
                     seen_responses.add(key)
                 ev.append((t, 'agent', txt, tok))
@@ -182,32 +267,52 @@ def read_claude(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None
                 actor = d.get('origin')
                 origin_kind = actor.get('kind') if isinstance(actor, dict) else None
                 if origin_kind in ('peer', 'agent') and not d.get('holdsPersonsWords'):
+                    if activity:
+                        activity.ignored.add(len(ev))
                     ev.append((t, 'agent', '', 0))
                     continue
                 s = person_text(text_of(m.get('content')))
-                if s and paseo_resolve(paseo_author(d), claude_person_mark(d)) != 'agent':
+                actor = d.get('origin')
+                if isinstance(actor, dict) and actor.get('kind') in ('peer', 'agent') and not d.get('holdsPersonsWords'):
+                    continue
+                sender = paseo_resolve(paseo_author(d), claude_person_mark(d))
+                if s and activity and (sender == 'person' or sender is None and claude_person_mark(d)):
+                    activity.human = True
+                if s and sender != 'agent':
                     ev.append((t, 'person', s, 0))
+    if activity and activity.worker and origin in INTERACTIVE_CLAUDE:
+        activity.worker = False
+    if activity and activity.child:
+        return origin, 'sub', []
     return origin, origin in INTERACTIVE_CLAUDE or ('sdk' if origin in SDK_CLAUDE else False), ev
 
 
-def read_codex(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None):
+def read_codex(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
+    health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
     contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
     rows, origin, sub, automated = [], None, False, False
-    with open(f, 'rb') as fh:
-        for raw in fh:
-            try:
-                record = json.loads(raw)
-            except ValueError:
-                au_signs.count_unreadable_line(au_log, raw, lo, hi, malformed_json=True, event_window=event_window)
+    native_user_thread = False
+    breaks, previous = set(), 0
+    activity = getattr(health, 'activity', None)
+    with _open_nofollow(f) as fh:
+        for raw, record in _records(fh, health, lo, hi, event_window):
+            stamp = get_stamp(record.get('timestamp'))
+            payload = record.get('payload') or {}
+            if (not isinstance(record.get('type'), str) or not isinstance(payload, dict)
+                    or record.get('type') == 'session_meta' and (
+                        isinstance(payload.get('originator'), (dict, list)) or isinstance(payload.get('id'), (dict, list)))
+                    or record.get('type') in ('event_msg', 'response_item') and not isinstance(payload.get('type'), str)
+                    or record.get('type') in ('event_msg', 'response_item') and stamp is None
+                    or payload.get('type') == 'token_count' and not isinstance(payload.get('info') or {}, dict)
+                    or payload.get('type') in ('user_message', 'agent_message') and not isinstance(payload.get('message'), str)):
+                count_unreadable_line(health, raw, lo, hi, stamp, event_window=event_window)
                 continue
-            stamp = get_stamp(record.get('timestamp')) if isinstance(record, dict) else None
-            if (not isinstance(record, dict) or not isinstance(record.get('payload') or {}, dict)
-                    or record.get('type') in ('event_msg', 'response_item') and stamp is None):
-                if event_window and isinstance(record, dict) and record.get('type') in ('event_msg', 'response_item'):
-                    event_window.observe(stamp)
-                au_signs.count_unreadable_line(au_log, raw, lo, hi, stamp, event_window=event_window)
-                continue
+            if payload.get('type') == 'token_count':
+                _check_usage(payload.get('info') or {}, 'last_token_usage', health)
+            if health.line != previous + 1:
+                breaks.add(len(rows))
+            previous = health.line
             rows.append(record)
             if setup_counter is not None:
                 setup_counter.feed(record, stamp, contains(stamp))
@@ -228,19 +333,33 @@ def read_codex(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None)
     import paseo_author as pa
     # Both representations of a person's message belong to the logical turn, so the Paseo join decides before the
     # reader picks event_msg or response_item.
-    senders = pa.codex_turns(rows, lambda row: is_codex_user_item(row) or is_codex_user_event(row))
+    senders = pa.codex_turns(rows, lambda row: is_codex_user_item(row) or is_codex_user_event(row), breaks=breaks)
     for index, d in enumerate(rows):
         p = d.get('payload') or {}
         if d.get('type') == 'session_meta':
+            if activity:
+                activity.codex(p)
             if au_log is not None:
                 au_log.trace.root_id = p.get('id')
             origin = p.get('originator')
+            native_user_thread |= p.get('thread_source') == 'user' and p.get('source') in ('cli', 'vscode')
             # a sub-agent's thread (e.g. the guardian auto-review, fed the parent's history as a user message) is not the person's
-            sub = sub or p.get('parent_thread_id') or (isinstance(p.get('source'), dict) and 'subagent' in p['source'])
+            sub = (sub or p.get('thread_source') == 'subagent' or p.get('source') == 'subagent'
+                   or p.get('parent_thread_id') or isinstance(p.get('source'), dict) and 'subagent' in p['source'])
             # Automation (harness-reading HR-01/HR-06): exec runs whatever the originator, guardian reviews and spawned
             # threads. Their user turns are known agent turns: never the person's, never unknown.
             automated = automated or bool(sub) or p.get('source') == 'exec' or origin in CODEX_AUTOMATION_ORIGINATORS \
                 or p.get('thread_source') in ('guardian_review', 'subagent')
+            continue
+        if activity and (is_codex_user_event(d) or is_codex_user_item(d)):
+            activity.input(p.get('message') or text_of(p.get('content')))
+            activity.human |= (not automated and not activity.labelling and get_stamp(d.get('timestamp')) < hi
+                               and (senders.get(index) == 'person' or
+                                    senders.get(index) is None and p.get('author') == 'human'))
+        if activity and activity.labelling:
+            event_id = agent_activity.identifier(p.get('call_id')) or agent_activity.identifier(p.get('id'))
+            if event_id:
+                activity.masked.add(((d.get('type'), p.get('type')), event_id))
             continue
         t = get_stamp(d.get('timestamp'))
         if event_window and d.get('type') in ('event_msg', 'response_item'):
@@ -252,6 +371,12 @@ def read_codex(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None)
         if au_log is not None:
             au_log.feed(d, len(ev), t)
         kind = (d.get('type'), p.get('type'))
+        if activity and (kind == ('event_msg', 'agent_message') or
+                         kind == ('response_item', 'message') and p.get('role') == 'assistant' or
+                         kind in (('response_item', 'function_call'), ('response_item', 'custom_tool_call'))):
+            event_id = agent_activity.identifier(p.get('call_id')) or agent_activity.identifier(p.get('id'))
+            if event_id:
+                activity.ids[len(ev)] = (kind, event_id)
         if kind == ('event_msg', 'token_count'):
             info = (p.get('info') or {}).get('last_token_usage') or {}
             ignored.add(len(ev))
@@ -305,16 +430,24 @@ def read_codex(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None)
                 sender = senders.get(index)
                 if sender != 'agent':
                     lookback.add((stamp.timestamp(), 'person' if sender == 'person' or marked else 'unknown'))
+    if activity:
+        activity.ignored.update(ignored)
+        activity.worker &= bool(automated or activity.sdk)
     if setup_counter is not None and ignored:
         setup_counter.structural_ignored = [
             position for position, original in enumerate(sorted(range(len(ev)), key=lambda index: ev[index][0]))
             if original in ignored
         ]
-    return origin, ('sub' if sub else origin in INTERACTIVE_CODEX and not automated), ev
+    if activity and activity.sdk and not sub and not automated:
+        return origin, 'sdk', ev
+    return origin, ('sub' if sub else (origin in INTERACTIVE_CODEX or native_user_thread) and not automated), ev
 
 
 def log_files(home, provider, errors=None):
     """Discover the supported session files without treating denied access as absence."""
+    selected = sources.selected(provider, errors) if sources.CURRENT.get() is not None else None
+    if selected == []:
+        return []
     if provider == 'kimi':
         import kimi_history
         return kimi_history.log_files(home, errors)
@@ -328,7 +461,7 @@ def log_files(home, provider, errors=None):
 
     if provider == 'antigravity':
         seen = set()
-        brain = root / 'brain'
+        brain = selected[0] if selected else root / 'brain'
         if brain.is_symlink():
             return files
         try:
@@ -371,7 +504,7 @@ def log_files(home, provider, errors=None):
 
     if provider == 'gemini':
         seen = set()
-        tmp_dir = root / 'tmp'
+        tmp_dir = selected[0] if selected else root / 'tmp'
         if tmp_dir.is_symlink():
             return files
         try:
@@ -415,11 +548,17 @@ def log_files(home, provider, errors=None):
             failed(error)
         return files
 
-    trees = ((root / 'projects', True),) if provider == 'claude' else (
-        (root / 'sessions', True), (root / 'archived_sessions', False))
+    if selected is not None:
+        trees = [(path, True) for path in selected]
+    else:
+        trees = ((root / 'projects', True),) if provider == 'claude' else (
+            (root / 'sessions', True), (root / 'archived_sessions', False))
+    seen_files = set()
 
     def walk(folder, recursive, ancestors=()):
         try:
+            if folder.is_symlink():
+                return
             identity = folder.stat()
             key = (identity.st_dev, identity.st_ino)
             if key in ancestors:
@@ -427,12 +566,33 @@ def log_files(home, provider, errors=None):
             with os.scandir(folder) as entries:
                 visible = [entry for entry in entries if not entry.name.startswith('.')]
             # Match the original recursive glob order. Session order feeds the batches.
-            files.extend(entry.path for entry in visible if entry.name.endswith('.jsonl'))
+            for entry in visible:
+                if not entry.name.endswith('.jsonl') or folder.parent.name == 'subagents':
+                    continue
+                if folder.name == 'subagents' and not agent_activity.child_artifact(entry.name):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    identity = (st.st_dev, st.st_ino) if st.st_ino else entry.path
+                    if identity not in seen_files:
+                        seen_files.add(identity)
+                        files.append(entry.path)
+                except OSError as error:
+                    failed(error)
             if recursive:
                 for entry in visible:
                     try:
-                        if entry.name != 'subagents' and entry.is_dir():
-                            walk(Path(entry.path), True, (*ancestors, key))
+                        if not entry.is_dir(follow_symlinks=False) or (selected is not None and sources.link(entry.path)):
+                            continue
+                        if entry.name == 'subagents' and provider != 'claude':
+                            continue
+                        if folder.name == 'subagents' and not agent_activity.child_artifact(entry.name):
+                            continue
+                        if folder.parent.name == 'subagents' and entry.name != 'subagents':
+                            continue
+                        walk(Path(entry.path), True, (*ancestors, key))
                     except OSError as error:
                         failed(error)
         except OSError as error:
@@ -477,18 +637,20 @@ def _safe_int(val):
         return 0
 
 
-def read_antigravity(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None):
+def read_antigravity(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
+    health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
     contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
     ev, origin, is_paseo, sub = [], None, False, False
     with _open_nofollow(f) as fh:
-        for raw in fh:
-            try:
-                record = json.loads(raw)
-            except ValueError:
+        for raw, record in _records(fh, health, lo, hi, event_window):
+            if (not isinstance(record.get('type'), str) or record.get('type') in ('USER_INPUT', 'PLANNER_RESPONSE')
+                    and get_stamp(record.get('created_at')) is None):
+                count_unreadable_line(health, raw, lo, hi, event_window=event_window)
                 continue
-            if not isinstance(record, dict):
-                continue
+            if record.get('tool_calls') is not None and not isinstance(record['tool_calls'], list):
+                health.partial = True
+                record.pop('tool_calls')
             d = record
             stamp = get_stamp(d.get('created_at'))
             if au_log is not None and contains(stamp):
@@ -529,7 +691,8 @@ def read_antigravity(f, lo, hi, setup_counter=None, au_log=None, *, event_window
     return origin, interactive, ev
 
 
-def read_gemini(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None):
+def read_gemini(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
+    health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
     contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
     ev = []
@@ -571,8 +734,12 @@ def read_gemini(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None
     id_index = {}
 
     def _push_msg(m):
-        if not isinstance(m, dict):
+        if (not isinstance(m, dict) or m.get('type') in ('user', 'gemini') and get_stamp(m.get('timestamp')) is None):
+            health.partial = True
             return
+        if m.get('toolCalls') is not None and not isinstance(m['toolCalls'], list):
+            health.partial = True
+            m.pop('toolCalls')
         rewind = m.get('$rewindTo')
         if isinstance(rewind, str) and rewind:
             if rewind in id_index:
@@ -595,35 +762,26 @@ def read_gemini(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None
             msgs.append(m)
 
     if str(f).endswith('.jsonl'):
-        for raw_line in raw_bytes.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            if isinstance(rec, dict):
-                if isinstance(rec.get('messages'), list):
-                    for m in rec['messages']:
-                        _push_msg(m)
-                else:
-                    _push_msg(rec)
+        for _, rec in _records(raw_bytes.splitlines(keepends=True), health, lo, hi, event_window):
+            if isinstance(rec.get('messages'), list):
+                for m in rec['messages']:
+                    _push_msg(m)
+            else:
+                _push_msg(rec)
         for m in msgs:
             _feed_msg(m)
         return 'gemini-cli', True, ev
 
     try:
         data = json.loads(raw_bytes.decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
-        return None, False, []
-    if not isinstance(data, dict):
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get('messages'), list):
+        health.partial = True
         return None, False, []
     if setup_counter is not None:
         setup_counter.root_id = data.get('sessionId')
     messages = data.get('messages')
-    if not isinstance(messages, list):
-        return None, False, []
     for m in messages:
         _push_msg(m)
     for m in msgs:
@@ -633,7 +791,6 @@ def read_gemini(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None
 
 # Paseo-launched session ids (paseo_timeline.index) for one read: a native session with one of them ran under Paseo.
 PASEO_SESSIONS = frozenset()
-PARTIAL_FILES = set()       # files read only in part (unknown event types): their provider's history is partial
 
 
 def _norm_usage(u):
@@ -643,24 +800,20 @@ def _norm_usage(u):
     return {'input_tokens': u[0], 'output_tokens': u[1], 'cache_read_input_tokens': u[2], 'cache_creation_input_tokens': u[3]}
 
 
-def read_kimi(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None):
+def read_kimi(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
     """Kimi Code CLI history (kimi_history): one session's main-agent wire, native or started by Paseo over ACP."""
     import kimi_history as kh
     import paseo_author as pa
     contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
-    lines = []
+    health = health or au_log or _ReadHealth()
     with _open_nofollow(f) as fh:
-        for raw in fh:
-            try:
-                lines.append(json.loads(raw))
-            except (ValueError, UnicodeDecodeError):
-                continue                                   # an interrupted last line, as in the other readers
+        lines = [row for _, row in _records(fh, health, lo, hi, event_window)]
     recs = kh.records(lines)
     fmt = recs.pop()
     if fmt['lines'] and not fmt['known']:
         raise kh.UnsupportedKimiHistory(f, 'no record this version can read')
     if fmt['unknown']:
-        PARTIAL_FILES.add(str(f))          # read what is known, and say the history is partial (_read_sessions)
+        health.partial = True          # read what is known, and say the history is partial (_read_sessions)
     sid = kh.session_id(f)
     if setup_counter is not None:
         setup_counter.root_id = sid
@@ -697,18 +850,25 @@ def read_kimi(f, lo, hi, setup_counter=None, au_log=None, *, event_window=None):
     return 'kimi-code', ('sdk' if paseo_seen else True), ev
 
 
-def read_paseo_timeline(home, agent_id, lo, hi, setup_counter=None, *, event_window=None):
+def read_paseo_timeline(home, agent_id, lo, hi, setup_counter=None, *, event_window=None, automated=None):
     """A Paseo agent with no native history this package can read: the structure-only timeline (paseo_timeline).
     Person turns are the ones typed in the Paseo app; tokens are unknown (0 here, and the session says so)."""
     import paseo_timeline as pt
     import paseo_author as pa
     contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
     rows, partial = pt.read_agent(home, agent_id)
-    automated = pt.index(home).get(agent_id, {}).get('automated', False)
+    if automated is None:
+        automated = pt.index(home).get(agent_id, {}).get('automated', False)
     ev = []
+    labelling = False
     for r in rows:
+        if r['item_type'] in ('user_message', 'checkup_label'):
+            labelling = r['item_type'] == 'checkup_label'
+        if labelling:
+            continue
         stamp = event_timestamp(r['timestamp']) if isinstance(r['timestamp'], str) else None
         if stamp is None:
+            partial = True
             continue
         kind = r['item_type']
         if event_window and kind in ('user_message', *pt.ACTIVITY):
@@ -735,6 +895,13 @@ def read_paseo_timeline(home, agent_id, lo, hi, setup_counter=None, *, event_win
     return 'paseo', 'sdk', ev, partial
 
 
+def paseo_stores(home, errors=None):
+    if sources.CURRENT.get() is None:
+        return [home]
+    import paseo_author as pa
+    return [pa.Profile(path) for path in sources.selected('paseo', errors)]
+
+
 def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
                   providers=('claude', 'codex', 'antigravity', 'gemini', 'kimi'), stats=None, keep_text=True, setup_counters=False, *, measurement=None):
     """Return ordered events (time, role, text, tokens) with a provider tag on each session.
@@ -745,38 +912,75 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
     import paseo_timeline as pt
     global PASEO_SESSIONS
     previous = pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS
-    PARTIAL_FILES.clear()
-    pa.CURRENT = pa.load(home)
-    pa.AUTOMATED = pa.load_automated(home) if pa.CURRENT is not None else frozenset()
-    agents = pt.index(home)
-    PASEO_SESSIONS = pt.session_ids(agents)
-    if pa.CURRENT is not None and stats is not None:
-        stats['paseo_authors'] = True
     try:
+        stores, errors, authors, automated, agents = [], [], None, set(), {}
+        conflicts = set()
+        for store in paseo_stores(home, errors):
+            records = pa.load(store)
+            if records is not None:
+                if authors is None:
+                    authors = {}
+                for uid, sender in records.items():
+                    if authors.setdefault(uid, sender) != sender:
+                        authors[uid] = pa.UNKNOWN
+                        errors.append('paseo')
+            elif sources.CURRENT.get() is not None:
+                errors.append('paseo')
+            local_agents = pt.index(store)
+            automated.update(a['session_id'] for a in local_agents.values() if a['automated'] and a['session_id'])
+            for aid, record in local_agents.items():
+                if agents.setdefault(aid, record) != record:
+                    conflicts.add(aid)
+                    errors.append('paseo')
+            stores.append((store, local_agents))
+        for aid in conflicts:
+            agents.pop(aid)
+            for _, local_agents in stores:
+                local_agents.pop(aid, None)
+        pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS = authors, frozenset(automated), pt.session_ids(agents)
+        activity = agent_activity.Activity(agents) if stats is not None else None
+        if stats is not None:
+            if authors is not None:
+                stats['paseo_authors'] = True
+            if errors:
+                stats.setdefault('history_errors', set()).update(providers)
+                stats['unreadable_until'] = 'unknown'
         native = set()
         out = _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters,
-                             measurement=measurement, native=native)
-        out += _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters,
-                               agents, native, measurement=measurement)
+                             measurement=measurement, native=native, activity=activity)
+        for store, local_agents in stores:
+            out += _read_timelines(store, lo, hi, include_headless, include_sdk, providers, stats, keep_text,
+                                   setup_counters, local_agents, native, measurement=measurement, activity=activity)
+        if activity:
+            scope = stats.get('activity_scope')
+            losses = stats.get('history_errors', set())
+            activity.partial |= bool(losses & scope.allowed if scope else losses)
+            stats['agent_activity'] = activity.summary()
         return out
     finally:
         pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS = previous
 
 
 def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters, *, measurement,
-                   native=None):
+                   native=None, activity=None):
     """native (optional set): gets the ids of every native stream that parsed or lay wholly before the window (so it was
     authoritative and needs no reading); a Paseo agent with one of these ids is never read from its timeline."""
     out = []
-    seen = set()
+    seen, ambiguous = {}, set()
+    scope = (stats or {}).get('activity_scope')
+    graph = activity
     for prov in providers:
+        activity = graph if not scope or prov in scope.allowed else None
         errors = []
         reader = (read_claude if prov == 'claude' else read_codex if prov == 'codex'
                   else read_antigravity if prov == 'antigravity' else read_kimi if prov == 'kimi' else read_gemini)
         kimi_seen = set()
         files = log_files(home, prov, errors)
+        if scope and prov in scope.readers and not errors and not files:
+            scope.readable = True  # a confirmed empty tree
         if errors and stats is not None:          # folders that could not be listed (counted; their files are unknown)
             stats['unreadable_folders'] = stats.get('unreadable_folders', 0) + len(errors)
+            _harness(stats, prov, 'unreadable', len(errors))
             stats['unreadable_until'] = 'unknown'   # files in a folder we cannot list: any day may hold their activity
         for f in files:
             if prov == 'kimi':
@@ -784,40 +988,77 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 sid = kimi_history.session_id(f)
                 if sid in kimi_seen:
                     continue            # the same session in the legacy store after Kimi Code (an import): read once
-                kimi_seen.add(sid)
             try:
-                if measurement is None and dt.datetime.fromtimestamp(os.path.getmtime(f), dt.timezone.utc) < lo:
+                if (sources.CURRENT.get() is None and measurement is None and
+                        dt.datetime.fromtimestamp(os.path.getmtime(f), dt.timezone.utc) < lo):
                     if native is not None:
                         native.update(_native_ids_of(f, prov))
                     continue
                 from setup_profile import SessionCounter
-                counter = SessionCounter(prov) if keep_text or setup_counters else None
+                counter = SessionCounter(prov) if keep_text or setup_counters or sources.CURRENT.get() is not None else None
                 event_window = EventWindow(measurement) if measurement else None
                 if counter is not None:
                     counter.measurement = measurement
                     counter.benchmark_since = lo
                 options = {'event_window': event_window} if event_window else {}
+                health = _ReadHealth()
+                file = health.activity = agent_activity.Native(prov, f)
                 au_log = au_signs.LogEvidence(prov) if keep_text else None
-                _, interactive, ev = reader(f, lo, hi, counter, au_log, **options)
-            except OSError as error:
-                if not isinstance(error, (FileNotFoundError, IsADirectoryError)):
+                _, interactive, ev = reader(f, lo, hi, counter, health, au_log=au_log, **options)
+                if au_log is not None:
+                    au_log.dropped_lines = health.dropped_lines
+            except (OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
+                # Last resort for malformed nested values in a provider decoder. One file cannot abort its siblings.
+                if not isinstance(error, IsADirectoryError):
                     errors.append(f)
                     _warn(stats, 'unreadable_files')
+                    _harness(stats, prov, 'unreadable')
                     _unread_until(stats, f)
                 continue
-            if native is not None:
+            persons = sum(1 for e in ev if e[1] == 'person')
+            if activity and not health.parsed and prov in ('claude', 'codex'):
+                activity.partial = True
+            if activity:
+                if counter and not file.session:
+                    file.session = agent_activity.identifier(counter.root_id)
+                # A role=user row alone is not proof of a person. Keep legacy eligibility separate.
+                chat = file.human
+                if scope:
+                    scope.readable |= bool(health.parsed and (ev or file.sidechains or not health.dropped_lines))
+                    scope.partial |= bool(health.truncated_tail_lines)
+                    scope.job_gap |= bool(ev and interactive == 'sdk' and not (include_sdk and persons >= 2))
+                    if prov == 'codex' and ev and not interactive and not file.automated and not file.worker:
+                        # An observed root of unknown launch type has no eligible task labels.
+                        scope.job_gap = True
+                activity.partial |= bool(health.partial or health.dropped_lines or file.partial)
+                if ev or file.sidechains or file.workers or file.worker or file.human or file.parent or file.masked or file.masked_children:
+                    activity.native(file, interactive, ev, chat)
+            if interactive == 'sub':
+                if not file.child and native is not None and (ev or file.worker):
+                    native.update(_native_ids_of(f, prov))
+                    if file.session:
+                        native.add((prov, file.session))
+                continue
+            if stats is not None:
+                for key in ('dropped_lines', 'truncated_tail_lines'):
+                    stats[key] = stats.get(key, 0) + getattr(health, key)
+            if health.partial or health.dropped_lines:
+                errors.append(f)
+                _warn(stats, 'partly_read_files' if ev else 'unreadable_files')
+                _harness(stats, prov, 'partial' if ev else 'unreadable')
+                _unread_until(stats, f)
+                if not ev:
+                    continue
+            if prov == 'kimi':
+                kimi_seen.add(sid)
+            if native is not None and (health.parsed or ev or prov not in ('claude', 'codex')):
                 native.update(_native_ids_of(f, prov))
                 if counter is not None and isinstance(counter.root_id, str) and counter.root_id:
-                    native.add(counter.root_id)
-            if str(f) in PARTIAL_FILES:
-                errors.append(f)
-                _warn(stats, 'partly_read_files')
-                _unread_until(stats, f)
-            persons = sum(1 for e in ev if e[1] == 'person')
-            if interactive == 'sub':  # a sub-agent's thread is never the person's, not even with --include-headless
+                    native.add((prov, counter.root_id))
+                if file.session:
+                    native.add((prov, file.session))
+            if file.worker:
                 continue
-            if stats is not None and au_log is not None:
-                stats['dropped_lines'] = stats.get('dropped_lines', 0) + au_log.dropped_lines
             is_sdk = interactive == 'sdk'
             if is_sdk:
                 eligible_sdk = bool(ev) if measurement else persons >= 2
@@ -827,11 +1068,25 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             if stats is not None and counter and (interactive or include_headless):
                 stats.setdefault('benchmark_lookback', set()).update(counter.benchmark_lookback)
             if ev and (interactive or include_headless) and (measurement or persons):
-                if counter is not None and isinstance(counter.root_id, str) and counter.root_id:
-                    signature = (prov, counter.root_id, tuple(ev))
-                    if signature in seen:
-                        continue
-                    seen.add(signature)
+                replace_copy = None
+                if file.session:
+                    # Prefer a full native transcript over its archived prefix, independent of discovery order.
+                    previous = seen.get((prov, file.session))
+                    if previous:
+                        position, prior = previous
+                        common = min(len(prior), len(ev))
+                        if prior[:common] == ev[:common]:
+                            if len(prior) >= len(ev):
+                                continue
+                            replace_copy = position
+                        else:
+                            # Two non-prefix versions share a root. Activity can union their evidence, but
+                            # their local task positions are not comparable across transcripts.
+                            ambiguous.add((prov, file.session))
+                            out[position]['unlinked_job_root'] = True
+                            if activity:
+                                activity.partial = True
+                    seen[prov, file.session] = (len(out) if replace_copy is None else replace_copy, ev)
                 if event_window and event_window.incomplete and stats is not None:
                     stats['incomplete_coverage'] = True
                     _warn(stats, 'boundary_sessions')
@@ -854,7 +1109,12 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     session['au_log'] = au_log.finish(ev)
                     if isinstance(counter.root_id, str) and counter.root_id:
                         session['root_id'] = counter.root_id     # in memory only: one-to-one session matching
-                out.append(session)
+                if (prov, file.session) in ambiguous or (activity and (prov, file.session) in activity.parents):
+                    session['unlinked_job_root'] = True
+                if replace_copy is None:
+                    out.append(session)
+                else:
+                    out[replace_copy] = session
         if errors and stats is not None:
             stats.setdefault('history_errors', set()).add(prov)
     return out
@@ -864,6 +1124,14 @@ def _warn(stats, key):
     """Count one absorbed anomaly (measurement_window.WARNING_KEYS) in the read's stats."""
     if stats is not None:
         stats[key] = stats.get(key, 0) + 1
+
+
+def _harness(stats, provider, key, n=1):
+    """7.25: per harness, how many history files (or unlistable folders) were unreadable or read only in part. Counts
+    and the closed provider key only: no path, file name or session id."""
+    if stats is not None:
+        row = stats.setdefault('unreadable_by_harness', {}).setdefault(provider, {'unreadable': 0, 'partial': 0})
+        row[key] += n
 
 
 def _unread_until(stats, f):
@@ -886,11 +1154,11 @@ def _native_ids_of(f, prov):
     if prov == 'kimi':
         import kimi_history as kh
         ids.add(kh.session_id(f))
-    return ids
+    return {(prov, ident) for ident in ids}
 
 
 def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters, agents,
-                    native=frozenset(), *, measurement):
+                    native=frozenset(), *, measurement, activity=None):
     """Paseo agents whose native history was not read here: missing, unparseable, or of a provider without a reader.
     Any requested family (Claude, Codex, Antigravity, Gemini, Kimi) falls back to its Paseo timeline when no native stream
     with its session id parsed (`native`, from _read_sessions); «other» is read only when every provider is requested.
@@ -899,39 +1167,53 @@ def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stat
     wanted = [(aid, a) for aid, a in sorted(agents.items())
               if not a['internal'] and ((a['family'] != 'other' and a['family'] in providers)
                                         or (a['family'] == 'other' and set(providers) >= {'claude', 'codex', 'kimi'}))]
+    scope = (stats or {}).get('activity_scope')
+    if activity and (wanted or scope):
+        contains = measurement.contains if measurement else lambda t: lo <= t < hi
+        compatible = [(aid, a) for aid, a in wanted if not scope or a['family'] in scope.allowed]
+        activity.children(home, compatible, contains, scope)
     if not wanted:
         return []
     out, errors, streams = [], set(), set()
     for aid, a in wanted:
-        if a['session_id'] and a['session_id'] in native:
+        stream = (a['family'], a['session_id'])
+        if a['session_id'] and stream in native:
             continue                                        # the native stream parsed: it is the authoritative one
         if a['session_id']:
-            if a['session_id'] in streams:
+            if stream in streams:
                 continue                                    # another Paseo agent on the same native session: read once
-            streams.add(a['session_id'])
         counter = SessionCounter(a['family']) if keep_text or setup_counters else None
         event_window = EventWindow(measurement) if measurement else None
         if counter is not None:
             counter.measurement = measurement
             counter.benchmark_since = lo
         try:
-            _, _, ev, partial = read_paseo_timeline(home, aid, lo, hi, counter,
+            _, _, ev, partial = read_paseo_timeline(home, aid, lo, hi, counter, automated=a['automated'],
                                                     **({'event_window': event_window} if event_window else {}))
         except FileNotFoundError:
-            return out
+            break
         except OSError:
             errors.add(a['family'])
             _warn(stats, 'unreadable_files')
+            _harness(stats, a['family'], 'unreadable')
             if stats is not None:
                 stats['unreadable_until'] = 'unknown'
             continue
+        if a['session_id'] and ev:
+            streams.add(stream)
+            if isinstance(native, set):
+                native.add(stream)
         if partial:
             errors.add(a['family'])
             _warn(stats, 'partly_read_files')
+            _harness(stats, a['family'], 'partial')
             if stats is not None:
                 stats['unreadable_until'] = 'unknown'
         persons = sum(1 for e in ev if e[1] == 'person')
         eligible = bool(ev) if measurement else persons >= 2
+        if activity and (not scope or a['family'] in scope.allowed):
+            minutes = {int(t.timestamp() // 60) for t, role, _, _ in ev if role == 'agent'}
+            activity.register(activity.root(aid), minutes, 'sdk', bool(persons), fallback=True)
         if eligible and stats is not None:
             stats['sdk_sessions'] = stats.get('sdk_sessions', 0) + 1
         if not ev or not ((include_sdk and eligible) or include_headless) or not (measurement or persons):
@@ -1073,7 +1355,7 @@ def without_others(sessions, its, labels, *, starts=None):
 def valid_label(o):
     """One label in the shape CLASSIFY.md gives, every field present, and consistent with its definitions: proof is n/a
     exactly when claims_done is false. Older development inputs may still have a style-only label."""
-    if not isinstance(o, dict) or not all(isinstance(o.get(k), str) for k in ('id', 'author', 'kind', 'proof')):
+    if not isinstance(o, dict) or not all(isinstance(o.get(k), str) for k in ('id', 'author', 'kind', 'proof', 'work')):
         return False
     if not (o.get('author') in AUTHORS and o.get('kind') in KINDS and isinstance(o.get('claims_done'), bool)
             and isinstance(o.get('prev_is_result'), bool) and o.get('proof') in PROOFS and o.get('work') in WORKS):

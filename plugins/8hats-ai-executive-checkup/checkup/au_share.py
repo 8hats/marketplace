@@ -1,4 +1,4 @@
-"""Closed AU v3 cabinet contract. No legacy parser changes."""
+"""Closed AU v3 app contract. No legacy parser changes."""
 from collections import Counter
 from dataclasses import asdict
 from datetime import date, timedelta
@@ -19,7 +19,7 @@ FIELDS = {name: name for name in (
     'state cap at stop_d unknown_stops question_window_stops question_window_only_tasks t k u coverage boundary_excluded channels courier_turns partly_covered '
     'subagent direct email_chat status').split()}
 FORMAT = 'agent-diagnostic-share-3'
-VERSION = '2026-12-09-7.25-au'
+VERSION = '2026-12-18-7.26'
 METHOD = 'au_ateam_2'
 
 
@@ -263,17 +263,17 @@ WIRE_PROVIDERS = ('claude', 'codex', 'antigravity', 'gemini', 'kimi')
 
 
 def local_projection(pkg):
-    # Keep the embedded legacy projection closed. Share-4 telemetry has its own top-level schemas.
+    # Keep the embedded legacy projection closed. share file telemetry has its own top-level schemas.
     result = {key: pkg[key] for key in LOCAL_FIELDS if key in pkg}
-    # The pinned Share-4 v3.1 `logs` enum is claude-code|codex and the Cabinet's Kimi view (checkup-kimi-1) does not
+    # The pinned share file `logs` enum is claude-code|codex and the 8Hats app's Kimi view does not
     # rewrite it: any other primary history (kimi-code, antigravity, gemini-cli) stays local; run.provider carries it.
     if result.get('logs') not in (None, 'claude-code', 'codex'):
         del result['logs']
-    # Provider rows on the wire: the pinned history providers plus kimi (checkup-kimi-1). «other» (another AI agent run in
+    # Provider rows on the wire: the pinned history providers plus kimi. «other» (another AI agent run in
     # Paseo, structure only) stays in the local report.
     if isinstance(result.get('providers'), dict):
         result['providers'] = {k: v for k, v in result['providers'].items() if k in WIRE_PROVIDERS}
-    # Share-4 Cabinet quality fields use legacy reliability codes.
+    # 8Hats app quality fields use legacy reliability codes.
     if result.get('quality') in ('provisional', 'incomplete'):
         result['quality'] = 'partial'
     if not _valid_scope(result.get('scope')):
@@ -288,7 +288,7 @@ def local_projection(pkg):
             result['au_signs']['run'] = run
         if any(v is not None for v in signs.get('self_ratings', {}).values()):
             result['au_signs'].pop('self_ratings')
-    # One reliability state (Cabinet pins the combinations): when the summary or its run is reduced (a failed check,
+    # One reliability state (the 8Hats app pins the combinations): when the summary or its run is reduced (a failed check,
     # missing coverage, capped labelling), both say partial; extended_payload marks the root provisional beside them.
     run = result.get('au_signs', {}).get('run')
     if result.get('quality') == 'partial' or (run or {}).get('quality') == 'partial':
@@ -584,7 +584,7 @@ def without_names(obj, *, source=None):
         for group in ('skills_used', 'mcp_used'):
             entries = values.get(group)
             if isinstance(entries, dict) and 'count' in entries and 'names' not in entries:
-                # 7.24: the profile keeps counts only; the wire keeps Cabinet's raw shape with empty maps
+                # 7.24: the profile keeps counts only; the wire keeps the 8Hats app's raw shape with empty maps
                 # (the counts travel in addon_counts).
                 values[group] = {'names': {}, 'sessions': {}}
             elif isinstance(entries, dict):
@@ -612,7 +612,7 @@ def extended_payload(base, pkg):
         base['quality'] = 'provisional'    # the pinned root code for a partial local result and run
     obj, counts = screen({**base, 'format': EXTENDED_FORMAT, 'local_result': local, **telemetry})
     if any(key not in obj or not same(obj[key], value) for key, value in telemetry.items()):
-        raise ValueError('Share-4 telemetry failed screening')
+        raise ValueError('share file telemetry failed screening')
     obj.update(unscreened)
     obj.update({k: pkg[k] for k in ('run_kind', 'health_window', 'setup_health') if k in pkg})
     obj['screening'] = counts
@@ -642,9 +642,9 @@ def raw_structural_problems(doc):
 
 _DIAL_TELEMETRY_FIELDS = ('domain_slices', 'ateam_v2_dials', 'benchmark_daily')
 # 7.24: binding (checkup-binding-2) is a closed schema of enums and a 64-hex fingerprint; it is validated, not screened.
-# input_activity_v1 (rev 1): optional closed numeric block, validated by input_activity.valid (Cabinet: input-activity.ts).
+# input_activity_v1 (rev 1): optional closed numeric block, validated by input_activity.valid (the 8Hats app: input-activity.ts).
 TELEMETRY_FIELDS = ('raw_skeleton_v1', 'subscription_usage', 'extended_telemetry', *_DIAL_TELEMETRY_FIELDS, 'binding', 'input_activity_v1',
-                    'observed_activity_v1', 'practice_v1')
+                    'observed_activity_v1', 'practice_v1', 'agent_activity_v2')
 # observed_activity_v1 (rev 1): optional, in the upload only after its own scoped consent (observed_activity.set_choice);
 # validated against input_activity_v1 and domain_slices of the same file.
 # practice_v1 (rev 1): optional closed block of practice A1 counts, validated by practice.valid; no answer text.
@@ -955,6 +955,13 @@ def _valid_benchmark_share(doc):
 
 
 def _telemetry_problems(obj):
+    if 'agent_activity_v2' in obj:
+        try:
+            from activity_projection import valid as activity_valid
+        except ImportError:
+            return ['unsupported AI activity']
+        if not activity_valid(obj['agent_activity_v2']):
+            return ['invalid AI activity counts or coverage']
     if 'input_activity_v1' in obj:
         try:
             from input_activity import valid
@@ -996,7 +1003,7 @@ def is_extended(obj):
 
 def extended_problems(obj, legacy_problems):
     if not isinstance(obj, dict):
-        return ['invalid Share-4 structure']
+        return ['invalid share file structure']
     # Reject before schema diagnostics can quote an unexpected key.
     if EXTENSION_FIELDS & obj.keys():
         try:
@@ -1053,7 +1060,7 @@ def local_problems(obj, out):
         return []
     try:
         local = json.loads((out / 'diagnostic-package.json').read_bytes())
-        # Previously generated Share-4 files did not carry the dial telemetry.
+        # Previously generated share files did not carry the dial telemetry.
         for key in _DIAL_TELEMETRY_FIELDS:
             if key not in obj:
                 local.pop(key, None)
@@ -1072,17 +1079,28 @@ def _telemetry_summary(obj, lang='en'):
     if 'observed_activity_v1' in obj:      # every field in words, in the preview of a file that carries it (safeguard 1)
         from observed_activity import preview_lines
         observed = ['', *preview_lines(obj)]
-    return _telemetry_categories(obj, lang) + observed
+    lines = _telemetry_categories(obj, lang)
+    if 'agent_activity_v2' in obj:
+        block = obj['agent_activity_v2']
+        readers = ', '.join({'claude-code': 'Claude Code', 'codex': 'Codex'}[p] for p in block['readers'])
+        lines.extend(['', f'AI activity over 14 days for {readers} and linked workers.',
+                      'This includes AI agent and user chat peaks, active and occupied minutes, SDK use, human-led, '
+                      'automated and unknown activity, identity conflicts and history coverage.',
+                      'Business counts include reviewed jobs, jobs AI reported completing, acceptance, completion '
+                      'messages, unresolved claims, eligible and labelled items and review coverage.',
+                      'No messages, identifiers or file paths are included in these counts. '
+                      'If the file changes, review the new preview and approve it again.'])
+    return lines + observed
 
 
 def _telemetry_categories(obj, lang='en'):
     categories = {
         'input_activity_v1': ('Aggregate activity counts over the 14 days: for each request, how many minutes the AI agent worked and how many tool calls it tried, plus overlapping sessions and a first-week/second-week split. No content, dates, names or file paths.',) * 2,
         'practice_v1': ('Results of a short practice exercise the assistant ran: which of 4 answers were correct, and how many seconds it took.',) * 2,
-        'raw_skeleton_v1': ('anonymized session and task counts and durations', ''),
+        'raw_skeleton_v1': ('aggregate session and task counts and durations', ''),
         'subscription_usage': ('subscription plan tier, billing type, utilization and estimated API costs',
                                ''),
-        'domain_slices': ('anonymized work mix counts and percentages by domain',
+        'domain_slices': ('aggregate work mix counts and percentages by domain',
                           ''),
         'ateam_v2_dials': ('Five Dials scores, measurement flags and estimated rework',
                           ''),
@@ -1197,32 +1215,32 @@ def validate_setup_health(health):
 
 
 def validate_share4_extension(payload, *, data=None):
-    """Raise ValueError for an invalid Share-4 extension, including its wire size.
+    """Raise ValueError for an invalid share file extension, including its wire size.
 
-    Pass the original bytes as data at intake. The legacy Share-4 validator
+    Pass the original bytes as data at intake. The legacy share file validator
     continues to own fields outside this extension.
     """
     from measurement_window import MeasurementWindow
 
-    _require(isinstance(payload, dict) and payload.get('format') == EXTENDED_FORMAT, 'Share-4 format')
+    _require(isinstance(payload, dict) and payload.get('format') == EXTENDED_FORMAT, 'share file format')
     fields = EXTENSION_FIELDS & payload.keys()
     if data is not None:
         if fields:
-            _require(len(data) <= MAX_SHARE_BYTES, 'Share-4 exceeds 5 MiB')
+            _require(len(data) <= MAX_SHARE_BYTES, 'share file exceeds 5 MiB')
         try:
             decoded = json.loads(data.decode('utf-8'), object_pairs_hook=unique_object)
             matches = same(decoded, payload)
         except (ValueError, RecursionError):
-            raise ValueError('Invalid Share-4 JSON value') from None
-        _require(matches, 'Share-4 bytes do not match the payload')
+            raise ValueError('Invalid share file JSON value') from None
+        _require(matches, 'share file bytes do not match the payload')
     if not fields:
         return
     try:
         encoded = json.dumps(payload, allow_nan=False).encode('utf-8')
     except (TypeError, ValueError, OverflowError, RecursionError):
-        raise ValueError('Invalid Share-4 JSON value') from None
+        raise ValueError('Invalid share file JSON value') from None
     if data is None:
-        _require(len(encoded) <= MAX_SHARE_BYTES, 'Share-4 exceeds 5 MiB')
+        _require(len(encoded) <= MAX_SHARE_BYTES, 'share file exceeds 5 MiB')
     kind = payload.get('run_kind')
     _require(kind in ('baseline', 'health_check'), 'run_kind')
     if kind == 'baseline':
@@ -1238,12 +1256,12 @@ def validate_share4_extension(payload, *, data=None):
         validate_setup_health(payload['setup_health'])
 
 
-SHARE4_SUMMARY = {'en': ('The file for 8Hats contains a summary of how you use AI and details about your setup. Skill, MCP server and plugin names are not included, only their counts.', 'Your chats and file contents are never included in this file.', 'Nothing is sent unless you say yes to sending this exact file.'), 'ru': ('', '', '')}
-SHARE4_CONSENT = {'en': ('The file includes results for five ways of working, activity counts and dates, your time zone, working durations, the share of work at night, usage and estimated cost, as exact figures and as ranges, and details about your AI agent setup (OS, shell, model families, and counts of skills, MCP servers and plugins). It includes permission and sandbox settings, hooks, and readings on whether standing instructions reach your AI agents.', 'It also includes how the readings were made and checked, work and handoff patterns, time-saving estimates, and the measure you chose to track, if any.', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', 'The check removes values that look like keys, tokens or passwords, or hides them with [REDACTED]. It also hides email addresses and full file paths.', 'Only authorized 8Hats staff can see the full contents. In your 8Hats account, you see only a short line (AI agent and OS) and your report. On the Reports page of your 8Hats account, you can delete Checkups one by one or all at once.'), 'ru': ('', '', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', '', '')}
-SHARE4_CATEGORIES = {'en': '- Your AI use and results\n- Aggregate activity counts over the 14 days: for each request, how many minutes the AI agent worked and how many tool calls it tried, plus overlapping sessions and a first-week/second-week split. No content, dates, names or file paths.\n- Results of a short practice exercise the assistant ran: which of 4 answers were correct, and how many seconds it took.\n- Your setup\n- A few basic facts about this computer\n- Counts of add-ons\n\nEverything in the file:', 'ru': ''}
-SHARE4_OPEN = {'en': 'Open the exact file before deciding. If it changes, you need a fresh preview and must say yes again.', 'ru': ''}
-SHARE4_BENEFIT = {'en': 'Uploading adds your two weeks side by side, activity after your input, your business results separately, one next step, and a way to track changes from one run to the next. If you say no, you keep this report on your computer.', 'ru': ''}
+SHARE4_SUMMARY = {'en': ('The file for 8Hats contains a summary of how you use AI and details about your setup. Skill, MCP server and plugin names are not included, only their counts.', 'Your chats and file contents are never included in this file.', 'Nothing is sent unless you say yes to uploading this file.'), 'ru': ('', '', '')}
+SHARE4_CONSENT = {'en': ('The file includes results for five ways of working, activity counts and dates, your time zone, working durations, the share of work at night, usage and estimated cost, as precise figures and as ranges, and details about your AI agent setup (OS, shell, model families, the labelling model ID when used, and counts of skills, MCP servers and plugins). It includes permission and sandbox settings, hooks, and readings on whether standing instructions reach your AI agents.', 'It also includes how the readings were made and checked, work and handoff patterns, time-saving estimates, and the measure you chose to track, if any.', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', 'The check removes values that look like keys, tokens or passwords, or hides them with [REDACTED]. It also hides email addresses and full file paths.', 'Only authorized 8Hats staff can see the full contents. In your 8Hats account, you see only a short line (AI agent and OS) and your report. On the Reports page of your 8Hats account, you can delete Checkups one by one or all at once.'), 'ru': ('', '', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', '', '')}
+SHARE4_CATEGORIES = {'en': '- Your AI use and results\n- Aggregate activity counts over the 14 days: for each request, how many minutes the AI agent worked and how many tool calls it tried, plus overlapping sessions and a first-week/second-week split. No content, dates, names or file paths. The file can also include 14-day AI agent and chat peaks, active minutes including linked workers, SDK and automation counts, AI-reported business jobs and review coverage. Review the file and approve it separately before upload.\n- Results of a short practice exercise the assistant ran: which of 4 answers were correct, and how many seconds it took.\n- Your setup\n- A few basic facts about this computer\n- Counts of add-ons\n\nEverything in the file:', 'ru': ''}
+SHARE4_OPEN = {'en': 'Open the file before deciding. If it changes, you need a fresh preview and must say yes again.', 'ru': ''}
+SHARE4_BENEFIT = {'en': 'Uploading saves the reviewed file to your 8Hats account. Benchmark participation and visibility are separate choices. Uploading does not publish your results or guarantee a rank.', 'ru': ''}
 SHARE4_WITHHELD = {'en': 'Add-ons (counts only, no names)', 'ru': ''}
 SHARE4_BINDING = 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.'
 SHARE4_BINDING_NOTE = 'No computer name, user name, file paths or serial numbers are included.'
-SHARE4_PREVIEW_LEAD = 'Here is exactly what will be sent: counts, dates and setup details. Skill, plugin and connector (MCP server) names are not included. Models are listed by family only. No message text, code or file contents.'
+SHARE4_PREVIEW_LEAD = 'This is the file that will be uploaded: counts, dates and setup details. Skill, plugin and connector (MCP server) names are not included. The labelling model ID may be included. No message text, code or file contents.'

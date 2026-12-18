@@ -1,5 +1,4 @@
-"""What a run tried, found and where it stopped, as counts and closed codes (contract run-report-1; the open
-harness design of 17.12, WIRE W1-W4, CHECKUP C1/C5/C6; portion 6a).
+"""What a run tried, found and where it stopped, as counts and closed codes.
 
 Any agent on any harness and model runs the Checkup as far as it gets. This module keeps one small accumulator in the work
 folder (`run-report.json`), screens every observed name (W1), and builds two things from it:
@@ -8,7 +7,7 @@ folder (`run-report.json`), screens every observed name (W1), and builds two thi
 - the report-only document (format `agent-checkup-run-report-1`) for a run that ends without a scored report.
 
 The block never holds message text, file names, paths, session or agent ids, exception messages, or the user's or the
-computer's name. Sending is gated by OPEN_UPLOAD (off until the Cabinet's run-report endpoint is live, MIGRATION step 5).
+computer's name. Sending is gated by OPEN_UPLOAD (off until the 8Hats app's run-report endpoint is live).
 """
 import datetime as dt
 import getpass
@@ -21,7 +20,7 @@ import sys
 import uuid
 from pathlib import Path
 
-OPEN_UPLOAD = False      # contract run-report-1: on only after the Cabinet endpoint is live and this version is registered
+OPEN_UPLOAD = False      # on only after the 8Hats app endpoint is live and this version is registered
 SCHEMA = 'run-report-1'
 FORMAT = 'agent-checkup-run-report-1'
 ENDPOINT = '/api/agent/diagnostics/run-report'
@@ -46,7 +45,7 @@ CALIBRATION = ('verified', 'unverified', 'none')
 HARNESS_STATUS = ('read', 'partial', 'unreadable', 'found_not_read', 'not_found', 'not_selected', 'skipped')
 LAUNCHERS = ('paseo', 'terminal', 'ide', 'sdk', 'unknown')
 NATIVE = ('claude', 'codex', 'antigravity', 'gemini', 'kimi')
-# debug-summary-1 file and record codes (Cabinet debug-summary.ts) + the run-report-1 codes
+# debug-summary-1 file and record codes (the 8Hats app debug-summary.ts) + the run report codes
 REASON_CODES = frozenset((
     'file_older_than_window file_read_error file_missing file_subagent file_duplicate file_no_events_in_window '
     'file_sdk_excluded file_headless file_no_person_turn malformed_json not_object no_timestamp outside_window sidechain '
@@ -184,7 +183,7 @@ def failed(work, name, exc_or_code):
     save(work, rr)
 
 
-UPLOAD_CODES = ('replace_pending',)   # local only: run-report-1 has no upload stage (contract open point)
+UPLOAD_CODES = ('replace_pending',)   # local only: the run report has no upload stage
 
 
 def upload(work, code):

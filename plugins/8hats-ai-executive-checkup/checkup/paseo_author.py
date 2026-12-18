@@ -22,7 +22,7 @@ COLUMNS = {'timeline_rows': {'scope_id', 'item_type', 'client_message_id', 'reti
 QUERY = ("SELECT json_extract(r.row, '$.providerMessageId'), r.client_message_id "
          "FROM timeline_rows r JOIN timeline_scopes s ON s.id = r.scope_id "
          "WHERE s.subagent_id IS NULL AND r.item_type = 'user_message' AND r.retired_by IS NULL "
-         "AND json_extract(r.row, '$.providerMessageId') IS NOT NULL")
+         "AND json_valid(r.row)")
 _cache = {}
 # The map of the history being read; set by diagnose.read_sessions for the length of one read.
 CURRENT = None
@@ -33,8 +33,32 @@ AUTOMATED_LABELS = ('paseo.parent-agent-id', 'paseo.schedule-id', 'paseo.schedul
 _agents_cache = {}
 
 
+class Profile:
+    """One explicitly selected Paseo store, independent of the current PASEO_HOME."""
+    def __init__(self, folder):
+        self.folder = folder
+
+
+def agent_paths(home):
+    if isinstance(home, Profile):
+        from history_sources import link
+    else:
+        link = os.path.islink
+    base = db_path(home).parent / 'agents'
+    if link(base):
+        return
+    for group in base.glob('*'):
+        if link(group):
+            continue
+        for path in group.glob('*.json'):
+            if not link(path) and path.is_file():
+                yield path
+
+
 def db_path(home):
     """The Paseo database for this history home: $PASEO_HOME when it lies inside that home, else <home>/.paseo."""
+    if isinstance(home, Profile):
+        return home.folder / 'paseo.db'
     home = Path(home)
     base = home / '.paseo'
     env = os.environ.get('PASEO_HOME')
@@ -86,7 +110,7 @@ def load(home):
     """{provider message id: 'person' | 'agent'} from the local Paseo history, or None when it cannot be used."""
     path = db_path(home)
     try:
-        if not path.is_file():
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
             return None
         key = (str(path), path.stat().st_mtime_ns)
     except OSError:
@@ -108,7 +132,7 @@ def load_automated(home):
         return _agents_cache[key]
     found = set()
     try:
-        for path in base.glob('*/*.json'):
+        for path in agent_paths(home):
             try:
                 record = json.loads(path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
@@ -127,7 +151,7 @@ def load_automated(home):
 def author(record, provider='claude'):
     """'person' or 'agent' when the current Paseo map knows who sent this Claude Code user record, else None.
     Codex turns are joined per logical turn by codex_turns."""
-    if CURRENT is None or not isinstance(record, dict):
+    if not isinstance(record, dict):
         return None
     origin = record.get('origin')
     if record.get('isSidechain') or record.get('isMeta') or (isinstance(origin, dict) and origin.get('kind') in ('peer', 'agent')):
@@ -136,7 +160,7 @@ def author(record, provider='claude'):
         key = record.get('uuid') if record.get('type') == 'user' else None
     else:
         key = None
-    sender = CURRENT.get(key) if isinstance(key, str) else None
+    sender = (CURRENT or {}).get(key) if isinstance(key, str) else None
     if sender is None and record.get('type') == 'user' and record.get('sessionId') in AUTOMATED:
         return AGENT    # an unjoined turn in a worker or schedule-run session was sent by the agent that started it
     return sender
@@ -156,7 +180,7 @@ def resolve(sender, provider_person):
     return sender
 
 
-def codex_turns(rows, is_user_item):
+def codex_turns(rows, is_user_item, *, breaks=()):
     """{row index of a user response item: 'person' | 'agent'} for Codex logical turns.
 
     One logical turn is an item_completed UserMessage and the user response items logged since the previous one. Its
@@ -166,6 +190,11 @@ def codex_turns(rows, is_user_item):
         return {}
     ids, turns, group, closing = {}, [], [], []
     for index, row in enumerate(rows):
+        # A skipped row could have closed a turn. Never lend the next typed id to an earlier relay.
+        if index in breaks:
+            if closing:
+                turns.append((group, closing))
+            group, closing = [], []
         if is_user_item(row):
             if closing:
                 turns.append((group, closing))
@@ -177,6 +206,7 @@ def codex_turns(rows, is_user_item):
         if (row.get('type') == 'event_msg' and payload.get('type') == 'item_completed' and isinstance(item, dict)
                 and item.get('type') == 'UserMessage'):
             key = item.get('id')
+            key = key if isinstance(key, str) else None
             ids[key] = ids.get(key, 0) + 1
             closing.append(key)
     if closing:

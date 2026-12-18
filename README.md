@@ -27,7 +27,7 @@ In Claude Code, run `claude plugin install 8hats-executive-verify --marketplace 
 
 ### 8Hats AI Executive Checkup
 
-In Claude Code, run `claude plugin install 8hats-ai-executive-checkup --marketplace 8hats/marketplace`, then ask Claude to run the Checkup. If you installed the earlier `checkup` entry, remove it first.
+With the [8Hats AI Executive Checkup plugin](plugins/8hats-ai-executive-checkup#how-to-use) installed in Claude Code, ask Claude to run the Checkup. You can read your report locally and decide whether to share results with your 8Hats account.
 
 ## Agents Cowork plugins
 

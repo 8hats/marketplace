@@ -1,4 +1,4 @@
-"""Explicit measurement bounds shared by the CLI, log readers and Share-4."""
+"""Explicit measurement bounds shared by the CLI, log readers and share file."""
 from bisect import bisect_right
 from collections import Counter
 import datetime as dt
@@ -187,7 +187,7 @@ def concurrency(roots, wall, *, overnight_known, lookback=(), estimate=False):
 
 # Anomalies the readers absorb are counted here and never turn a run partial. A closed map of counts, local files only.
 WARNING_KEYS = ('clock_skew_sessions', 'boundary_sessions', 'unreadable_files', 'unreadable_folders',
-                'partly_read_files', 'dropped_lines')
+                'partly_read_files', 'dropped_lines', 'truncated_tail_lines')
 
 
 def scan_warnings(stats):
@@ -207,3 +207,38 @@ def scan_loss(state):
     lost_stores: any history error counts as loss there, as it did."""
     stores = state.get('lost_stores', state.get('history_errors'))
     return bool(state.get('partial_dates') or stores)
+
+
+# 7.25: the local report names, per harness, how many history files it could not read. Closed names,
+# counts only: never a path, file name or session id. Local package only (no accepted share field carries it).
+HARNESS_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI',
+                 'kimi': 'Kimi Code', 'other': 'Other AI agents in Paseo'}
+
+
+def unreadable_by_harness(stats):
+    """{provider: {'unreadable': n, 'partial': m}} for closed providers with a nonzero count."""
+    out = {}
+    for provider, row in sorted((stats.get('unreadable_by_harness') or {}).items()):
+        if provider not in HARNESS_NAMES or not isinstance(row, dict):
+            continue
+        counts = {key: int(row.get(key) or 0) for key in ('unreadable', 'partial')}
+        if any(counts.values()):
+            out[provider] = counts
+    return out
+
+
+def unreadable_lines(by_harness):
+    """One line per harness, e.g. 'Antigravity: 2 files unreadable', 'Kimi Code: 1 file read in part'."""
+    lines = []
+    for provider, row in sorted((by_harness or {}).items()):
+        if provider not in HARNESS_NAMES or not isinstance(row, dict):
+            continue
+        parts = []
+        n, m = row.get('unreadable') or 0, row.get('partial') or 0
+        if type(n) is int and n > 0:
+            parts.append(f'{n:,} {"file" if n == 1 else "files"} unreadable')
+        if type(m) is int and m > 0:
+            parts.append(f'{m:,} {"file" if m == 1 else "files"} read in part')
+        if parts:
+            lines.append(f'{HARNESS_NAMES[provider]}: {", ".join(parts)}')
+    return lines
