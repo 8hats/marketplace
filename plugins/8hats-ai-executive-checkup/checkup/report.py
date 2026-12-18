@@ -780,7 +780,7 @@ def import_links(share):
     return f'{IMPORT_URL}#r={payload}', f'{IMPORT_URL}#r={payload}&next={NEXT_CALL}'
 
 
-DETAIL_REQUEST = 'Send my Checkup results to my 8Hats account for the detailed report. Checkup package: {}. Work folder: {}. Results: {}.'
+DETAIL_REQUEST = 'Send my Checkup results to my 8Hats account for the detailed report. Work folder: {1}. Results: {2}.'
 DETAIL_BEFORE = ('Click “Get detailed report” to see the prompt. Copy it, or use Copy, then paste it into the same session where '
                  'you ran this Checkup.')
 
@@ -799,12 +799,16 @@ def result_label(exact, lang='en'):
     return 'Open your 8Hats reports'
 
 
-def detail_button(results_url=None, lang='en', *, exact=False, paths=None, host=None, example=False, shared_copy=False):
+def detail_button(results_url=None, lang='en', *, exact=False, paths=None, host=None, example=False, shared_copy=False, upload_status=None):
     esc = html.escape
     secondary = 'Upload it yourself in Reports'
     label = 'Get detailed report'
     if results_url:
         primary = f'<a class="cta2" href="{esc(results_url)}">{result_label(exact, "en")}</a>'
+    elif not example and upload_status == 'confirmed-in-reports':
+        return '<p class="upload-status">You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.</p>'
+    elif not example and upload_status == 'unverified-receipt':
+        return '<p class="upload-status">This run has no verified 8Hats receipt link. Open your 8Hats account → Reports to check whether the result arrived before uploading again.</p>'
     elif paths:
         request = DETAIL_REQUEST.format(*paths)
         tool = host if host in ('Claude Code', 'Codex') else 'AI assistant'
@@ -835,7 +839,8 @@ def detail_button(results_url=None, lang='en', *, exact=False, paths=None, host=
 
 def detail_control(pkg, lang='en', *, example=False, shared_copy=False):
     return detail_button(pkg.get('_results_url'), lang, exact=pkg.get('_results_exact', False),
-                         paths=pkg.get('_handoff_paths'), host=pkg.get('_report_host'), example=example, shared_copy=shared_copy)
+                         paths=pkg.get('_handoff_paths'), host=pkg.get('_report_host'), example=example,
+                         shared_copy=shared_copy, upload_status=pkg.get('_upload_status'))
 
 
 def standing_prompt(pkg, rule, *, example=False):
@@ -862,8 +867,11 @@ def calls_html(share=None, example=False, results_url=None, *, pkg=None):
     call_text = S['call_example'] if example and share is None else 'Pick a time in the calendar. No account needed. Booking sends none of your Checkup data.'
     # 7.22: the upload line names the file, where it is and what it holds; a memo
     # without a share file of this run (the package's example) keeps the 7.21 line, which names no file
+    upload_status = (pkg or {}).get('_upload_status')
     upload_text = ('Your results are in your 8Hats account.' if results_url else
                    'Optional, with a free account.' if example else
+                   'You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.' if upload_status == 'confirmed-in-reports' else
+                   'This run has no verified 8Hats receipt link. Open your 8Hats account → Reports to check whether the result arrived before uploading again.' if upload_status == 'unverified-receipt' else
                    'Optional. Free account. Counts, dates, versions, setup. Nothing is sent until you ask your AI assistant to send it.')
     return (f'<div data-section="calls"><section class="ctas"><div class="cta-col call"><h2>{esc(S["call_h"])}</h2>'
             f'<p>{esc(call_text)}</p>'
@@ -1218,7 +1226,7 @@ def build(pkg, lang='en', share_bytes=None, example=False):
 {why_html}
 {assistant_history_html(pkg, lang)}
 {memo_tail}
-<p>{'Your results were received in your 8Hats account.' if pkg.get('_results_url') else 'Sharing is optional. You can review the checked file before deciding whether to upload it.'}</p>
+<p>{'Your results were received in your 8Hats account.' if pkg.get('_results_url') else 'You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.' if pkg.get('_upload_status') == 'confirmed-in-reports' else 'This run has no verified 8Hats receipt link. Open your 8Hats account → Reports to check whether the result arrived before uploading again.' if pkg.get('_upload_status') == 'unverified-receipt' else 'Sharing is optional. You can review the checked file before deciding whether to upload it.'}</p>
 {detail_control(pkg, lang)}
 </main></body></html>"""
 

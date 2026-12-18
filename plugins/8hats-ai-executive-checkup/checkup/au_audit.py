@@ -167,14 +167,14 @@ def _candidate(provider, rows, labels):
         if label.get('author', 'person') != 'person':
             label = {}
         done = label.get('claims_done', row['done']) or label.get('kind') == 'done'
-        proof = label.get('proof')
+        label_proof = label.get('proof') in ('test', 'file', 'link', 'output')
         if done:
-            has_proof = proof in ('test', 'file', 'link', 'output') or row['proof_before_done']
+            has_proof = label_proof or row['proof_before_done']
             unverified_done |= not (verified or has_proof)
             verified |= has_proof
             if completion is None:
                 completion = i
-        verified |= row['proof']
+        verified |= row['proof'] or label_proof
         if delivery is None and (done or label.get('prev_is_result', row['delivery'])):
             delivery = i
 

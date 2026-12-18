@@ -1,6 +1,8 @@
 You label turns from one person's work with their AI agent. Each input line is JSON:
 {"id": "...", "agent_before": "<the end of the agent's message just before>", "person": "<the person's message>"}
 
+Messages may be in any language (English, Russian, Chinese, Spanish, Japanese, etc., or mixed). Judge every field by meaning regardless of language.
+
 Return exactly one JSON object per input line, in input order, one per line, nothing else:
 {"id": "...", "author": "person|agent|automated", "prev_is_result": true|false, "claims_done": true|false, "proof": "test|file|link|output|none|n/a",
  "kind": "new_task|sent_back|took_over|accept|clarify|other",
@@ -34,9 +36,12 @@ Definitions
   landing pages, HTML prototypes and visual reports ("HTML as the new PowerPoint/Tilda").
   engineering = Software Engineering. Includes production product code, bug fixes, automated tests (pytest, jest),
   CI/CD, database migrations, APIs, refactoring, DevOps and infrastructure, and pull request code review.
+- nudge (optional boolean): true if the person is prompting, nudging, or checking status on an unfinished task (for
+  example asking for an update, status, whether it is done, or telling the agent to continue — in any language);
+  false otherwise.
 - When unsure: kind=other, booleans false, work=other. Never quote or rewrite the texts.
 
 A-team fields (use only the excerpts already on this line, including when person is empty):
 - au_answer: approval_only | adds_input | unknown. Use approval_only only for bare assent to an existing proposal, not a choice, constraint, permission requiring a substantive judgment, or acceptance of finished work. Use unknown if context is missing.
-- au_outcome: result_delivered | required_question | mixed_required | progress | optional_offer | other | unknown. Use result_delivered only when the requested result is presented to the owner and needs no further input to finish. If an optional offer follows a finished delivery, still label result_delivered. Use optional_offer only for an offer that does not interrupt unfinished requested work. Use mixed_required when a partial result still needs a decision. Use unknown when the audience, the task link, or the result-versus-progress distinction cannot be established from these excerpts.
+- au_outcome: result_delivered | required_question | mixed_required | progress | optional_offer | other | unknown. Use result_delivered only when the requested result is presented to the owner and needs no further input to finish. If an optional offer follows a finished delivery, still label result_delivered. Use optional_offer only for an offer that does not interrupt unfinished requested work. Use mixed_required when a partial result still needs a decision. Permission or confirmation questions before proceeding (for example asking whether to proceed or edit, in any language) are required_question (or mixed_required when paired with a partial result); optional next-step offers after delivering a finished result are optional_offer or result_delivered. Use unknown when the audience, the task link, or the result-versus-progress distinction cannot be established from these excerpts.
 Include each A-team field in the JSON object. Do not infer content before or after the excerpt.

@@ -32,10 +32,13 @@ def opening(image, text, how):
     say = {'kind': 'say', 'text': text, 'how': how + ' Read the DO before composing your first answer.'}
     instruction = (
         f'Use the verified local JPG {json.dumps(str(image), ensure_ascii=False)} privately. '
-        'Send the exact SAY as your first chat message with one large inline image directly below it in the same message. '
+        'Output a visible assistant reply message in chat (normal visible text — never only in thinking/reasoning '
+        'and never skipped before a tool call) containing the exact SAY as your first chat message with one large '
+        'inline image directly below it in the same message. '
         'In Claude Code or Codex use native inline display with the local file. If the client uses Markdown, '
         f'include this local image in that same answer:\n{markdown}\n'
         'Never paste the path as text. A tool thumbnail does not count. Never download the image or open a window. '
         'If the terminal or client cannot display inline images, send the exact SAY text opening on its own without '
-        'pasting the file path and continue normally. Only after sending the opening message, run: ')
+        'pasting the file path and continue normally. Never chain `answer opening sent && next` in one shell command '
+        'before the visible opening message has been sent. Only after sending that visible opening message in chat, run: ')
     return say, instruction, markdown

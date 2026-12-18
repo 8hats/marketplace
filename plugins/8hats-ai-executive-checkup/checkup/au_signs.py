@@ -300,6 +300,20 @@ def _tasks(own, labels):
     return tasks
 
 
+def _is_question_assent(uid, fallback_assent, labels):
+    ans = labels[uid].get('au_answer')
+    if ans == 'approval_only':
+        return True
+    if ans == 'adds_input':
+        return False
+    return bool(fallback_assent)
+
+
+def _is_nudge(uid, fallback_nudge, labels):
+    flag = labels[uid].get('nudge')
+    return flag if isinstance(flag, bool) else bool(fallback_nudge)
+
+
 def readings(evidence, labels, measures):
     results = existing(measures)
     if not evidence:
@@ -326,11 +340,15 @@ def readings(evidence, labels, measures):
         own_ids = {turn[1] for turn in own}
         has_reply |= session['has_reply']
         n_questions += len(session['questions'])
-        n_assents += sum(assent and uid in own_ids for uid, assent in session['questions'])
+        n_assents += sum(
+            _is_question_assent(uid, assent, labels)
+            for uid, assent in session['questions']
+            if uid in own_ids
+        )
         for _, uid, _, nudge, passages in own:
             for passage in passages:
                 sessions_by_passage[passage].add(si)
-            n_nudges += nudge
+            n_nudges += _is_nudge(uid, nudge, labels)
             n_takeovers += labels[uid]['kind'] == 'took_over'
         tasks = _tasks(own, labels)
         n_tasks += len(tasks)
@@ -531,7 +549,7 @@ def canonical(evidence, labels, legacy, measures, *, dropped_lines=None):
                 stretch = _longest_stretch(session, trace, task, start, end)
                 if stretch is not None:
                     longest.append(stretch)
-                    nudges += sum(turn[3] for turn, _ in task)
+                    nudges += sum(_is_nudge(turn[1], turn[3], labels) for turn, _ in task)
                 if task[0][1] == 'new_task' and task[0][0][2]:
                     short_candidates += 1
                     delivery = next((p[1] for p in pauses if p[4] == 'result_delivered' and p[1] is not None), None)

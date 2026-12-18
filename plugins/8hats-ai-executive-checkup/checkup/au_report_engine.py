@@ -907,7 +907,7 @@ def _render_with_mods(
     else:
         detail_pkg.pop('_handoff_paths', None)
 
-    if valid_results_url:
+    if valid_results_url or (not example and detail_pkg.get('_upload_status') in ('confirmed-in-reports', 'unverified-receipt')):
         upload_guide_html = ''
     elif valid_handoff is not None:
         upload_guide_html = f'<p class="upload-hint">{esc(report.DETAIL_BEFORE)}</p>'

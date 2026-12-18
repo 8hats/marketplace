@@ -286,6 +286,8 @@ def cta_target(pkg, example):
         return SAMPLE_REPORT_URL, 'Preview detailed report'
     if pkg.get('_results_url'):
         return pkg['_results_url'], report.result_label(pkg.get('_results_exact', False))
+    if pkg.get('_upload_status') in ('confirmed-in-reports', 'unverified-receipt'):
+        return 'https://app.8hats.ai/dashboard/diagnostics', 'Open Reports'
     if pkg.get('_handoff_paths'):
         return '#detail-prompt', 'Get detailed report'
     return report.DETAILS_URL, 'Open Reports'
@@ -769,7 +771,7 @@ CSS += """
 
 def upload_html(pkg, example):
     """How to send the results later: a prompt for the AI assistant that opens without a script, or a manual upload."""
-    if example:
+    if example or pkg.get('_upload_status') in ('confirmed-in-reports', 'unverified-receipt'):
         return ''
     manual = (f'<a class="manual-upload" href="{esc(report.DETAILS_URL)}" target="_blank" rel="noopener">'
               'Manual upload in Reports</a>')
@@ -797,16 +799,20 @@ def unlock_html(pkg, example):
     # The «Get detailed report» control, the prompt and the manual upload stay under the button: the flow's chat texts name
     # that control, and the manual upload is the fallback on every route.
     later = upload_html(pkg, example)
+    upload_status = pkg.get('_upload_status')
+    settled = bool(results) or upload_status in ('confirmed-in-reports', 'unverified-receipt')
     note = ('Example only · No upload. The next screen uses illustrative data.' if example else
             'Your report is saved in your account.' if results else
+            'You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.' if upload_status == 'confirmed-in-reports' else
+            'This run has no verified 8Hats receipt link. Open your 8Hats account → Reports to check whether the result arrived before uploading again.' if upload_status == 'unverified-receipt' else
             'Review the file with your AI agent before you approve the upload. You can also keep this report local.')
     external = '' if href.startswith('#') else ' target="_blank" rel="noopener"'
     return ('<section class="card pad unlock" aria-labelledby="next"><h2 id="next">Your next 14 days</h2>'
             '<p>Pick one change from your action plan. Check again in two weeks to see what changed.</p>'
             f'<div class="row ctas bottomCTA"><a class="btn primary big" id="open-detailed"{external} href="{esc(href)}">'
-            f'{label}{"" if results else ARROW}</a></div>'
+            f'{label}{"" if settled else ARROW}</a></div>'
             '<p class="small">Free and private with a saved Checkup.</p>'
-            f'<p class="small">{note}</p>' + (f'<p class="small">{PRIVACY}</p>' if not example and not results else '')
+            f'<p class="small">{note}</p>' + (f'<p class="small">{PRIVACY}</p>' if not example and not settled else '')
             + later + '</section>')
 
 
