@@ -20,6 +20,42 @@ import history_sources as sources
 
 from measurement_window import EventWindow, event_timestamp
 import agent_activity
+import readers as _readers
+from readers._common import (
+    CODEX_AUTOMATION_ORIGINATORS,
+    INTERACTIVE_CLAUDE,
+    INTERACTIVE_CODEX,
+    PASEO_RELAY_SUFFIX,
+    PASEO_SYSTEM_RELAY,
+    RELAY,
+    SDK_CLAUDE,
+    SKIP,
+    _PREFILTER_KEEP,
+    _ReadHealth,
+    _TAIL_STAMP_RE,
+    _check_usage,
+    _is_automated_antigravity,
+    _line_before,
+    _norm_usage,
+    _open_nofollow,
+    _records,
+    _safe_int,
+    _strip_paseo_user_message_tags,
+    _strip_user_request_wrapper,
+    _tail_before,
+    _tail_max_ts,
+    _window_contains,
+    claude_person_mark,
+    count_unreadable_line,
+    is_automated_turn,
+    is_codex_user_event,
+    is_codex_user_item,
+    paseo_author,
+    paseo_resolve,
+    person_text,
+    text_of,
+    ts,
+)
 
 HERE = Path(__file__).resolve().parent
 MEMO_LANGS = ('en',)              # the languages the memo code can write
@@ -33,15 +69,6 @@ def memo_langs():
     return [lang for lang in MEMO_LANGS if lang == 'en' or (HERE / f'AGENT-INSTRUCTIONS.{lang}.md').is_file()]
 
 
-SKIP = ('<command-name>', '<local-command', 'Caveat:', '<task-notification>', '[Request interrupted',
-        'This session is being continued', '<environment_context>', '<user_instructions>', '# AGENTS.md', '<turn_aborted>',
-        '<user_shell_command>', '<system-reminder>', '<permissions instructions>', '<skill>', '<paseo-system>')
-INTERACTIVE_CLAUDE = {None, 'cli', 'claude-vscode', 'claude-desktop', 'claude-jetbrains'}
-INTERACTIVE_CODEX = {None, 'codex_cli_rs', 'codex_vscode', 'codex-tui', 'Codex Desktop'}
-CODEX_AUTOMATION_ORIGINATORS = ('codex_exec', 'exec')
-# Claude sessions run through the Agent SDK (Paseo and similar hosts) carry these; one-prompt `claude -p` runs do too,
-# so with --include-sdk only sessions with at least two person turns count, and agents' relays are filtered by author.
-SDK_CLAUDE = {'sdk-cli', 'sdk-ts', 'sdk-py'}
 GAP_ACTIVE, GAP_STRETCH, BATCH = 10, 30, 40
 # Window rule: last 2 weeks; if too little data, a month. A share near 50 % needs about 96 cases for
 # ±10 percentage points at 95 % (1.96² × 0.25 / 0.1²); about half of a person's messages react to a result,
@@ -61,928 +88,52 @@ class ClassifierError(RuntimeError):
     pass
 
 
-def ts(v):
-    try:
-        t = dt.datetime.fromisoformat(str(v).replace('Z', '+00:00'))
-        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
-    except (ValueError, TypeError):
-        return None
-
-
-def text_of(c):
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        if any(isinstance(b, dict) and b.get('type') in ('tool_result', 'function_call_output') for b in c):
-            return None
-        return '\n'.join(
-            b['text'] for b in c
-            if isinstance(b, dict) and isinstance(b.get('text'), str) and b.get('type') in (None, 'text', 'input_text', 'output_text')
-        )
-    return None
-
-
-RELAY = re.compile(r'^<[a-z-]+-message\b')
-# Paseo can append its envelope to the relayed text instead of leading with it.
-PASEO_RELAY_SUFFIX = re.compile(
-    r'(?:^|\n)<paseo-message\b(?=[^>\n]*\bmessage-id="[^"]+")(?![^>\n]*\bkind="user-message")'
-    r'(?=[^>\n]*(?:\bsource-agent-id="[^"]+"|\bkind="(?:schedule|agent-notification)"))[^>\n]*/>\s*$'
-)
-
-
-# Paseo's leading system envelope carries the sending agent or an automated kind. An explicit user-message kind stays
-# a person turn even when the envelope also names a source agent.
-PASEO_SYSTEM_RELAY = re.compile(
-    r'^<paseo-system\b(?![^>\n]*\bkind="user-message")(?=[^>\n]*(?:\bsource-agent-id="[^"]+"|\bkind="(?:agent-message|agent-notification|schedule)"))'
-)
-
-
-def is_automated_turn(text):
-    text = _strip_user_request_wrapper(text).lstrip()
-    return bool(RELAY.match(text) or PASEO_RELAY_SUFFIX.search(text) or PASEO_SYSTEM_RELAY.match(text)
-                or text.startswith((*SKIP, '<SYSTEM_MESSAGE>')))
-
-
-def paseo_resolve(sender, provider_person):
-    import paseo_author as pa
-    return pa.resolve(sender, provider_person)
-
-
-def paseo_author(record, provider='claude'):
-    # The run's Paseo author map lives in paseo_author, so every importer (also diagnose.py run as a script) sees one state.
-    import paseo_author as pa
-    return pa.author(record, provider)
-
-
-def is_codex_user_item(record):
-    payload = record.get('payload') or {}
-    return record.get('type') == 'response_item' and payload.get('type') == 'message' and payload.get('role') == 'user'
-
-
-def is_codex_user_event(record):
-    payload = record.get('payload') or {}
-    return record.get('type') == 'event_msg' and payload.get('type') == 'user_message'
-
-
-def claude_person_mark(record):
-    origin = record.get('origin')
-    return isinstance(origin, dict) and origin.get('kind') == 'human'
-
-
-def person_text(s):
-    return s.strip() if isinstance(s, str) and s.strip() and not is_automated_turn(s) else None
-
-
-class _ReadHealth:
-    """One source file, including preview reads where no text or trace is retained."""
-    parsed = dropped_lines = truncated_tail_lines = 0
-    line = 0
-    partial = False
-    hash_digest = True
-    prefilter_lo = None
-    prefilter_min_bytes = 0
-    origin_ready = True
-    index_lo = None
-    boundary_hit = False
-
-
-def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_json=False, event_window=None):
-    if (malformed_json and evidence.parsed and not raw.endswith(b'\n')
-            and raw.lstrip().startswith(b'{')):
-        # 7.25: the file is being written; its unfinished last line is skipped and counted
-        # as a warning, never a dropped line, and never makes the file, session or harness partial.
-        evidence.truncated_tail_lines += 1
-        return
-    if timestamp is None:
-        # A damaged record can still have an intact timestamp field.
-        match = re.search(rb'"timestamp"\s*:\s*"([^"\\]+)"', raw)
-        if match:
-            parse = event_timestamp if event_window else ts
-            timestamp = parse(match[1].decode('ascii', errors='replace'))
-    if event_window:
-        if timestamp is None:
-            evidence.partial = True
-        event_window.observe(timestamp)
-        in_window = event_window.contains(timestamp)
-    else:
-        in_window = timestamp is None or lo <= timestamp < hi
-    index_lo = getattr(evidence, 'index_lo', None)
-    if timestamp is not None and index_lo is not None and lo is not None and index_lo <= timestamp < lo:
-        evidence.boundary_hit = True
-    if in_window:
-        evidence.dropped_lines += 1
-
-
-_TAIL_STAMP_RE = re.compile(rb'"(?:timestamp|created_at)"\s*:\s*"([^"\\]+)"')
-_PREFILTER_KEEP = (
-    b'session_meta', b'"type":"user"', b'"type": "user"', b'"role":"user"', b'"role": "user"',
-    b'user_message', b'USER_INPUT', b'UserMessage', b'is_subagent',
-    b'totalCostUSD', b'totalLinesAdded', b'totalLinesRemoved',
-)
-
-
-def _window_contains(lo, hi, health):
-    index_lo = getattr(health, 'index_lo', None)
-    def contains(stamp):
-        if stamp is None:
-            return False
-        if lo <= stamp < hi:
-            return True
-        if index_lo is not None and index_lo <= stamp < lo:
-            health.boundary_hit = True
-        return False
-    return contains
-
-
-def _tail_max_ts(f):
-    """Latest parseable tail timestamp when f opens safely without symlinks and every tail timestamp is parseable, else None."""
-    try:
-        with _open_nofollow(f) as fh:
-            size = os.fstat(fh.fileno()).st_size
-            if size > 65536:
-                fh.seek(size - 65536)
-            tail = fh.read()
-    except OSError:
-        return None
-    latest = None
-    for match in _TAIL_STAMP_RE.finditer(tail):
-        stamp = ts(match.group(1).decode('ascii', errors='replace'))
-        if stamp is None:
-            return None
-        if latest is None or stamp > latest:
-            latest = stamp
-    return latest
-
-
-def _tail_before(f, lo):
-    """True only when f opens safely without symlinks, has >=1 parseable tail timestamp, and every tail timestamp < lo."""
-    latest = _tail_max_ts(f)
-    return latest is not None and latest < lo
-
-
-def _line_before(raw, prefilter_lo, health=None):
-    """True only when raw is a complete JSON-object line with >=1 parseable timestamp and every timestamp < prefilter_lo."""
-    if not raw.endswith(b'\n'):
-        return False
-    stripped = raw.strip()
-    if not (stripped.startswith(b'{') and stripped.endswith(b'}')):
-        return False
-    for token in _PREFILTER_KEEP:
-        if token in raw:
-            return False
-    index_lo = getattr(health, 'index_lo', None)
-    found = saw_boundary = False
-    for match in _TAIL_STAMP_RE.finditer(raw):
-        stamp = ts(match.group(1).decode('ascii', errors='replace'))
-        if stamp is None or stamp >= prefilter_lo:
-            return False
-        if index_lo is not None and stamp >= index_lo:
-            saw_boundary = True
-        found = True
-    if found and saw_boundary:
-        health.boundary_hit = True
-    return found
-
-
-def _records(lines, health, lo, hi, event_window):
-    prefilter_lo = None if event_window is not None else getattr(health, 'prefilter_lo', None)
-    prefilter_min = getattr(health, 'prefilter_min_bytes', 0)
-    hash_digest = getattr(health, 'hash_digest', True)
-    for raw in lines:
-        if hash_digest and getattr(health, 'activity', None):
-            health.activity.digest.update(raw)
-        if not raw.strip():
-            continue
-        if (prefilter_lo is not None and health.parsed >= 5 and getattr(health, 'origin_ready', True)
-                and not (getattr(health, 'activity', None) and health.activity.labelling)
-                and len(raw) >= prefilter_min and _line_before(raw, prefilter_lo, health)):
-            continue
-        health.line += 1
-        try:
-            row = json.loads(raw)
-        except (ValueError, RecursionError):
-            count_unreadable_line(health, raw, lo, hi, malformed_json=True, event_window=event_window)
-            continue
-        if not isinstance(row, dict) or not row:
-            count_unreadable_line(health, raw, lo, hi, event_window=event_window)
-            continue
-        health.parsed += 1
-        yield raw, row
-
-
-def _check_usage(record, key, health):
-    """Invalid counters are missing evidence. Keep the rest of the message and its action."""
-    usage = record.get(key)
-    if usage is None:
-        return
-    fields = ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens',
-              'cached_input_tokens', 'total_tokens')
-    if not isinstance(usage, dict) or any(type(usage[k]) is not int or usage[k] < 0
-                                          for k in fields if usage.get(k) is not None):
-        health.partial = True
-        record.pop(key)
-
-
-def read_claude(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
-    health = health or au_log or _ReadHealth()
-    get_stamp = event_timestamp if event_window else ts
-    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
-    ev, origin = [], None
-    health.origin_ready = False
-    seen_responses = set()
-    activity = getattr(health, 'activity', None)
-    if activity is None and Path(f).parent.name == 'subagents':
-        activity = agent_activity.Native('claude', f)
-    with _open_nofollow(f) as fh:
-        for raw, d in _records(fh, health, lo, hi, event_window):
-            t = get_stamp(d.get('timestamp'))
-            if (not isinstance(d.get('type'), str) or isinstance(d.get('sessionId'), (list, dict))
-                    or isinstance(d.get('entrypoint'), (list, dict)) or isinstance(d.get('uuid'), (list, dict))):
-                count_unreadable_line(health, raw, lo, hi, t, event_window=event_window)
-                continue
-            if d.get('type') in ('user', 'assistant'):
-                message = d.get('message')
-                if (t is None or not isinstance(message, dict)
-                        or not isinstance(message.get('content') or [], (str, list))
-                        or isinstance(message.get('id'), (dict, list))):
-                    count_unreadable_line(health, raw, lo, hi, t, event_window=event_window)
-                    continue
-                _check_usage(message, 'usage', health)
-                if activity:
-                    activity.claude(d, t, contains(t), text_of)
-                    if (d['type'] == 'user' and not d.get('isMeta') and not d.get('isSidechain')
-                            and not activity.child and not activity.labelling and t < lo
-                            and person_text(text_of(message.get('content')))):
-                        sender = paseo_resolve(paseo_author(d), claude_person_mark(d))
-                        activity.human |= sender == 'person' or sender is None and claude_person_mark(d)
-            if activity and (activity.child or activity.labelling):
-                if activity.labelling and d.get('type') == 'assistant' and isinstance(d.get('uuid'), str):
-                    activity.masked.add(d['uuid'])
-                continue
-            if event_window and not d.get('isSidechain') and d.get('type') in ('user', 'assistant'):
-                event_window.observe(t)
-            if setup_counter is not None:
-                setup_counter.feed(d, t, contains(t))
-            origin = origin or d.get('entrypoint')
-            if origin:
-                health.origin_ready = True
-            if au_log is not None and t and (event_window.before_window(t) if event_window else t < lo) and not d.get('isSidechain'):
-                au_log.trace.before_window |= d.get('type') in ('assistant', 'user')
-            if not contains(t) or d.get('isSidechain'):
-                continue
-            if au_log is not None:
-                au_log.feed(d, len(ev), t)
-            m = d.get('message') or {}
-            if d.get('type') == 'assistant':
-                u = m.get('usage') or {}
-                tok = sum(int(u.get(k) or 0) for k in ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
-                txt = '\n'.join(b['text'] for b in m.get('content') or []
-                                if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str))
-                blocks = m.get('content') or []
-                action = bool(txt or any(isinstance(block, dict) and block.get('type') == 'tool_use' for block in blocks))
-                key = (m.get('id'), txt, tuple(str(block.get('id')) for block in blocks
-                                             if isinstance(block, dict) and block.get('type') == 'tool_use'))
-                if activity and isinstance(d.get('uuid'), str):
-                    activity.ids[len(ev)] = d['uuid']
-                if not action or key[0] and key in seen_responses:
-                    if activity:
-                        activity.ignored.add(len(ev))
-                    if setup_counter is not None:
-                        setup_counter.structural_ignored.append(len(ev))
-                if key[0]:
-                    seen_responses.add(key)
-                ev.append((t, 'agent', txt, tok))
-            elif d.get('type') == 'user' and not d.get('isMeta'):
-                actor = d.get('origin')
-                origin_kind = actor.get('kind') if isinstance(actor, dict) else None
-                if origin_kind in ('peer', 'agent') and not d.get('holdsPersonsWords'):
-                    if activity:
-                        activity.ignored.add(len(ev))
-                    ev.append((t, 'agent', '', 0))
-                    continue
-                s = person_text(text_of(m.get('content')))
-                actor = d.get('origin')
-                if isinstance(actor, dict) and actor.get('kind') in ('peer', 'agent') and not d.get('holdsPersonsWords'):
-                    continue
-                sender = paseo_resolve(paseo_author(d), claude_person_mark(d))
-                if s and activity and (sender == 'person' or sender is None and claude_person_mark(d)):
-                    activity.human = True
-                if s and sender != 'agent':
-                    ev.append((t, 'person', s, 0))
-    if activity and activity.worker and origin in INTERACTIVE_CLAUDE:
-        activity.worker = False
-    if activity and activity.child:
-        return origin, 'sub', []
-    return origin, origin in INTERACTIVE_CLAUDE or ('sdk' if origin in SDK_CLAUDE else False), ev
-
-
-def read_codex(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
-    health = health or au_log or _ReadHealth()
-    get_stamp = event_timestamp if event_window else ts
-    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
-    rows, origin, sub, automated = [], None, False, False
-    native_user_thread = False
-    breaks, previous = set(), 0
-    activity = getattr(health, 'activity', None)
-    with _open_nofollow(f) as fh:
-        for raw, record in _records(fh, health, lo, hi, event_window):
-            stamp = get_stamp(record.get('timestamp'))
-            payload = record.get('payload') or {}
-            if (not isinstance(record.get('type'), str) or not isinstance(payload, dict)
-                    or record.get('type') == 'session_meta' and (
-                        isinstance(payload.get('originator'), (dict, list)) or isinstance(payload.get('id'), (dict, list)))
-                    or record.get('type') in ('event_msg', 'response_item') and not isinstance(payload.get('type'), str)
-                    or record.get('type') in ('event_msg', 'response_item') and stamp is None
-                    or payload.get('type') == 'token_count' and not isinstance(payload.get('info') or {}, dict)
-                    or payload.get('type') in ('user_message', 'agent_message') and not isinstance(payload.get('message'), str)):
-                count_unreadable_line(health, raw, lo, hi, stamp, event_window=event_window)
-                continue
-            if payload.get('type') == 'token_count':
-                _check_usage(payload.get('info') or {}, 'last_token_usage', health)
-            if health.line != previous + 1:
-                breaks.add(len(rows))
-            previous = health.line
-            rows.append(record)
-            if setup_counter is not None:
-                setup_counter.feed(record, stamp, contains(stamp))
-    # Newer rollouts carry the person's text twice (event user_message and response_item role=user); use the events then.
-    has_event_user = any(r.get('type') == 'event_msg' and (r.get('payload') or {}).get('type') == 'user_message' for r in rows)
-    ev = []
-    # Response-item text is the canonical action when the event stream logs
-    # the same assistant text a second time.
-    response_text = {}
-    for row in rows:
-        payload = row.get('payload') or {}
-        if row.get('type') == 'response_item' and payload.get('role') == 'assistant':
-            text = text_of(payload.get('content'))
-            stamp = get_stamp(row.get('timestamp'))
-            if text and contains(stamp):
-                response_text.setdefault(text, []).append(stamp)
-    ignored = set()
-    import paseo_author as pa
-    # Both representations of a person's message belong to the logical turn, so the Paseo join decides before the
-    # reader picks event_msg or response_item.
-    senders = pa.codex_turns(rows, lambda row: is_codex_user_item(row) or is_codex_user_event(row), breaks=breaks)
-    for index, d in enumerate(rows):
-        p = d.get('payload') or {}
-        if d.get('type') == 'session_meta':
-            if activity:
-                activity.codex(p)
-            if au_log is not None:
-                au_log.trace.root_id = p.get('id')
-            origin = p.get('originator')
-            native_user_thread |= p.get('thread_source') == 'user' and p.get('source') in ('cli', 'vscode')
-            # a sub-agent's thread (e.g. the guardian auto-review, fed the parent's history as a user message) is not the person's
-            sub = (sub or p.get('thread_source') == 'subagent' or p.get('source') == 'subagent'
-                   or p.get('parent_thread_id') or isinstance(p.get('source'), dict) and 'subagent' in p['source'])
-            # Automation (harness-reading HR-01/HR-06): exec runs whatever the originator, guardian reviews and spawned
-            # threads. Their user turns are known agent turns: never the person's, never unknown.
-            automated = automated or bool(sub) or p.get('source') == 'exec' or origin in CODEX_AUTOMATION_ORIGINATORS \
-                or p.get('thread_source') in ('guardian_review', 'subagent')
-            continue
-        if activity and (is_codex_user_event(d) or is_codex_user_item(d)):
-            activity.input(p.get('message') or text_of(p.get('content')))
-            activity.human |= (not automated and not activity.labelling and get_stamp(d.get('timestamp')) < hi
-                               and (senders.get(index) == 'person' or
-                                    senders.get(index) is None and p.get('author') == 'human'))
-        if activity and activity.labelling:
-            event_id = agent_activity.identifier(p.get('call_id')) or agent_activity.identifier(p.get('id'))
-            if event_id:
-                activity.masked.add(((d.get('type'), p.get('type')), event_id))
-            continue
-        t = get_stamp(d.get('timestamp'))
-        if event_window and d.get('type') in ('event_msg', 'response_item'):
-            event_window.observe(t)
-        if au_log is not None and t and (event_window.before_window(t) if event_window else t < lo):
-            au_log.trace.before_window |= d.get('type') in ('response_item', 'event_msg')
-        if not contains(t):
-            continue
-        if au_log is not None:
-            au_log.feed(d, len(ev), t)
-        kind = (d.get('type'), p.get('type'))
-        if activity and (kind == ('event_msg', 'agent_message') or
-                         kind == ('response_item', 'message') and p.get('role') == 'assistant' or
-                         kind in (('response_item', 'function_call'), ('response_item', 'custom_tool_call'))):
-            event_id = agent_activity.identifier(p.get('call_id')) or agent_activity.identifier(p.get('id'))
-            if event_id:
-                activity.ids[len(ev)] = (kind, event_id)
-        if kind == ('event_msg', 'token_count'):
-            info = (p.get('info') or {}).get('last_token_usage') or {}
-            ignored.add(len(ev))
-            ev.append((t, 'agent', '', int(info.get('total_tokens') or 0)))
-        elif kind == ('event_msg', 'agent_message'):
-            message = p.get('message') or ''
-            if isinstance(message, str) and any(abs((t - stamp).total_seconds()) <= 2
-                                                for stamp in response_text.get(message, ())):
-                ignored.add(len(ev))
-            ev.append((t, 'agent', message, 0))
-        elif kind == ('event_msg', 'user_message'):
-            s = person_text(p.get('message'))
-            if s and not automated and senders.get(index) != 'agent':
-                ev.append((t, 'person', s, 0))
-        elif kind == ('response_item', 'message') and p.get('role') == 'user':
-            s = person_text(text_of(p.get('content')))
-            if s and not automated and not has_event_user and senders.get(index) != 'agent':
-                ev.append((t, 'person', s, 0))
-        elif kind == ('response_item', 'message') and p.get('role') == 'assistant':
-            ev.append((t, 'agent', text_of(p.get('content')) or '', 0))
-        elif kind in (('response_item', 'function_call'), ('response_item', 'custom_tool_call')):
-            ev.append((t, 'agent', '', 0))
-    if setup_counter is not None:
-        # Paseo-typed Codex turns are confirmed person turns (paseo_author.codex_turns).
-        for index, sender in senders.items():
-            stamp = get_stamp(rows[index].get('timestamp'))
-            if sender == 'person' and contains(stamp) and not automated:
-                setup_counter.benchmark_human.add(stamp.timestamp())
-        # The overnight lookback was fed while streaming, before the Codex join was known: apply the same attribution
-        # to it now, so a joined agent turn is not an unknown author and a typed one is the person's.
-        lookback = getattr(setup_counter, 'benchmark_lookback', None)
-        since = getattr(setup_counter, 'benchmark_since', None)
-        if lookback is not None and since is not None:
-            # The Codex overnight lookback is built here, after the per-turn join: one entry per
-            # person message the reader itself would keep — the event copy when the rollout has one, else the user
-            # response items — then the same attribution: automation and joined agent turns drop out, a typed join or
-            # the provider's human mark is the person, anything else is unknown.
-            for index, row in enumerate(rows):
-                payload = row.get('payload') or {}
-                if has_event_user:
-                    if not is_codex_user_event(row):
-                        continue
-                    text, marked = person_text(payload.get('message')), payload.get('author') == 'human'
-                elif is_codex_user_item(row):
-                    text, marked = person_text(text_of(payload.get('content'))), False
-                else:
-                    continue
-                stamp = get_stamp(row.get('timestamp'))
-                if stamp is None or not text or automated or not 0 <= (since - stamp).total_seconds() < 1800:
-                    continue
-                sender = senders.get(index)
-                if sender != 'agent':
-                    lookback.add((stamp.timestamp(), 'person' if sender == 'person' or marked else 'unknown'))
-    if activity:
-        activity.ignored.update(ignored)
-        activity.worker &= bool(automated or activity.sdk)
-    if setup_counter is not None and ignored:
-        setup_counter.structural_ignored = [
-            position for position, original in enumerate(sorted(range(len(ev)), key=lambda index: ev[index][0]))
-            if original in ignored
-        ]
-    if activity and activity.sdk and not sub and not automated:
-        return origin, 'sdk', ev
-    return origin, ('sub' if sub else (origin in INTERACTIVE_CODEX or native_user_thread) and not automated), ev
-
-
-def log_files(home, provider, errors=None):
-    """Discover the supported session files without treating denied access as absence."""
-    selected = sources.selected(provider, errors) if sources.CURRENT.get() is not None else None
-    if selected == []:
-        return []
-    if provider == 'kimi':
-        import kimi_history
-        return kimi_history.log_files(home, errors)
-    from setup_profile import delivery_roots
-    root = delivery_roots(home)[provider]
-    files = []
-
-    def failed(error):
-        if errors is not None and not isinstance(error, FileNotFoundError):
-            errors.append(error.filename)
-
-    if provider == 'antigravity':
-        seen = set()
-        brain = selected[0] if selected else root / 'brain'
-        if brain.is_symlink():
-            return files
-        try:
-            brain_root = brain.resolve()
-            bi = brain.stat()
-            seen.add((bi.st_dev, bi.st_ino))
-            with os.scandir(brain) as entries:
-                convs = [entry for entry in entries if not entry.name.startswith('.')]
-            for entry in convs:
-                try:
-                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
-                        continue
-                    ci = entry.stat(follow_symlinks=False)
-                    ckey = (ci.st_dev, ci.st_ino)
-                    if ckey in seen:
-                        continue
-                    seen.add(ckey)
-                    sys_gen = Path(entry.path) / '.system_generated'
-                    if sys_gen.is_symlink():
-                        continue
-                    logs_dir = sys_gen / 'logs'
-                    if logs_dir.is_symlink():
-                        continue
-                    li = logs_dir.lstat()
-                    lkey = (li.st_dev, li.st_ino)
-                    if lkey in seen:
-                        continue
-                    seen.add(lkey)
-                    transcript = logs_dir / 'transcript.jsonl'
-                    if transcript.is_symlink() or not transcript.is_file():
-                        continue
-                    if not transcript.resolve().is_relative_to(brain_root):
-                        continue
-                    files.append(str(transcript))
-                except OSError as error:
-                    failed(error)
-        except OSError as error:
-            failed(error)
-        return files
-
-    if provider == 'gemini':
-        seen = set()
-        tmp_dir = selected[0] if selected else root / 'tmp'
-        if tmp_dir.is_symlink():
-            return files
-        try:
-            tmp_root = tmp_dir.resolve()
-            ti = tmp_dir.stat()
-            seen.add((ti.st_dev, ti.st_ino))
-            with os.scandir(tmp_dir) as entries:
-                projects = [entry for entry in entries if not entry.name.startswith('.')]
-            for entry in projects:
-                try:
-                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
-                        continue
-                    pi = entry.stat(follow_symlinks=False)
-                    pkey = (pi.st_dev, pi.st_ino)
-                    if pkey in seen:
-                        continue
-                    seen.add(pkey)
-                    chats_dir = Path(entry.path) / 'chats'
-                    if chats_dir.is_symlink():
-                        continue
-                    ci = chats_dir.lstat()
-                    ckey = (ci.st_dev, ci.st_ino)
-                    if ckey in seen:
-                        continue
-                    seen.add(ckey)
-                    with os.scandir(chats_dir) as chat_entries:
-                        for ce in chat_entries:
-                            try:
-                                if ce.is_symlink() or not ce.is_file(follow_symlinks=False):
-                                    continue
-                                if not (ce.name.startswith('session-') and (ce.name.endswith('.json') or ce.name.endswith('.jsonl'))):
-                                    continue
-                                if not Path(ce.path).resolve().is_relative_to(tmp_root):
-                                    continue
-                                files.append(ce.path)
-                            except OSError as error:
-                                failed(error)
-                except OSError as error:
-                    failed(error)
-        except OSError as error:
-            failed(error)
-        return files
-
-    if selected is not None:
-        trees = [(path, True) for path in selected]
-    else:
-        trees = ((root / 'projects', True),) if provider == 'claude' else (
-            (root / 'sessions', True), (root / 'archived_sessions', False))
-    seen_files = set()
-
-    def walk(folder, recursive, ancestors=()):
-        try:
-            if folder.is_symlink():
-                return
-            identity = folder.stat()
-            key = (identity.st_dev, identity.st_ino)
-            if key in ancestors:
-                return
-            with os.scandir(folder) as entries:
-                visible = [entry for entry in entries if not entry.name.startswith('.')]
-            # Match the original recursive glob order. Session order feeds the batches.
-            for entry in visible:
-                if not entry.name.endswith('.jsonl') or folder.parent.name == 'subagents':
-                    continue
-                if folder.name == 'subagents' and not agent_activity.child_artifact(entry.name):
-                    continue
-                try:
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
-                    st = entry.stat(follow_symlinks=False)
-                    identity = (st.st_dev, st.st_ino) if st.st_ino else entry.path
-                    if identity not in seen_files:
-                        seen_files.add(identity)
-                        files.append(entry.path)
-                except OSError as error:
-                    failed(error)
-            if recursive:
-                for entry in visible:
-                    try:
-                        if not entry.is_dir(follow_symlinks=False) or (selected is not None and sources.link(entry.path)):
-                            continue
-                        if entry.name == 'subagents' and provider != 'claude':
-                            continue
-                        if folder.name == 'subagents' and not agent_activity.child_artifact(entry.name):
-                            continue
-                        if folder.parent.name == 'subagents' and entry.name != 'subagents':
-                            continue
-                        walk(Path(entry.path), True, (*ancestors, key))
-                    except OSError as error:
-                        failed(error)
-        except OSError as error:
-            failed(error)
-
-    for folder, recursive in trees:
-        walk(folder, recursive)
-    return files
-
-
-def _open_nofollow(path):
-    """Open path for binary reading, refusing symlinks."""
-    if Path(path).is_symlink():
-        raise OSError(errno.ELOOP, 'Refusing symlink', str(path))
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
-    fd = os.open(path, flags)
-    return os.fdopen(fd, 'rb')
-
-
-def _is_automated_antigravity(text):
-    return '<paseo-message' in text or text.lstrip().startswith('<SYSTEM_MESSAGE>')
-
-
-def _strip_user_request_wrapper(text):
-    """Strip Paseo's <USER_REQUEST>...</USER_REQUEST> outer wrapper when present."""
-    if not isinstance(text, str):
-        return text
-    s = text.strip()
-    if s.startswith('<USER_REQUEST>') and s.endswith('</USER_REQUEST>'):
-        return s[len('<USER_REQUEST>'):-len('</USER_REQUEST>')].strip()
-    return text
-
-
-def _safe_int(val):
-    if isinstance(val, bool) or val is None:
-        return 0
-    if isinstance(val, float) and not math.isfinite(val):
-        return 0
-    try:
-        return int(val)
-    except (ValueError, TypeError, OverflowError):
-        return 0
-
-
-def read_antigravity(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
-    health = health or au_log or _ReadHealth()
-    get_stamp = event_timestamp if event_window else ts
-    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
-    ev, origin, is_paseo, sub = [], None, False, False
-    with _open_nofollow(f) as fh:
-        for raw, record in _records(fh, health, lo, hi, event_window):
-            if (not isinstance(record.get('type'), str) or record.get('type') in ('USER_INPUT', 'PLANNER_RESPONSE')
-                    and get_stamp(record.get('created_at')) is None):
-                count_unreadable_line(health, raw, lo, hi, event_window=event_window)
-                continue
-            if record.get('tool_calls') is not None and not isinstance(record['tool_calls'], list):
-                health.partial = True
-                record.pop('tool_calls')
-            d = record
-            stamp = get_stamp(d.get('created_at'))
-            if au_log is not None and contains(stamp):
-                au_log.feed(d, len(ev), stamp)
-            if setup_counter is not None:
-                setup_counter.feed(d, stamp, contains(stamp))
-            src = d.get('source')
-            if isinstance(src, str) and src and origin is None:
-                origin = src
-            if d.get('is_subagent') or (isinstance(src, str) and 'subagent' in src.lower()):
-                sub = True
-            typ = d.get('type')
-            if event_window and typ in ('USER_INPUT', 'PLANNER_RESPONSE'):
-                event_window.observe(stamp)
-            if typ == 'USER_INPUT':
-                raw_txt = text_of(d.get('content')) or ''
-                if '<paseo-message' in raw_txt or '<USER_REQUEST>' in raw_txt:
-                    is_paseo = True
-            if not contains(stamp):
-                continue
-            if typ == 'USER_INPUT':
-                raw_txt = text_of(d.get('content')) or ''
-                # Automated Paseo wakeups, schedules, agent notifications, and agent-to-agent relays are not human turns.
-                if _is_automated_antigravity(raw_txt):
-                    continue
-                unwrapped = _strip_user_request_wrapper(raw_txt)
-                if _is_automated_antigravity(unwrapped):
-                    continue
-                s = person_text(unwrapped)
-                if s:
-                    ev.append((stamp, 'person', s, 0))
-            elif typ == 'PLANNER_RESPONSE':
-                tok = sum(_safe_int(d.get(k)) for k in ('input_tokens', 'output_tokens', 'cache_read_tokens'))
-                txt = text_of(d.get('content')) or ''
-                if txt or tok or d.get('tool_calls'):
-                    ev.append((stamp, 'agent', txt, tok))
-    interactive = 'sub' if sub else ('sdk' if (is_paseo or origin in SDK_CLAUDE) else True)
-    return origin, interactive, ev
-
-
-def read_gemini(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
-    health = health or au_log or _ReadHealth()
-    get_stamp = event_timestamp if event_window else ts
-    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
-    ev = []
-    with _open_nofollow(f) as fh:
-        raw_bytes = fh.read()
-
-    def _feed_msg(m):
-        if not isinstance(m, dict):
-            return
-        stamp = get_stamp(m.get('timestamp'))
-        if setup_counter is not None:
-            setup_counter.feed(m, stamp, contains(stamp))
-        if event_window and m.get('type') in ('user', 'gemini'):
-            event_window.observe(stamp)
-        if not contains(stamp):
-            return
-        if au_log is not None:
-            au_log.feed(m, len(ev), stamp)
-        mtype = m.get('type')
-        if mtype == 'user':
-            s = person_text(text_of(m.get('content')))
-            if s:
-                ev.append((stamp, 'person', s, 0))
-        elif mtype == 'gemini':
-            toks = m.get('tokens')
-            if isinstance(toks, dict):
-                tot = toks.get('total')
-                if tot is not None and not isinstance(tot, bool):
-                    tok = _safe_int(tot)
-                else:
-                    tok = sum(_safe_int(toks.get(k)) for k in ('input', 'output', 'cached', 'thoughts'))
-            else:
-                tok = 0
-            txt = text_of(m.get('content')) or ''
-            if txt or tok or m.get('toolCalls'):
-                ev.append((stamp, 'agent', txt, tok))
-
-    msgs = []
-    id_index = {}
-
-    def _push_msg(m):
-        if (not isinstance(m, dict) or m.get('type') in ('user', 'gemini') and get_stamp(m.get('timestamp')) is None):
-            health.partial = True
-            return
-        if m.get('toolCalls') is not None and not isinstance(m['toolCalls'], list):
-            health.partial = True
-            m.pop('toolCalls')
-        rewind = m.get('$rewindTo')
-        if isinstance(rewind, str) and rewind:
-            if rewind in id_index:
-                cut = id_index[rewind]
-                del msgs[cut:]
-                id_index.clear()
-                for idx, item in enumerate(msgs):
-                    item_id = item.get('id')
-                    if isinstance(item_id, str) and item_id:
-                        id_index[item_id] = idx
-            return
-        mid = m.get('id')
-        if isinstance(mid, str) and mid:
-            if mid in id_index:
-                msgs[id_index[mid]] = m
-            else:
-                id_index[mid] = len(msgs)
-                msgs.append(m)
-        else:
-            msgs.append(m)
-
-    if str(f).endswith('.jsonl'):
-        for _, rec in _records(raw_bytes.splitlines(keepends=True), health, lo, hi, event_window):
-            if isinstance(rec.get('messages'), list):
-                for m in rec['messages']:
-                    _push_msg(m)
-            else:
-                _push_msg(rec)
-        for m in msgs:
-            _feed_msg(m)
-        return 'gemini-cli', True, ev
-
-    try:
-        data = json.loads(raw_bytes.decode('utf-8'))
-    except (ValueError, RecursionError):
-        data = None
-    if not isinstance(data, dict) or not isinstance(data.get('messages'), list):
-        health.partial = True
-        return None, False, []
-    if setup_counter is not None:
-        setup_counter.root_id = data.get('sessionId')
-    messages = data.get('messages')
-    for m in messages:
-        _push_msg(m)
-    for m in msgs:
-        _feed_msg(m)
-    return 'gemini-cli', True, ev
-
-
 # Paseo-launched session ids (paseo_timeline.index) for one read: a native session with one of them ran under Paseo.
 PASEO_SESSIONS = frozenset()
 
 
-def _norm_usage(u):
-    """kimi_history usage tuple → the counter's usage keys (Claude names, as setup_profile._token_components reads)."""
-    if u is None:
-        return None
-    return {'input_tokens': u[0], 'output_tokens': u[1], 'cache_read_input_tokens': u[2], 'cache_creation_input_tokens': u[3]}
+def read_claude(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
+    return _readers.get_reader('claude').read_file(
+        f, lo, hi, setup_counter, health, au_log=au_log, event_window=event_window)
+
+
+def read_codex(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
+    return _readers.get_reader('codex').read_file(
+        f, lo, hi, setup_counter, health, au_log=au_log, event_window=event_window)
+
+
+def read_antigravity(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
+    return _readers.get_reader('antigravity').read_file(
+        f, lo, hi, setup_counter, health, au_log=au_log, event_window=event_window)
+
+
+def read_gemini(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
+    return _readers.get_reader('gemini').read_file(
+        f, lo, hi, setup_counter, health, au_log=au_log, event_window=event_window)
 
 
 def read_kimi(f, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None):
-    """Kimi Code CLI history (kimi_history): one session's main-agent wire, native or started by Paseo over ACP."""
-    import kimi_history as kh
-    import paseo_author as pa
-    health = health or au_log or _ReadHealth()
-    contains = event_window.contains if event_window else _window_contains(lo, hi, health)
-    with _open_nofollow(f) as fh:
-        lines = [row for _, row in _records(fh, health, lo, hi, event_window)]
-    recs = kh.records(lines)
-    fmt = recs.pop()
-    if fmt['lines'] and not fmt['known']:
-        raise kh.UnsupportedKimiHistory(f, 'no record this version can read')
-    if fmt['unknown']:
-        health.partial = True          # read what is known, and say the history is partial (_read_sessions)
-    sid = kh.session_id(f)
-    if setup_counter is not None:
-        setup_counter.root_id = sid
-    under_paseo = sid in PASEO_SESSIONS
-    automated = sid in pa.AUTOMATED
-    ev, paseo_seen = [], under_paseo
-    for r in recs:
-        stamp = r['time']
-        kind = r['kind']
-        if event_window and kind in ('input', 'reply'):
-            event_window.observe(stamp)
-        if kind == 'input':
-            text = r['text'] or ''
-            if '<paseo-message' in text or '<USER_REQUEST>' in text or '<paseo-system' in text:
-                paseo_seen = True
-            # A Kimi Code input the CLI itself marks as not visible (an injected prompt) is never the person's.
-            person = (not automated and r['visible'] is not False and person_text(_strip_user_request_wrapper(text)))
-            d = {'type': 'norm.input', 'content': text, 'human': None}
-        elif kind == 'reply':
-            calls = r['calls']
-            d = {'type': 'norm.reply', 'id': r['id'], 'content': r['text'], 'calls': calls, 'usage': _norm_usage(r['usage'])}
-        else:
-            d = {'type': 'norm.' + kind, **({'call': r['call'], 'error': r['error']} if kind == 'result' else {})}
-        if setup_counter is not None:
-            setup_counter.feed(d, stamp, contains(stamp))
-        if not contains(stamp):
-            continue
-        if au_log is not None:
-            au_log.feed(d, len(ev), stamp)
-        if kind == 'input' and person:
-            ev.append((stamp, 'person', person, 0))
-        elif kind == 'reply' and (r['text'] or r['calls'] or r['usage']):
-            ev.append((stamp, 'agent', r['text'] or '', sum(r['usage']) if r['usage'] else 0))
-    return 'kimi-code', ('sdk' if paseo_seen else True), ev
+    return _readers.get_reader('kimi').read_file(
+        f, lo, hi, setup_counter, health, au_log=au_log, event_window=event_window)
 
 
 def read_paseo_timeline(home, agent_id, lo, hi, setup_counter=None, *, event_window=None, automated=None):
-    """A Paseo agent with no native history this package can read: the structure-only timeline (paseo_timeline).
-    Person turns are the ones typed in the Paseo app; tokens are unknown (0 here, and the session says so)."""
-    import paseo_timeline as pt
-    import paseo_author as pa
-    contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
-    rows, partial = pt.read_agent(home, agent_id)
-    if automated is None:
-        automated = pt.index(home).get(agent_id, {}).get('automated', False)
-    ev = []
-    labelling = False
-    for r in rows:
-        if r['item_type'] in ('user_message', 'checkup_label'):
-            labelling = r['item_type'] == 'checkup_label'
-        if labelling:
-            continue
-        stamp = event_timestamp(r['timestamp']) if isinstance(r['timestamp'], str) else None
-        if stamp is None:
-            partial = True
-            continue
-        kind = r['item_type']
-        if event_window and kind in ('user_message', *pt.ACTIVITY):
-            event_window.observe(stamp)
-        if kind == 'user_message':
-            d = {'type': 'norm.input', 'content': '', 'human': bool(r['typed']) and not automated or None}
-        elif kind in pt.ACTIVITY:
-            calls = ([{'id': f"seq{r['seq']}", 'name': pt.TOOL_KIND.get(r['tool_kind'], ''), 'args': {},
-                       'status': 'failed' if r['error'] else r['status']}] if kind == 'tool_call' else [])
-            d = {'type': 'norm.reply', 'id': f"seq{r['seq']}", 'content': 'x' if r['has_text'] else '', 'calls': calls,
-                 'usage': None}
-        elif kind == 'compaction':
-            d = {'type': 'norm.compaction'}
-        else:
-            continue
-        if setup_counter is not None:
-            setup_counter.feed(d, stamp, contains(stamp))
-        if not contains(stamp):
-            continue
-        if kind == 'user_message' and r['typed'] and not automated:
-            ev.append((stamp, 'person', '', 0))
-        elif kind in pt.ACTIVITY:
-            ev.append((stamp, 'agent', '', 0))
-    return 'paseo', 'sdk', ev, partial
+    return _readers.get_reader('paseo').read_timeline(
+        home, agent_id, lo, hi, setup_counter, event_window=event_window, automated=automated)
 
+
+_LEGACY_READER_WRAPPERS = {
+    'claude': read_claude,
+    'codex': read_codex,
+    'antigravity': read_antigravity,
+    'gemini': read_gemini,
+    'kimi': read_kimi,
+}
+
+
+def log_files(home, provider, errors=None):
+    """Discover the supported session files without treating denied access as absence."""
+    return _readers.get_reader(provider).discover(home, errors)
 
 def paseo_stores(home, errors=None):
     if sources.CURRENT.get() is None:
@@ -1000,8 +151,9 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
     """
     import paseo_author as pa
     import paseo_timeline as pt
+    import readers.kimi as _kimi_reader
     global PASEO_SESSIONS
-    previous = pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS
+    previous = pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS, _kimi_reader.PASEO_SESSIONS
     try:
         stores, errors, authors, automated, agents = [], [], None, set(), {}
         conflicts = set()
@@ -1027,7 +179,8 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
             agents.pop(aid)
             for _, local_agents in stores:
                 local_agents.pop(aid, None)
-        pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS = authors, frozenset(automated), pt.session_ids(agents)
+        paseo_ids = pt.session_ids(agents)
+        pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS, _kimi_reader.PASEO_SESSIONS = authors, frozenset(automated), paseo_ids, paseo_ids
         activity = agent_activity.Activity(agents) if stats is not None else None
         if stats is not None:
             if authors is not None:
@@ -1049,7 +202,7 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
             stats['agent_activity'] = activity.summary()
         return out
     finally:
-        pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS = previous
+        pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS, _kimi_reader.PASEO_SESSIONS = previous
 
 
 def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters, *, measurement,
@@ -1076,8 +229,9 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
         mtime_cutoff = prefilter_cutoff = index_lo = None
     for prov, files, errors in plan:
         activity = graph if not scope or prov in scope.allowed else None
-        reader = (read_claude if prov == 'claude' else read_codex if prov == 'codex'
-                  else read_antigravity if prov == 'antigravity' else read_kimi if prov == 'kimi' else read_gemini)
+        adapter = _readers.get_reader(prov)
+        patched = globals().get('read_' + prov)
+        reader = patched if (patched is not None and patched is not _LEGACY_READER_WRAPPERS.get(prov)) else adapter.read_file
         kimi_seen = set()
         if scope and prov in scope.readers and not errors and not files:
             scope.readable = True  # a confirmed empty tree
@@ -1262,6 +416,15 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     session['au_log'] = au_log.finish(ev)
                     if isinstance(counter.root_id, str) and counter.root_id:
                         session['root_id'] = counter.root_id     # in memory only: one-to-one session matching
+                native_idents = {ident for _, ident in _native_ids_of(f, prov)}
+                if 'root_id' in session:
+                    native_idents.add(session['root_id'])
+                if file.session:
+                    native_idents.add(file.session)
+                if getattr(health, 'paseo', False) or (PASEO_SESSIONS and (native_idents & PASEO_SESSIONS)):
+                    session['launcher'] = 'paseo'
+                    if stats is not None:
+                        stats['paseo_sessions'] = stats.get('paseo_sessions', 0) + 1
                 if (prov, file.session) in ambiguous or (activity and (prov, file.session) in activity.parents):
                     session['unlinked_job_root'] = True
                 if replace_copy is None:
@@ -1312,12 +475,7 @@ def _unread_until(stats, f):
 
 def _native_ids_of(f, prov):
     """The ids a native stream answers to (file stem, parent folder, uuids in the name, the Kimi session folder)."""
-    p = Path(f)
-    ids = {p.stem, p.parent.name, *re.findall(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', p.name)}
-    if prov == 'kimi':
-        import kimi_history as kh
-        ids.add(kh.session_id(f))
-    return {(prov, ident) for ident in ids}
+    return _readers.get_reader(prov).native_ids(f)
 
 
 def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters, agents,
@@ -1388,6 +546,8 @@ def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stat
                    'clock_skew': False, 'source': 'paseo:' + aid, 'structure_only': True, 'launcher': 'paseo'}
         if counter is not None:
             session['setup_counter'] = counter.finish()
+        if stats is not None:
+            stats['paseo_sessions'] = stats.get('paseo_sessions', 0) + 1
         out.append(session)
     if errors and stats is not None:
         stats.setdefault('history_errors', set()).update(errors)

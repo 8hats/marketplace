@@ -677,7 +677,7 @@ CSS = """
  font-style:italic;font-weight:var(--weight-body);font-size:var(--type-ui-body);letter-spacing:0;color:var(--ink)}
 .au-page .one-thing .for{max-width:16ch;margin:0;font-size:var(--type-4);line-height:var(--leading-ui-heading);
  font-weight:var(--weight-display);letter-spacing:var(--tracking-heading);color:var(--ink)}
-.slip{padding:var(--space-3);background:var(--surface);border:1px solid var(--line);border-top:6px solid var(--jade-deep);border-radius:var(--radius)}
+.slip{padding:var(--space-3);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
 .au-page .one-thing .chat{margin:0 0 var(--space-1);font-size:var(--type-ui-body);font-weight:var(--weight-display);color:var(--ink)}
 .au-page .one-thing .rule{margin:0 0 var(--space-2);padding:var(--space-2);border:1.5px dashed var(--text-secondary);
  border-radius:var(--radius);background:var(--bg);color:var(--ink);white-space:pre-wrap;font-size:var(--type-ui-small);

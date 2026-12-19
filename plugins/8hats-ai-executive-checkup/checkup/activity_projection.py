@@ -12,7 +12,33 @@ from raw_skeleton import RELAY, task_kind
 
 METHOD = 'stage1-stream-job-v2'
 SCOPE = 'confirmed-roots-claude-codex-v1'
-READERS = {'claude': 'claude-code', 'codex': 'codex'}
+_DEFAULT_READERS = {'claude': 'claude-code', 'codex': 'codex'}
+try:
+    import registry_loader as _reg
+except ImportError:
+    _reg = None
+
+
+def _tier2_readers():
+    """Derive Tier-2 subagent_projection harnesses via registry_loader.capabilities() (CR-03)."""
+    if _reg is None or _reg.load() is None:
+        return dict(_DEFAULT_READERS)
+    harnesses = _reg.harnesses()
+    allowed = set(_DEFAULT_READERS) if SCOPE == 'confirmed-roots-claude-codex-v1' else None
+    out = {}
+    for hid, entry in harnesses.items():
+        if not isinstance(entry, dict) or entry.get('status', 'active') != 'active':
+            continue
+        if allowed is not None and hid not in allowed:
+            continue
+        if _reg.capabilities(hid).get('subagent_projection'):
+            code = entry.get('product_code')
+            if isinstance(code, str) and code:
+                out[hid] = code
+    return out
+
+
+READERS = _tier2_readers()
 COVERAGE = ('complete', 'partial', 'unavailable')
 ACTIVITY = ('agent_minutes', 'occupied_minutes', 'peak_agents', 'peak_user_chats', 'sdk_minutes',
             'sdk_unknown_minutes', 'human_origin_minutes', 'automation_origin_minutes',

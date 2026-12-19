@@ -5,27 +5,62 @@ feedback page. Local only: nothing here goes on the wire. In portion 6b the list
 A test pins the list, so a change here is a reviewed change.
 """
 import html
+try:
+    import registry_loader as _reg
+except ImportError:
+    _reg = None
 
 FEEDBACK_URL = 'https://app.8hats.ai/dashboard/feedback?topic=report'
-# (harness, model provider): harness = the program that runs the Checkup and whose history is read; provider = whose model
-CONFIRMED = frozenset((
-    ('claude-code', 'anthropic'),
+_FALLBACK_HARNESS_OF = {
+    'claude': 'claude-code', 'codex': 'codex', 'antigravity': 'antigravity',
+    'gemini': 'gemini-cli', 'kimi': 'kimi-code',
+}
+_FALLBACK_DEFAULT_PROVIDER = {
+    'claude-code': 'anthropic', 'codex': 'openai', 'antigravity': 'google',
+    'gemini-cli': 'google', 'kimi-code': 'moonshot',
+}
+# Verified cross-provider setups beyond each harness's own default provider.
+_EXTRA_CONFIRMED = (
     ('claude-code', 'moonshot'),      # Claude Code on a Kimi Code subscription (checkup-kimi-2)
-    ('codex', 'openai'),
-    ('antigravity', 'google'),
     ('antigravity', 'anthropic'),     # Antigravity with a Claude model
-    ('gemini-cli', 'google'),
-    ('kimi-code', 'moonshot'),
-))
-HARNESS_OF = {'claude': 'claude-code', 'codex': 'codex', 'antigravity': 'antigravity', 'gemini': 'gemini-cli', 'kimi': 'kimi-code'}
-DEFAULT_PROVIDER = {'claude-code': 'anthropic', 'codex': 'openai', 'antigravity': 'google', 'gemini-cli': 'google',
-                    'kimi-code': 'moonshot'}
-# A model id's provider by its leading word; anything else is «unknown».
-MODEL_PREFIXES = (('claude', 'anthropic'), ('sonnet', 'anthropic'), ('opus', 'anthropic'), ('haiku', 'anthropic'),
-                  ('fable', 'anthropic'), ('gpt', 'openai'), ('codex', 'openai'), ('o1', 'openai'), ('o3', 'openai'),
-                  ('o4', 'openai'), ('gemini', 'google'), ('kimi', 'moonshot'), ('k2', 'moonshot'), ('k3', 'moonshot'),
-                  ('qwen', 'alibaba'), ('grok', 'xai'), ('deepseek', 'deepseek'), ('glm', 'zhipu'), ('mistral', 'mistral'),
-                  ('llama', 'meta'))
+)
+# Registry provider id -> local support-matrix provider name (Moonshot AI uses id 'kimi' / 'kimi-coding' in the registry).
+_PROVIDER_SUPPORT_NAME = {'kimi': 'moonshot', 'kimi-coding': 'moonshot'}
+_FALLBACK_MODEL_PREFIXES = (
+    ('claude', 'anthropic'), ('sonnet', 'anthropic'), ('opus', 'anthropic'), ('haiku', 'anthropic'),
+    ('fable', 'anthropic'), ('gpt', 'openai'), ('codex', 'openai'), ('o1', 'openai'), ('o3', 'openai'),
+    ('o4', 'openai'), ('gemini', 'google'), ('kimi', 'moonshot'), ('k2', 'moonshot'), ('k3', 'moonshot'),
+    ('qwen', 'alibaba'), ('grok', 'xai'), ('deepseek', 'deepseek'), ('glm', 'zhipu'), ('mistral', 'mistral'),
+    ('llama', 'meta'),
+)
+
+
+def _derive_tables():
+    """Derive HARNESS_OF, DEFAULT_PROVIDER, CONFIRMED, and MODEL_PREFIXES from registry_loader."""
+    if _reg is None or _reg.load() is None:
+        confirmed = frozenset((*_FALLBACK_DEFAULT_PROVIDER.items(), *_EXTRA_CONFIRMED))
+        return dict(_FALLBACK_HARNESS_OF), dict(_FALLBACK_DEFAULT_PROVIDER), confirmed, _FALLBACK_MODEL_PREFIXES
+    harness_of = {}
+    default_provider = {}
+    for hid, entry in _reg.harnesses().items():
+        if not isinstance(entry, dict) or entry.get('status', 'active') != 'active':
+            continue
+        dp = entry.get('default_provider')
+        if not isinstance(dp, str) or not dp:
+            continue
+        code = entry.get('product_code')
+        hname = hid if (not isinstance(code, str) or not code or code == 'other') else code
+        harness_of[hid] = hname
+        default_provider[hname] = _PROVIDER_SUPPORT_NAME.get(dp, dp)
+    if not harness_of:
+        harness_of = dict(_FALLBACK_HARNESS_OF)
+        default_provider = dict(_FALLBACK_DEFAULT_PROVIDER)
+    confirmed = frozenset((*default_provider.items(), *_EXTRA_CONFIRMED))
+    return harness_of, default_provider, confirmed, _FALLBACK_MODEL_PREFIXES
+
+
+# (harness, model provider): harness = the program that runs the Checkup and whose history is read; provider = whose model
+HARNESS_OF, DEFAULT_PROVIDER, CONFIRMED, MODEL_PREFIXES = _derive_tables()
 TEXT = 'This setup is not tested yet: {harness} + {provider}. Tell us how it went: ' + FEEDBACK_URL
 
 

@@ -12,12 +12,13 @@ import sys
 
 import au_review
 from measurement_window import event_timestamp
+import registry_loader
 
-PROVIDERS = {
+PROVIDERS = registry_loader.audit_providers(default={
     'claude': 'claude', 'anthropic': 'claude',
     'codex': 'codex', 'openai': 'codex', 'chatgpt': 'codex',
     'gemini': 'gemini', 'google': 'gemini', 'antigravity': 'gemini',
-}
+})
 CATEGORIES = ('post_done_sendback', 'multi_round_fix_loop', 'unverified_done_no_proof')
 ACTIVE_GAP = 600
 IDLE_BOUNDARY = 900
@@ -346,5 +347,25 @@ def audit_tasks(sessions, labels=None, *, min_eligible_tasks=5, max_local_episod
                         max_local_episodes=max_local_episodes, verdicts_dir=verdicts_dir)
 
 
-HISTORY_PROVIDERS = ('claude', 'codex', 'gemini', 'antigravity', 'other')
-AUTHOR_VENDORS = {'claude': 'claude', 'codex': 'openai', 'gemini': 'gemini', 'antigravity': 'gemini'}
+_DEFAULT_HISTORY_PROVIDERS = ('claude', 'codex', 'gemini', 'antigravity', 'other')
+_DEFAULT_AUTHOR_VENDORS = {'claude': 'claude', 'codex': 'openai', 'gemini': 'gemini', 'antigravity': 'gemini'}
+HISTORY_PROVIDERS = registry_loader.history_providers(default=_DEFAULT_HISTORY_PROVIDERS)
+
+
+def _derive_author_vendors():
+    reg = registry_loader.load()
+    if reg is None:
+        return dict(_DEFAULT_AUTHOR_VENDORS)
+    provs = reg['providers']
+    out = {}
+    for hid in HISTORY_PROVIDERS:
+        if hid == 'other':
+            continue
+        entry = reg['harnesses'].get(hid) or {}
+        dp = entry.get('default_provider')
+        if isinstance(dp, str) and dp in provs:
+            out[hid] = provs[dp]['public_family']
+    return out or dict(_DEFAULT_AUTHOR_VENDORS)
+
+
+AUTHOR_VENDORS = _derive_author_vendors()

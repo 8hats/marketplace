@@ -5,14 +5,21 @@ import os
 from contextvars import ContextVar
 from itertools import islice
 from pathlib import Path
+import registry_loader
 
 LAUNCH = True  # enabled only in the public 8Hats archive
 FILE = 'history-sources.json'
 CURRENT = ContextVar('history_sources', default=None)  # None preserves historical reader APIs
-NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'paseo': 'Paseo',
-         'gemini': 'Gemini CLI', 'antigravity': 'Antigravity', 'kimi': 'Kimi Code', 'unknown': 'Unknown'}
-TREES = {'claude': ('projects',), 'codex': ('sessions', 'archived_sessions'), 'paseo': ('paseo.db',)}
-ENV = {'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME', 'paseo': 'PASEO_HOME'}
+NAMES = registry_loader.history_names(default={
+    'claude': 'Claude Code', 'codex': 'Codex', 'paseo': 'Paseo',
+    'gemini': 'Gemini CLI', 'antigravity': 'Antigravity', 'kimi': 'Kimi Code', 'unknown': 'Unknown',
+})
+TREES = registry_loader.neighbor_trees(default={
+    'claude': ('projects',), 'codex': ('sessions', 'archived_sessions'), 'paseo': ('paseo.db',),
+})
+ENV = registry_loader.neighbor_env_vars(default={
+    'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME', 'paseo': 'PASEO_HOME',
+})
 MAX_ENTRIES, MAX_PROFILES = 256, 48
 
 

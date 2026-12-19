@@ -60,6 +60,10 @@ import diagnose as d
 import history_sources as sources
 import setup_profile as setup
 import au_share
+try:
+    import registry_loader as _reg
+except ImportError:
+    _reg = None
 from measurement_window import (MeasurementWindow, lost_stores, parse_timestamp, scan_loss, scan_warnings,
                                 unreadable_by_harness, utc_text)
 
@@ -308,6 +312,35 @@ def detect_agent(env=None):
 def sdk_host(env=None):
     env = os.environ if env is None else env
     return env.get('CLAUDE_CODE_ENTRYPOINT') in d.SDK_CLAUDE or bool(env.get('PASEO_AGENT_ID'))   # not any PASEO_*
+
+
+def _has_paseo_store(home, env=None):
+    if sources.CURRENT.get() is not None:
+        return bool(sources.selected('paseo'))
+    env = os.environ if env is None else env
+    candidates = []
+    env_paseo = env.get('PASEO_HOME')
+    if env_paseo:
+        candidates.append(Path(env_paseo).expanduser())
+    if home:
+        candidates.append(Path(home) / '.paseo')
+    for paseo_dir in candidates:
+        db = paseo_dir / 'paseo.db'
+        try:
+            if sources.link(paseo_dir) or not paseo_dir.is_dir():
+                continue
+            if sources.link(db):
+                continue
+            st = db.lstat()
+            if stat.S_ISREG(st.st_mode) and os.access(db, os.R_OK):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _default_include_sdk(home, env=None):
+    return sdk_host(env) or _has_paseo_store(home, env)
 
 
 def history_problem(unreadable):
@@ -889,6 +922,27 @@ def collect(a, keep_text=True, *, scan_index=None, progress=None):
         print(HISTORY_PARTIAL)
     if keep_text:
         _rr('stage', getattr(a, 'work', None), 'read', 'skipped:setup_only' if setup_only else 'partial' if unreadable else 'ok')
+    paseo_used = bool(sessions) and (
+        any(s.get('launcher') == 'paseo' for s in sessions)
+        or stats.get('paseo_sessions', 0) > 0
+    )
+    if sessions and not paseo_used:
+        import paseo_timeline as pt
+        paseo_agents = {}
+        for store in d.paseo_stores(home):
+            paseo_agents.update(pt.index(store))
+        paseo_ids = pt.session_ids(paseo_agents)
+        if paseo_ids:
+            for s in sessions:
+                s_ids = set()
+                if isinstance(s.get('root_id'), str) and s['root_id']:
+                    s_ids.add(s['root_id'])
+                src = s.get('source')
+                if isinstance(src, str) and src and not src.startswith('paseo:'):
+                    s_ids.update(ident for _, ident in d._native_ids_of(src, s['provider']))
+                if s_ids & paseo_ids:
+                    paseo_used = True
+                    break
     info = {'agent': choose_agent(sessions, a.agent), 'sdk_sessions': stats.get('sdk_sessions', 0),
             'history_warning': HISTORY_PARTIAL if unreadable else None,
             'history_errors': sorted(stats.get('history_errors', ())),
@@ -900,6 +954,7 @@ def collect(a, keep_text=True, *, scan_index=None, progress=None):
             'unreadable_until': _unread_until_text(stats.get('unreadable_until')),
             'benchmark_lookback': sorted(stats.get('benchmark_lookback', ())),
             'paseo_authors': bool(stats.get('paseo_authors')),
+            'paseo_used': paseo_used,
             'agent_activity': stats.get('agent_activity'),
             'as_of': as_of.isoformat(),
             'scan_bounds': [lo.isoformat(), hi.isoformat()]}
@@ -1354,8 +1409,9 @@ def cmd_prepare(a):
     if a.include_sdk is None:
         sdk_answer = answered(a.out, 'sdk')
         previous = _try_json(work / PREVIEW_FILE) or {}
+        default_sdk = _default_include_sdk(a.home)
         a.include_sdk = (sdk_answer == 'yes' if sdk_answer is not None else
-                         previous.get('include_sdk', sdk_host()) if not a.preview else sdk_host())
+                         previous.get('include_sdk', default_sdk) if not a.preview else default_sdk)
     previous = _try_json(work / PREVIEW_FILE) or {}
     if not hasattr(a, 'request'):
         a.request = run_request(a, previous.get('request'))
@@ -1473,6 +1529,8 @@ def cmd_prepare(a):
                         'agent_before': bool(i['agent_before'])} for i in its],
              'batches': names, 'gold': gold_key, 'gold_batch': gold_batch,
              'calibration': {'files': list(CAL_FILES[:len(cal_keys)]), 'keys': cal_keys} if cal_keys else None}
+    if info.get('paseo_used'):
+        state['interface'] = 'paseo'
     if info.get('tz_source'):
         state.update(tz_source=info['tz_source'], tz_certainty=info['tz_certainty'])
     if 'activity_review' in info:
@@ -1617,7 +1675,8 @@ def load_labels(work, state):
 # under Paseo) the worker is a fresh subagent with an explicitly selected Kimi model. Kimi ids are exact, never prefixes; a
 # retired or mistyped id (k3, k3-256k) is refused. A line naming a Kimi id and a Claude/GPT/Gemini id at once is refused
 # (no disguised model). The product stays what runs the session: Claude Code on Kimi is `claude-code` (contract).
-KIMI_MODELS = ('kimi-k2.5', 'kimi-k2.6', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed')
+_DEFAULT_KIMI_MODELS = ('kimi-k2.5', 'kimi-k2.6', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed')
+KIMI_MODELS = _reg.exact_wire_models(default=_DEFAULT_KIMI_MODELS) if _reg is not None else _DEFAULT_KIMI_MODELS
 WORKER_MODELS = {'claude-code': ('claude-sonnet-',), 'codex': ('gpt-6.2-sol',), 'kimi-code': KIMI_MODELS}
 KIMI_WORKER_HINT = 'on a Kimi Code subscription, the Kimi model it is set to: k3.1-pro or kimi-for-coding'
 # Wire hold (checkup-kimi-2): lifted 17.12. The Cabinet is live and accepts
@@ -1648,8 +1707,13 @@ _LABELLER_SECRET_PREFIXES = ('sk-', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'aiza', 'xox
 
 
 def _wire_model(tok):
-    return (isinstance(tok, str) and tok not in _LABELLER_PRODUCT_CODES
-            and (tok in MODELS or tok in KIMI_MODELS or (2 <= len(tok) <= 64 and bool(WIRE_MODEL_RE.fullmatch(tok)))))
+    if _reg is not None and _reg.load() is not None:
+        return _reg.wire_model_allowed(tok)
+    if not isinstance(tok, str) or not tok.isascii() or any(ch.isspace() for ch in tok):
+        return False
+    low = tok.lower()
+    return (2 <= len(low) <= 64 and low not in _LABELLER_PRODUCT_CODES and low != 'other'
+            and (low in KIMI_MODELS or bool(WIRE_MODEL_RE.fullmatch(low))))
 
 
 def labeller_problem(line):
@@ -1726,10 +1790,11 @@ def cmd_status(a):
 PRODUCTS = (('claude code', 'claude-code'), ('antigravity', 'other'), ('kimi code', 'kimi-code'),
             ('claude', 'claude-code'), ('codex', 'codex'), ('cursor', 'cursor'), ('gemini', 'gemini-cli'),
             ('kimi', 'kimi-code'))
-MODELS = ('claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-mythos-5-2',
-          'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6', 'gpt-5.6-sol', 'gpt-5.5',
-          'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-pro', 'gemini-4-flash',
-          'gemini-3-pro', 'gemini-3-flash') + KIMI_MODELS
+_DEFAULT_MODELS = ('claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-mythos-5-2',
+                   'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6', 'gpt-5.6-sol', 'gpt-5.5',
+                   'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-pro', 'gemini-4-flash',
+                   'gemini-3-pro', 'gemini-3-flash') + _DEFAULT_KIMI_MODELS
+MODELS = _reg.labeller_models(default=_DEFAULT_MODELS) if _reg is not None else _DEFAULT_MODELS
 MODEL_RE = re.compile(r'(?i)[a-z0-9._-]+')
 
 
@@ -1980,6 +2045,8 @@ def cmd_report(a):
                                            'active_days', 'days') if k in mech},
            'classifier': 'agent', 'model': lab, 'labelling_check': check, 'measures': m,
            'tool_version': state.get('tool_version') or TOOL_VERSION}
+    if state.get('interface') == 'paseo':
+        pkg['interface'] = 'paseo'
     if state.get('tz_source'):    # local only; the share file keeps just window.timezone
         pkg['time_zone'] = {'source': state['tz_source'], 'certainty': state.get('tz_certainty')}
     if state.get('session_providers') or state.get('setup_only'):
@@ -2576,7 +2643,7 @@ def check_share(obj, schema=None, path='', problems=None):
     elif schema == 'tz':      # a zone name, or this computer's offset when Python has no zone database (Windows)
         ok = isinstance(obj, str) and (obj in _zones() or bool(OFFSET_LABEL_RE.match(obj)))
     elif schema == 'labeller_model':
-        ok = obj == 'other' or _wire_model(obj)
+        ok = obj == 'other' or (isinstance(obj, str) and obj == obj.lower() and _wire_model(obj))
     elif isinstance(schema, tuple) and schema[0] == 'exact':
         ok = obj == schema[1]
     elif isinstance(schema, tuple) and schema[0] == 'enum':

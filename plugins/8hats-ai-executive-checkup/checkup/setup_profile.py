@@ -32,8 +32,9 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import urlsplit
 
 import paseo_author
+import registry_loader
 
-ALLOW = json.loads(Path(__file__).with_name('setup_allowlist.json').read_text(encoding='utf-8'))
+ALLOW = registry_loader.allowlist()
 COUNT = ('0', '1–2', '3–5', '6–10', '11–25', '26–50', '51–100', '101–250', '>250')
 TOKEN = ('<0.1 M', '0.1–1 M', '1–5 M', '5–20 M', '20–50 M', '>50 M')
 USD = ('<20', '20–50', '50–200', '200–1000', '1000–3000', '>3000')
@@ -95,7 +96,7 @@ def family(name):
     name = ALLOW['model_aliases'].get(name, name)
     for f in sorted(ALLOW['public_model_families'], key=len, reverse=True):
         if name == f or (isinstance(name, str) and name.startswith(f + '-') and
-                         re.fullmatch(r'(?:\d{1,2}|codex|sol|astra|terra|luna|\d{8})(?:-[a-z0-9]+)?', name[len(f) + 1:])):   # 7.10 review: minor versions (claude-opus-5-5)
+                         re.fullmatch(r'(?:\d{1,2}|codex|sol|astra|terra|luna|neon|carbon|hydrogen|pro|flash|highspeed|preview|turbo|mini|high|medium|low|xhigh|\d{8})(?:-[a-z0-9]+)?', name[len(f) + 1:])):   # 7.10 review: minor versions (claude-opus-5-5)
             return f
     return 'other'
 
@@ -1050,6 +1051,9 @@ class SessionCounter:
             row = self.turns.setdefault(key, {'time': timestamp.isoformat() if timestamp else '', 'tools': []})
             if timestamp is not None and (d.get('content') or d.get('calls')):
                 self.benchmark_actions.setdefault(key, timestamp.timestamp())
+            model = d.get('model')
+            if isinstance(model, str) and model:
+                row['model'] = model
             if isinstance(d.get('usage'), dict):
                 row['usage'] = dict(d['usage'])
                 if timestamp is not None:
@@ -1082,7 +1086,13 @@ class SessionCounter:
     def call(self, key, name, args, row):
         if key in self.calls:
             return
-        category = ALLOW['tool_map'].get(name, 'other')
+        category = ALLOW['tool_map'].get(name)
+        if category is None and self.provider:
+            h_entry = registry_loader.harness(self.provider)
+            if isinstance(h_entry, dict):
+                category = ((h_entry.get('telemetry') or {}).get('tool_map') or {}).get(name)
+        if category is None:
+            category = 'other'
         self.calls[key] = category
         if self.stamp is not None:
             self.structural_call_index[key] = len(self.structural_calls)
@@ -2601,7 +2611,13 @@ def export_profile(profile):
                 if k == 'permission_modes':
                     key = {'acceptEdits': 'accept-edits', 'bypassPermissions': 'bypass', 'never': 'bypass', 'on-request': 'default', 'on-failure': 'auto', 'untrusted': 'default'}.get(key, key)
                 counts[key] += amount
-            v = shares(counts, n if k == 'surfaces' else nt, allowed, 3 if k == 'models' else None)
+            if k == 'models':
+                has_other = any(key not in allowed or amount < 3 for key, amount in counts.items())
+                named_n = sum(1 for key, amount in counts.items() if key in allowed and amount >= 3)
+                model_limit = 11 if (has_other or named_n > 12) else 12
+                v = shares(counts, nt, allowed, model_limit)
+            else:
+                v = shares(counts, n if k == 'surfaces' else nt, allowed, None)
             if k == 'models':
                 v = [{'family': key, 'share': value} for key, value in v.items()]
         elif k == 'harness_version':
@@ -2769,7 +2785,7 @@ def _names(v, allowed):
 
 
 def _models(v):
-    return isinstance(v, list) and 1 <= len(v) <= 4 and all(_object({'family': _enum(*ALLOW['public_model_families'], 'other'), 'share': P})(x) for x in v) and len({x['family'] for x in v}) == len(v) and sum(x['family'] != 'other' for x in v) <= 3
+    return isinstance(v, list) and 1 <= len(v) <= 12 and all(_object({'family': _enum(*ALLOW['public_model_families'], 'other'), 'share': P})(x) for x in v) and len({x['family'] for x in v}) == len(v)
 
 
 SCHEMA['models'] = _models
