@@ -634,7 +634,7 @@ h3{font-size:var(--type-1);line-height:1.3;font-weight:var(--weight-display);col
 /* win-back / overnight tip */
 .winback-band{padding:0 0 var(--space-4)}
 .winback section{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:var(--space-4);color:var(--ink)}
-.winback section.value{border-left:4px solid var(--jade)}
+.winback section.value{border-color:var(--jade)}
 .winback h2{font-size:var(--type-2);letter-spacing:-0.01em;color:var(--jade-deep)}
 .winback .big{margin-top:var(--space-2);font-size:clamp(1.75rem,3.6vw,2.75rem);line-height:1.15;letter-spacing:var(--tracking-heading);font-weight:var(--weight-display);color:var(--jade-deep);font-variant-numeric:tabular-nums}
 .winback ul{max-width:72ch;margin-top:var(--space-2);padding-left:20px;list-style:disc;color:var(--text)}
@@ -649,7 +649,7 @@ h3{font-size:var(--type-1);line-height:1.3;font-weight:var(--weight-display);col
 .note-tag{font-family:ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace;font-style:italic;font-size:var(--type-1);line-height:1.4;margin-bottom:var(--space-2)}
 .mechanic-note h2{max-width:17ch}
 .mechanic-note .sys{margin-top:var(--space-2);color:var(--text)}
-.slip{background:var(--surface);border-radius:var(--radius);padding:var(--space-3);border:1px solid color-mix(in srgb,var(--ink) 18%,transparent);border-top:6px solid var(--jade-deep)}
+.slip{background:var(--surface);border-radius:var(--radius);padding:var(--space-3);border:1px solid color-mix(in srgb,var(--ink) 18%,transparent)}
 .slip .k{font-weight:var(--weight-display);color:var(--ink);margin-bottom:var(--space-1)}
 .slip .rule{margin:0 0 var(--space-2);padding:var(--space-2);white-space:pre-wrap;font-family:ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace;font-size:1rem;line-height:1.55;color:var(--ink);background:var(--bg);border:1.5px dashed var(--text-secondary);border-radius:var(--radius)}
 .slip-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}

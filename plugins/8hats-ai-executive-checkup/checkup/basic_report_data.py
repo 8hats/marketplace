@@ -36,7 +36,7 @@ HARNESS_ORDER = (('claude', 'Claude Code'), ('codex', 'Codex'), ('antigravity', 
 HARNESS_NAMES = dict(HARNESS_ORDER)
 PROVIDERS = ('Anthropic', 'OpenAI', 'Google', 'Moonshot AI')
 MAKER = (('claude-', 'Anthropic'), ('gpt-', 'OpenAI'), ('gemini-', 'Google'), ('kimi-', 'Moonshot AI'),
-         ('moonshot-', 'Moonshot AI'))
+         ('moonshot-', 'Moonshot AI'), ('k3.', 'Moonshot AI'))
 PROMPT = {'title': 'Ask how to check the result',
           'text': 'When you finish, give me the result, one way to verify it and anything you couldn’t check.'}
 RETURN = {'title': 'Come back in 14 days to see your progress',
@@ -74,6 +74,8 @@ def harnesses(pkg):
     history = pkg.get('assistant_history') or {}
     used = {k for k, v in history.items() if isinstance(v, dict) and _whole(v.get('sessions')) and v['sessions'] > 0}
     names = [name for key, name in HARNESS_ORDER if key in used]
+    if pkg.get('interface') == 'paseo' and names:
+        names = ['Paseo', *names]
     complete = not (used - set(HARNESS_NAMES)) and not history_partial(pkg)
     return {'names': names, 'complete': complete if names else False}
 
@@ -313,8 +315,10 @@ def _current_activity(pkg):
 def kit_input(pkg, *, example=False):
     """(input dict with every field that could be filled, [(field, reason)] for the rest)."""
     gaps, out = [], {'format': KIT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg)}
-    names = harnesses(pkg)['names']
-    if len(names) == 1 and names[0] in KIT_INTERFACES:
+    names = [n for n in harnesses(pkg)['names'] if n in HARNESS_NAMES.values()]
+    if pkg.get('interface') == 'paseo':
+        out['interface'] = 'Paseo'
+    elif len(names) == 1 and names[0] in KIT_INTERFACES:
         out['interface'] = names[0]
     else:
         gaps.append(('interface', 'one interface from the kit list is needed; this run used: '
@@ -426,10 +430,12 @@ def short_input(pkg, *, example=False, brand=None):
     sessions = _get(pkg, 'raw_skeleton_v1', 'full_window', 'sessions_total')
     driver_allowed = bool(not example and not notice['provisional'] and not partial
                           and brand.get('name') == '8Hats Lab' and v2.share_driver(pkg, brand))
+    h = harnesses(pkg)
+    kit_harnesses = {'names': [n for n in h['names'] if n in HARNESS_NAMES.values()], 'complete': h['complete']}
     return {
         'format': SHORT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
-        'interface': None,                       # Paseo needs proof from the history; none locally yet
-        'harnesses': harnesses(pkg), 'providers': providers(pkg),
+        'interface': 'Paseo' if pkg.get('interface') == 'paseo' else None,
+        'harnesses': kit_harnesses, 'providers': providers(pkg),
         'chats': sessions if _whole(sessions) and sessions > 0 else None,
         # An unflagged run counts as tested (the package reads only tested stores; the run report's list adds the flag).
         'setup': ({'status': 'untested', 'pairs': notice['pairs'] or [{'harness': 'Unknown', 'provider': 'Unknown'}]}

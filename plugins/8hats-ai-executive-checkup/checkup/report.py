@@ -286,7 +286,7 @@ td:nth-child(n+2)::before{content:attr(data-l);display:block;font-size:var(--typ
 # The short first screen: spaces only from --space-*, type only from the roles.
 SHORT_CSS = """
 .title-line{margin:0 0 var(--space-1);font-size:var(--type-ui-small);color:var(--text-secondary)}
-.accuracy{margin:0 0 var(--space-2);padding:var(--space-1) var(--space-2);border-left:4px solid var(--amber);border-radius:var(--radius);background:color-mix(in srgb,var(--amber) 8%,var(--surface));font-size:var(--type-ui-small);color:var(--ink)}
+.accuracy{margin:0 0 var(--space-2);padding:var(--space-1) var(--space-2);border:1px solid var(--amber);border-radius:var(--radius);background:color-mix(in srgb,var(--amber) 8%,var(--surface));font-size:var(--type-ui-small);color:var(--ink)}
 .accuracy a,.cta-col h2 a{color:var(--jade-deep);font-weight:var(--weight-display)}
 .lede b{color:var(--ink)}
 .one-thing,.value,.m{background:var(--surface);border:1px solid var(--line);border-radius:calc(var(--radius) * 2)}

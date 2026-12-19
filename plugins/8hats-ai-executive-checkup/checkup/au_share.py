@@ -235,7 +235,7 @@ def unique_object(pairs):
 def source_problems(obj, data):
     if not (is_v3(obj) or is_extended(obj)):
         return []
-    if EXTENSION_FIELDS & obj.keys():
+    if (EXTENSION_FIELDS & obj.keys()) or 'interface' in obj:
         try:
             validate_share4_extension(obj, data=data)
         except ValueError as exc:
@@ -602,7 +602,7 @@ def without_names(obj, *, source=None):
 
 def extended_payload(base, pkg):
     base = {k: v for k, v in base.items() if k not in EXTENSION_FIELDS and k not in TELEMETRY_FIELDS
-            and k not in ('screening', 'local_result', 'raw_structural')}
+            and k not in ('screening', 'local_result', 'raw_structural', 'interface')}
     telemetry = {k: pkg[k] for k in TELEMETRY_FIELDS if k in pkg}
     if errors := _telemetry_problems(telemetry):
         raise ValueError(errors[0])
@@ -610,13 +610,14 @@ def extended_payload(base, pkg):
     local = local_projection(pkg)
     if local.get('quality') == 'partial':
         base['quality'] = 'provisional'    # the pinned root code for a partial local result and run
-    obj, counts = screen({**base, 'format': EXTENDED_FORMAT, 'local_result': local, **telemetry})
+    top_interface = {'interface': 'paseo'} if pkg.get('interface') == 'paseo' else {}
+    obj, counts = screen({**base, 'format': EXTENDED_FORMAT, 'local_result': local, **telemetry, **top_interface})
     if any(key not in obj or not same(obj[key], value) for key, value in telemetry.items()):
         raise ValueError('Share-4 telemetry failed screening')
     obj.update(unscreened)
     obj.update({k: pkg[k] for k in ('run_kind', 'health_window', 'setup_health') if k in pkg})
     obj['screening'] = counts
-    if EXTENSION_FIELDS & obj.keys():
+    if (EXTENSION_FIELDS & obj.keys()) or 'interface' in obj:
         validate_share4_extension(obj, data=json.dumps(obj, indent=1).encode('utf-8'))
     # 7.24: the free file is always the one without add-on names.
     return without_names({**obj, 'screening': counts}, source=pkg)
@@ -1005,14 +1006,14 @@ def extended_problems(obj, legacy_problems):
     if not isinstance(obj, dict):
         return ['invalid Share-4 structure']
     # Reject before schema diagnostics can quote an unexpected key.
-    if EXTENSION_FIELDS & obj.keys():
+    if (EXTENSION_FIELDS & obj.keys()) or 'interface' in obj:
         try:
             validate_share4_extension(obj)
         except ValueError as exc:
             return [str(exc)]
     if errors := _telemetry_problems(obj) or screening_problems(obj):
         return errors
-    base = {k: v for k, v in obj.items() if k not in ('local_result', 'screening') and k not in EXTENSION_FIELDS
+    base = {k: v for k, v in obj.items() if k not in ('local_result', 'screening', 'interface') and k not in EXTENSION_FIELDS
             and k not in TELEMETRY_FIELDS}
     base['format'] = 'agent-diagnostic-share-2'
     errors = legacy_problems(base)
@@ -1067,7 +1068,7 @@ def local_problems(obj, out):
         rebuilt = extended_payload(obj, local)
         if (all(same(obj[key], rebuilt[key]) for key in ('local_result', 'screening'))
                 and all((key in obj) == (key in rebuilt) and same(obj.get(key), rebuilt.get(key))
-                        for key in (*EXTENSION_FIELDS, *TELEMETRY_FIELDS))):
+                        for key in (*EXTENSION_FIELDS, *TELEMETRY_FIELDS, 'interface'))):
             return []
     except (KeyError, OSError, ValueError):
         pass
@@ -1208,6 +1209,8 @@ def validate_share4_extension(payload, *, data=None):
     from measurement_window import MeasurementWindow
 
     _require(isinstance(payload, dict) and payload.get('format') == EXTENDED_FORMAT, 'Share-4 format')
+    if 'interface' in payload:
+        _require(payload['interface'] in ('paseo', None), 'interface')
     fields = EXTENSION_FIELDS & payload.keys()
     if data is not None:
         if fields:

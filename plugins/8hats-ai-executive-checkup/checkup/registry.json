@@ -1,0 +1,1460 @@
+{
+  "audit_providers": {
+    "anthropic": "claude",
+    "antigravity": "gemini",
+    "chatgpt": "codex",
+    "claude": "claude",
+    "codex": "codex",
+    "gemini": "gemini",
+    "google": "gemini",
+    "openai": "codex"
+  },
+  "harnesses": {
+    "antigravity": {
+      "default_provider": "google",
+      "display_name": "Antigravity",
+      "id": "antigravity",
+      "product_code": "other",
+      "status": "active",
+      "telemetry": {
+        "ask_user_tools": [],
+        "automation_originators": [],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": false,
+          "subagent_projection": false,
+          "tool_trace": true
+        },
+        "delegation_ops": {
+          "invoke_subagent": "subagent",
+          "send_message": "direct"
+        },
+        "env_vars": [
+          "ANTIGRAVITY_HOME"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".gemini/antigravity-cli",
+            "env_var": "ANTIGRAVITY_HOME",
+            "kind": "dir",
+            "trees": [
+              "brain"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "cli",
+          "ide"
+        ],
+        "neighbor_discovery": {
+          "enabled": false
+        },
+        "reader_module": "readers.antigravity",
+        "sdk_surfaces": [],
+        "tool_map": {}
+      }
+    },
+    "claude": {
+      "default_provider": "anthropic",
+      "display_name": "Claude Code",
+      "id": "claude",
+      "product_code": "claude-code",
+      "status": "active",
+      "telemetry": {
+        "ask_user_tools": [
+          "AskUserQuestion"
+        ],
+        "automation_originators": [],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": true,
+          "subagent_projection": true,
+          "tool_trace": true
+        },
+        "delegation_ops": {
+          "Agent": "subagent",
+          "SendMessage": "direct",
+          "Task": "subagent",
+          "TaskOutput": "wait"
+        },
+        "env_vars": [
+          "CLAUDE_CONFIG_DIR"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".claude",
+            "env_var": "CLAUDE_CONFIG_DIR",
+            "kind": "dir",
+            "trees": [
+              "projects"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "cli",
+          "claude-vscode",
+          "claude-desktop",
+          "claude-jetbrains"
+        ],
+        "neighbor_discovery": {
+          "enabled": true,
+          "profile_dir_rel": ".claude-profiles",
+          "stem_match": "claude"
+        },
+        "reader_module": "readers.claude",
+        "sdk_surfaces": [
+          "sdk-cli",
+          "sdk-ts",
+          "sdk-py"
+        ],
+        "tool_map": {
+          "AskUserQuestion": "ask-user",
+          "Bash": "shell",
+          "Edit": "edit/write",
+          "Glob": "search",
+          "Grep": "search",
+          "NotebookEdit": "notebook",
+          "Read": "read",
+          "TodoWrite": "plan/todo",
+          "ToolSearch": "tool-search",
+          "WebFetch": "web",
+          "WebSearch": "web",
+          "Write": "edit/write"
+        }
+      }
+    },
+    "codex": {
+      "default_provider": "openai",
+      "display_name": "Codex",
+      "id": "codex",
+      "product_code": "codex",
+      "status": "active",
+      "telemetry": {
+        "ask_user_tools": [
+          "request_user_input",
+          "request_user_input_async"
+        ],
+        "automation_originators": [
+          "codex_exec",
+          "exec"
+        ],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": true,
+          "subagent_projection": true,
+          "tool_trace": true
+        },
+        "delegation_ops": {
+          "followup_task": "direct",
+          "send_input": "direct",
+          "send_message": "direct",
+          "spawn_agent": "subagent",
+          "wait": "wait",
+          "wait_agent": "wait"
+        },
+        "env_vars": [
+          "CODEX_HOME"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".codex",
+            "env_var": "CODEX_HOME",
+            "kind": "dir",
+            "trees": [
+              "sessions",
+              "archived_sessions"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "codex_cli_rs",
+          "codex_vscode",
+          "codex-tui",
+          "Codex Desktop"
+        ],
+        "neighbor_discovery": {
+          "enabled": true,
+          "profile_dir_rel": ".codex-profiles",
+          "stem_match": "codex"
+        },
+        "reader_module": "readers.codex",
+        "sdk_surfaces": [],
+        "tool_map": {
+          "apply_patch": "edit/write",
+          "exec": "shell",
+          "exec_command": "shell",
+          "read_file": "read",
+          "request_user_input": "ask-user",
+          "shell": "shell",
+          "shell_command": "shell",
+          "update_plan": "plan/todo",
+          "web.run": "web"
+        }
+      }
+    },
+    "cursor": {
+      "default_provider": null,
+      "display_name": "Cursor",
+      "id": "cursor",
+      "product_code": "cursor",
+      "status": "draft",
+      "telemetry": {
+        "ask_user_tools": [],
+        "automation_originators": [],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": false,
+          "subagent_projection": false,
+          "tool_trace": false
+        },
+        "delegation_ops": {},
+        "env_vars": [
+          "CURSOR_USER_DIR",
+          "CURSOR_HOME"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".config/Cursor/User",
+            "env_var": "CURSOR_USER_DIR",
+            "kind": "sqlite",
+            "trees": [
+              "globalStorage/state.vscdb"
+            ]
+          },
+          {
+            "default_rel": ".cursor",
+            "env_var": "CURSOR_HOME",
+            "kind": "dir",
+            "trees": [
+              "projects",
+              "chats"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "cursor",
+          "cursor-ide",
+          "cursor-cli"
+        ],
+        "neighbor_discovery": {
+          "enabled": false
+        },
+        "reader_module": "readers.cursor",
+        "sdk_surfaces": [],
+        "tool_map": {
+          "codebase_search": "search",
+          "edit_file": "edit/write",
+          "fetch_url": "web",
+          "file_search": "search",
+          "grep_search": "search",
+          "list_dir": "search",
+          "read_file": "read",
+          "run_terminal_cmd": "shell",
+          "run_terminal_command": "shell",
+          "search_replace": "edit/write",
+          "todo_write": "plan/todo",
+          "web_search": "web",
+          "write": "edit/write"
+        }
+      }
+    },
+    "gemini": {
+      "default_provider": "google",
+      "display_name": "Gemini CLI",
+      "id": "gemini",
+      "product_code": "gemini-cli",
+      "status": "active",
+      "telemetry": {
+        "ask_user_tools": [],
+        "automation_originators": [],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": false,
+          "subagent_projection": false,
+          "tool_trace": false
+        },
+        "delegation_ops": {},
+        "env_vars": [
+          "GEMINI_HOME"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".gemini",
+            "env_var": "GEMINI_HOME",
+            "kind": "dir",
+            "trees": [
+              "tmp"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "cli"
+        ],
+        "neighbor_discovery": {
+          "enabled": false
+        },
+        "reader_module": "readers.gemini",
+        "sdk_surfaces": [],
+        "tool_map": {}
+      }
+    },
+    "grokbot": {
+      "default_provider": "xai",
+      "display_name": "Grok Bot",
+      "id": "grokbot",
+      "product_code": "other",
+      "status": "draft",
+      "telemetry": {
+        "ask_user_tools": [],
+        "automation_originators": [],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": false,
+          "subagent_projection": false,
+          "tool_trace": false
+        },
+        "delegation_ops": {},
+        "env_vars": [
+          "GROK_BOT_HOME",
+          "GROK_HOME"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".grok-bot",
+            "env_var": "GROK_BOT_HOME",
+            "kind": "dir",
+            "trees": [
+              "agent-transcripts"
+            ]
+          },
+          {
+            "default_rel": ".grok",
+            "env_var": "GROK_HOME",
+            "kind": "dir",
+            "trees": [
+              "sessions"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "grok-bot",
+          "grok-cli"
+        ],
+        "neighbor_discovery": {
+          "enabled": false
+        },
+        "reader_module": "readers.grokbot",
+        "sdk_surfaces": [],
+        "tool_map": {
+          "bash": "shell",
+          "edit_file": "edit/write",
+          "glob": "search",
+          "grep": "search",
+          "patch": "edit/write",
+          "read": "read",
+          "read_file": "read",
+          "run_command": "shell",
+          "search_files": "search",
+          "shell": "shell",
+          "web_fetch": "web",
+          "web_search": "web",
+          "write_file": "edit/write"
+        }
+      }
+    },
+    "hermes": {
+      "default_provider": null,
+      "display_name": "Hermes Agent",
+      "id": "hermes",
+      "product_code": "other",
+      "status": "draft",
+      "telemetry": {
+        "ask_user_tools": [
+          "clarify"
+        ],
+        "automation_originators": [
+          "cron",
+          "gateway"
+        ],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": false,
+          "subagent_projection": false,
+          "tool_trace": false
+        },
+        "delegation_ops": {
+          "delegate_task": "subagent"
+        },
+        "env_vars": [
+          "HERMES_HOME"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".hermes",
+            "env_var": "HERMES_HOME",
+            "kind": "sqlite",
+            "trees": [
+              "state.db"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "cli",
+          "tui",
+          "telegram",
+          "discord",
+          "slack"
+        ],
+        "neighbor_discovery": {
+          "enabled": false
+        },
+        "reader_module": "readers.hermes",
+        "sdk_surfaces": [],
+        "tool_map": {
+          "patch": "edit/write",
+          "read_file": "read",
+          "search_files": "search",
+          "terminal": "shell",
+          "web_extract": "web",
+          "web_search": "web",
+          "write_file": "edit/write"
+        }
+      }
+    },
+    "kimi": {
+      "default_provider": "kimi",
+      "display_name": "Kimi Code",
+      "id": "kimi",
+      "product_code": "kimi-code",
+      "status": "active",
+      "telemetry": {
+        "ask_user_tools": [],
+        "automation_originators": [],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": false,
+          "subagent_projection": false,
+          "tool_trace": false
+        },
+        "delegation_ops": {},
+        "env_vars": [
+          "KIMI_CODE_HOME",
+          "KIMI_SHARE_DIR"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".kimi-code",
+            "env_var": "KIMI_CODE_HOME",
+            "kind": "dir",
+            "store": "kimi-code",
+            "trees": [
+              "sessions"
+            ]
+          },
+          {
+            "default_rel": ".kimi",
+            "env_var": "KIMI_SHARE_DIR",
+            "kind": "dir",
+            "store": "kimi-cli",
+            "trees": [
+              "sessions",
+              "imported_sessions"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "cli",
+          "acp"
+        ],
+        "neighbor_discovery": {
+          "enabled": false
+        },
+        "reader_module": "readers.kimi",
+        "sdk_surfaces": [],
+        "tool_map": {}
+      }
+    },
+    "openclaw": {
+      "default_provider": null,
+      "display_name": "OpenClaw",
+      "id": "openclaw",
+      "product_code": "other",
+      "status": "draft",
+      "telemetry": {
+        "ask_user_tools": [],
+        "automation_originators": [
+          "cron",
+          "webhook",
+          "heartbeat"
+        ],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": false,
+          "subagent_projection": false,
+          "tool_trace": false
+        },
+        "delegation_ops": {
+          "sessions_send": "direct",
+          "sessions_spawn": "subagent"
+        },
+        "env_vars": [
+          "OPENCLAW_STATE_DIR",
+          "OPENCLAW_HOME"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".openclaw",
+            "env_var": "OPENCLAW_STATE_DIR",
+            "kind": "dir",
+            "trees": [
+              "agents"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "cli",
+          "gateway",
+          "tui"
+        ],
+        "neighbor_discovery": {
+          "enabled": false
+        },
+        "reader_module": "readers.openclaw",
+        "sdk_surfaces": [],
+        "tool_map": {
+          "bash": "shell",
+          "edit": "edit/write",
+          "exec": "shell",
+          "read": "read",
+          "web_fetch": "web",
+          "web_search": "web",
+          "write": "edit/write"
+        }
+      }
+    },
+    "opencode": {
+      "default_provider": null,
+      "display_name": "OpenCode",
+      "id": "opencode",
+      "product_code": "other",
+      "status": "draft",
+      "telemetry": {
+        "ask_user_tools": [],
+        "automation_originators": [],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": false,
+          "subagent_projection": false,
+          "tool_trace": false
+        },
+        "delegation_ops": {
+          "task": "subagent"
+        },
+        "env_vars": [
+          "XDG_DATA_HOME",
+          "OPENCODE_DATA",
+          "OPENCODE_DB"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".local/share/opencode",
+            "env_var": "XDG_DATA_HOME",
+            "kind": "dir",
+            "trees": [
+              "opencode.db",
+              "storage"
+            ]
+          }
+        ],
+        "interactive_surfaces": [
+          "opencode-tui",
+          "opencode-acp"
+        ],
+        "neighbor_discovery": {
+          "enabled": false
+        },
+        "reader_module": "readers.opencode",
+        "sdk_surfaces": [],
+        "tool_map": {
+          "bash": "shell",
+          "edit": "edit/write",
+          "glob": "search",
+          "grep": "search",
+          "read": "read",
+          "todowrite": "plan/todo",
+          "webfetch": "web",
+          "write": "edit/write"
+        }
+      }
+    },
+    "paseo": {
+      "default_provider": null,
+      "display_name": "Paseo",
+      "id": "paseo",
+      "product_code": "other",
+      "status": "active",
+      "telemetry": {
+        "ask_user_tools": [],
+        "automation_originators": [],
+        "capabilities": {
+          "history_reader": true,
+          "neighbor_discovery": true,
+          "subagent_projection": false,
+          "tool_trace": false
+        },
+        "delegation_ops": {},
+        "env_vars": [
+          "PASEO_HOME"
+        ],
+        "history_roots": [
+          {
+            "default_rel": ".paseo",
+            "env_var": "PASEO_HOME",
+            "kind": "sqlite",
+            "trees": [
+              "paseo.db"
+            ]
+          }
+        ],
+        "interactive_surfaces": [],
+        "neighbor_discovery": {
+          "enabled": true,
+          "profile_dir_rel": ".paseo-profiles",
+          "stem_match": "paseo"
+        },
+        "reader_module": "readers.paseo",
+        "sdk_surfaces": [],
+        "tool_map": {}
+      }
+    }
+  },
+  "mcp_categories": [
+    "email",
+    "calendar",
+    "docs",
+    "chat",
+    "code hosting",
+    "issues",
+    "browser",
+    "database",
+    "search",
+    "CRM",
+    "other"
+  ],
+  "mcp_servers": {
+    "browser": "browser",
+    "github": "code hosting",
+    "gmail": "email",
+    "google_calendar": "calendar",
+    "google_drive": "docs",
+    "linear": "issues",
+    "postgres": "database",
+    "salesforce": "CRM",
+    "search": "search",
+    "slack": "chat"
+  },
+  "model_aliases": {
+    "claude-haiku-4-5-20251001": "claude-haiku-4-5",
+    "claude-opus-4-1-20250805": "claude-opus-4-1",
+    "claude-opus-4-20250514": "claude-opus-4",
+    "claude-sonnet-4-20250514": "claude-sonnet-4",
+    "claude-sonnet-4-5-20250929": "claude-sonnet-4-5",
+    "gpt-5-codex": "gpt-5",
+    "gpt-5.1-codex": "gpt-5.1"
+  },
+  "models": {
+    "claude-fable-5-1": [
+      null,
+      10.0,
+      50.0,
+      0.25,
+      12.5
+    ],
+    "claude-fable-5-2": [
+      null,
+      8.0,
+      40.0,
+      0.2,
+      10.0
+    ],
+    "claude-haiku-4-5": [
+      200000,
+      1,
+      5,
+      0.1,
+      1.25
+    ],
+    "claude-haiku-5-5": [
+      null,
+      0.1,
+      0.5,
+      0.01,
+      0.125
+    ],
+    "claude-opus-4": [
+      200000,
+      15,
+      75,
+      1.5,
+      18.75
+    ],
+    "claude-opus-4-1": [
+      200000,
+      15,
+      75,
+      1.5,
+      18.75
+    ],
+    "claude-opus-5-5": [
+      null,
+      4.0,
+      20.0,
+      0.2,
+      5.0
+    ],
+    "claude-sonnet-4": [
+      200000,
+      3,
+      15,
+      0.3,
+      3.75
+    ],
+    "claude-sonnet-4-5": [
+      200000,
+      3,
+      15,
+      0.3,
+      3.75
+    ],
+    "claude-sonnet-5-5": [
+      null,
+      2.0,
+      10.0,
+      0.1,
+      2.5
+    ],
+    "gpt-5": [
+      400000,
+      1.25,
+      10,
+      0.125,
+      0
+    ],
+    "gpt-5.1": [
+      400000,
+      1.25,
+      10,
+      0.125,
+      0
+    ],
+    "gpt-5.6-sol": [
+      null,
+      4.0,
+      20.0,
+      0.4,
+      5.0
+    ],
+    "gpt-6-astra": [
+      null,
+      10.0,
+      50.0,
+      1.0,
+      12.5
+    ],
+    "gpt-6.1-sol": [
+      null,
+      2.0,
+      10.0,
+      0.1,
+      2.5
+    ],
+    "gpt-6.2-astra": [
+      null,
+      8.0,
+      40.0,
+      0.4,
+      10.0
+    ],
+    "gpt-6.2-sol": [
+      null,
+      2.0,
+      10.0,
+      0.1,
+      2.5
+    ]
+  },
+  "plugins": [
+    "github",
+    "google-drive",
+    "gmail",
+    "slack",
+    "zoom",
+    "linear"
+  ],
+  "price_table_version": "2026-11-19",
+  "providers": {
+    "anthropic": {
+      "audit_aliases": [
+        "claude",
+        "anthropic"
+      ],
+      "audit_key": "claude",
+      "id": "anthropic",
+      "models": [
+        {
+          "aliases": [
+            "claude-opus-4-20250514"
+          ],
+          "context_window": 200000,
+          "id": "claude-opus-4",
+          "labeller_model": false,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 1.5,
+            "cache_write": 18.75,
+            "input": 15,
+            "output": 75
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [
+            "claude-opus-4-1-20250805"
+          ],
+          "context_window": 200000,
+          "id": "claude-opus-4-1",
+          "labeller_model": false,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 1.5,
+            "cache_write": 18.75,
+            "input": 15,
+            "output": 75
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [
+            "claude-sonnet-4-20250514"
+          ],
+          "context_window": 200000,
+          "id": "claude-sonnet-4",
+          "labeller_model": false,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.3,
+            "cache_write": 3.75,
+            "input": 3,
+            "output": 15
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [
+            "claude-sonnet-4-5-20250929"
+          ],
+          "context_window": 200000,
+          "id": "claude-sonnet-4-5",
+          "labeller_model": false,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.3,
+            "cache_write": 3.75,
+            "input": 3,
+            "output": 15
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [
+            "claude-haiku-4-5-20251001"
+          ],
+          "context_window": 200000,
+          "id": "claude-haiku-4-5",
+          "labeller_model": false,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.1,
+            "cache_write": 1.25,
+            "input": 1,
+            "output": 5
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "claude-fable-5-2",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.2,
+            "cache_write": 10.0,
+            "input": 8.0,
+            "output": 40.0
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "claude-fable-5-1",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.25,
+            "cache_write": 12.5,
+            "input": 10.0,
+            "output": 50.0
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "claude-opus-5-5",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.2,
+            "cache_write": 5.0,
+            "input": 4.0,
+            "output": 20.0
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "claude-sonnet-5-5",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.1,
+            "cache_write": 2.5,
+            "input": 2.0,
+            "output": 10.0
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "claude-haiku-5-5",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.01,
+            "cache_write": 0.125,
+            "input": 0.1,
+            "output": 0.5
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "claude-mythos-5-2",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        }
+      ],
+      "public_family": "claude",
+      "public_model_families": [
+        "claude-opus-4",
+        "claude-opus-4-1",
+        "claude-opus-5",
+        "claude-sonnet-4",
+        "claude-sonnet-4-5",
+        "claude-haiku-4-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-fable-5",
+        "claude-5",
+        "claude-mythos-5"
+      ],
+      "vendor": "Anthropic",
+      "wire_id_allowed": true,
+      "wire_model_pattern": "^claude-[a-z0-9][a-z0-9._-]{0,56}$"
+    },
+    "google": {
+      "audit_aliases": [
+        "gemini",
+        "google",
+        "antigravity"
+      ],
+      "audit_key": "gemini",
+      "id": "google",
+      "models": [
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gemini-4-neon",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gemini-4-carbon",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gemini-4-hydrogen",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gemini-4-pro",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gemini-4-flash",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gemini-3-pro",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gemini-3-flash",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        }
+      ],
+      "public_family": "gemini",
+      "public_model_families": [
+        "gemini-2.5",
+        "gemini-3",
+        "gemini-4"
+      ],
+      "vendor": "Google",
+      "wire_id_allowed": true,
+      "wire_model_pattern": "^gemini-[a-z0-9][a-z0-9._-]{0,56}$"
+    },
+    "kimi": {
+      "audit_aliases": [],
+      "audit_key": null,
+      "id": "kimi",
+      "models": [
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "kimi-k2.5",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": true
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "kimi-k2.6",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": true
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "k3.1-pro",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": true
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "k3.1-pro-highspeed",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": true
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "kimi-for-coding",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": true
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "kimi-for-coding-highspeed",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": true
+        }
+      ],
+      "public_family": "kimi",
+      "public_model_families": [
+        "kimi-k2",
+        "kimi-k2.5",
+        "kimi-k2.6",
+        "kimi-k3",
+        "kimi-for-coding",
+        "k3.1-pro"
+      ],
+      "vendor": "Moonshot AI",
+      "wire_id_allowed": true,
+      "wire_model_pattern": null
+    },
+    "minimax-coding-plan": {
+      "audit_aliases": [],
+      "audit_key": null,
+      "id": "minimax-coding-plan",
+      "models": [
+        {
+          "aliases": [],
+          "context_window": 204800,
+          "id": "MiniMax-M2.5",
+          "labeller_model": false,
+          "output_limit": 16384,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": 204800,
+          "id": "MiniMax-M2.5-highspeed",
+          "labeller_model": false,
+          "output_limit": 16384,
+          "pricing": null,
+          "wire_exact": false
+        }
+      ],
+      "public_family": "other",
+      "public_model_families": [],
+      "vendor": "minimax",
+      "wire_id_allowed": false,
+      "wire_model_pattern": null
+    },
+    "openai": {
+      "audit_aliases": [
+        "codex",
+        "openai",
+        "chatgpt"
+      ],
+      "audit_key": "codex",
+      "id": "openai",
+      "models": [
+        {
+          "aliases": [
+            "gpt-5-codex"
+          ],
+          "context_window": 400000,
+          "id": "gpt-5",
+          "labeller_model": false,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.125,
+            "cache_write": 0,
+            "input": 1.25,
+            "output": 10
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [
+            "gpt-5.1-codex"
+          ],
+          "context_window": 400000,
+          "id": "gpt-5.1",
+          "labeller_model": false,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.125,
+            "cache_write": 0,
+            "input": 1.25,
+            "output": 10
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gpt-5.5",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gpt-5.6-sol",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.4,
+            "cache_write": 5.0,
+            "input": 4.0,
+            "output": 20.0
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gpt-6",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gpt-6-astra",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 1.0,
+            "cache_write": 12.5,
+            "input": 10.0,
+            "output": 50.0
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gpt-6.1-sol",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.1,
+            "cache_write": 2.5,
+            "input": 2.0,
+            "output": 10.0
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gpt-6.2-sol",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.1,
+            "cache_write": 2.5,
+            "input": 2.0,
+            "output": 10.0
+          },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gpt-6.2-astra",
+          "labeller_model": false,
+          "output_limit": null,
+          "pricing": {
+            "cache_read": 0.4,
+            "cache_write": 10.0,
+            "input": 8.0,
+            "output": 40.0
+          },
+          "wire_exact": false
+        }
+      ],
+      "public_family": "openai",
+      "public_model_families": [
+        "gpt-5",
+        "gpt-5.1",
+        "gpt-5.2",
+        "gpt-5.6",
+        "gpt-6",
+        "gpt-6.1",
+        "gpt-6.2",
+        "gpt-6.3"
+      ],
+      "vendor": "OpenAI",
+      "wire_id_allowed": true,
+      "wire_model_pattern": "^(?:gpt-[a-z0-9][a-z0-9._-]{0,59}|o[1-9][a-z0-9._-]{0,62})$"
+    },
+    "xai": {
+      "audit_aliases": [],
+      "audit_key": null,
+      "id": "xai",
+      "models": [
+        {
+          "aliases": [],
+          "context_window": 256000,
+          "id": "grok-4",
+          "labeller_model": false,
+          "output_limit": 32768,
+          "pricing": null,
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": 256000,
+          "id": "grok-code-fast-1",
+          "labeller_model": false,
+          "output_limit": 32768,
+          "pricing": null,
+          "wire_exact": false
+        }
+      ],
+      "public_family": "other",
+      "public_model_families": [],
+      "vendor": "xai",
+      "wire_id_allowed": false,
+      "wire_model_pattern": null
+    }
+  },
+  "public_model_families": [
+    "claude-5",
+    "claude-fable-5",
+    "claude-haiku-4-5",
+    "claude-haiku-5",
+    "claude-mythos-5",
+    "claude-opus-4",
+    "claude-opus-4-1",
+    "claude-opus-5",
+    "claude-sonnet-4",
+    "claude-sonnet-4-5",
+    "claude-sonnet-5",
+    "gemini-2.5",
+    "gemini-3",
+    "gemini-4",
+    "gpt-5",
+    "gpt-5.1",
+    "gpt-5.2",
+    "gpt-5.6",
+    "gpt-6",
+    "gpt-6.1",
+    "gpt-6.2",
+    "gpt-6.3",
+    "k3.1-pro",
+    "kimi-for-coding",
+    "kimi-k2",
+    "kimi-k2.5",
+    "kimi-k2.6",
+    "kimi-k3"
+  ],
+  "registry_schema": "checkup-registry-1",
+  "skills": [
+    "commit",
+    "review",
+    "pdf",
+    "skill-creator",
+    "skill-installer"
+  ],
+  "tool_categories": [
+    "shell",
+    "read",
+    "edit/write",
+    "search",
+    "web",
+    "ask-user",
+    "plan/todo",
+    "notebook",
+    "tool-search",
+    "other"
+  ],
+  "tool_map": {
+    "AskUserQuestion": "ask-user",
+    "Bash": "shell",
+    "Edit": "edit/write",
+    "Glob": "search",
+    "Grep": "search",
+    "NotebookEdit": "notebook",
+    "Read": "read",
+    "TodoWrite": "plan/todo",
+    "ToolSearch": "tool-search",
+    "WebFetch": "web",
+    "WebSearch": "web",
+    "Write": "edit/write",
+    "apply_patch": "edit/write",
+    "exec": "shell",
+    "exec_command": "shell",
+    "read_file": "read",
+    "request_user_input": "ask-user",
+    "shell": "shell",
+    "shell_command": "shell",
+    "update_plan": "plan/todo",
+    "web.run": "web"
+  },
+  "version": "1.1",
+  "wire_models": {
+    "exact_ids": [
+      "k3.1-pro",
+      "k3.1-pro-highspeed",
+      "kimi-for-coding",
+      "kimi-for-coding-highspeed",
+      "kimi-k2.5",
+      "kimi-k2.6"
+    ],
+    "labeller_models": [
+      "claude-fable-5-1",
+      "claude-fable-5-2",
+      "claude-haiku-5-5",
+      "claude-mythos-5-2",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "gemini-3-flash",
+      "gemini-3-pro",
+      "gemini-4-carbon",
+      "gemini-4-flash",
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-pro",
+      "gpt-5.5",
+      "gpt-5.6-sol",
+      "gpt-6",
+      "gpt-6-astra",
+      "gpt-6.1-sol",
+      "gpt-6.2-sol",
+      "k3.1-pro",
+      "k3.1-pro-highspeed",
+      "kimi-for-coding",
+      "kimi-for-coding-highspeed",
+      "kimi-k2.5",
+      "kimi-k2.6"
+    ],
+    "patterns": [
+      "^(?:gpt-[a-z0-9][a-z0-9._-]{0,59}|o[1-9][a-z0-9._-]{0,62})$",
+      "^claude-[a-z0-9][a-z0-9._-]{0,56}$",
+      "^gemini-[a-z0-9][a-z0-9._-]{0,56}$"
+    ]
+  }
+}

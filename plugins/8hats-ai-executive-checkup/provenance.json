@@ -1,13 +1,16 @@
 {
-  "checkup_tree_sha1": "37766d704d9f7342f43996d5fefaf9447ceecdc6",
+  "checkout_tree": "b77cce70442ea9f793dc5c100fc110bc312d7ab7",
+  "contract_sha256": "6a06cfc455fd49dc06054fff1db745b01c32b8493debede869b31611d54e13ea",
+  "display_version": "7.26",
   "edition": "unified",
-  "file_count": 90,
-  "max_file_bytes": 246806,
+  "kit_lock_sha256": "b86a653c5cc28bc9f437dcb2c2de959f0dd07d42536a17bb7b60e18f75a62336",
+  "manifest_sha256": "3402274fefc6ae0c7e33ab534a0a5c6984979c585747e8017e6cf9c95b914cba",
+  "max_file_bytes": 249422,
   "method": "stage1-stream-job-v2",
   "plugin_version": "7.26.0",
+  "producer_commit": "a127bf31e17d97edcca882032e019805a2abcbc4",
+  "runtime_file_count": 105,
   "scope": "confirmed-roots-claude-codex-v1",
-  "sha256sums_sha256": "500ad9bcb9f5c0d4789c458fa87c03c62ab22feff1f82d9a21170a943dd33f47",
-  "source_commit": "1f830dd0d75dd8dc3375103421fcd6e623788c4e",
   "tool_version": "2026-12-18-7.26",
-  "total_bytes": 4228409
+  "wire": "agent-diagnostic-share-4"
 }

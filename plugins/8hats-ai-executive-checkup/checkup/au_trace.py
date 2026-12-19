@@ -3,6 +3,7 @@ import json
 import re
 
 from au_review import ReviewTrace
+import registry_loader
 
 REV = 2
 OUTCOMES = frozenset({'result_delivered', 'required_question', 'mixed_required', 'progress', 'other',
@@ -12,15 +13,24 @@ PERMISSION = re.compile(r"(?:shall i|want me to|may i|should i proceed|ready for
                         r"[^.!?。！？]{0,90}[.!?。！？]?$", re.I)
 OPTIONAL = re.compile(r"(?:if you(?:'d like| want)|optional next step)", re.I)
 
-CODEX_OPS = dict(spawn_agent='subagent', send_input='direct', send_message='direct',
-                 followup_task='direct', wait_agent='wait', wait='wait')
-CLAUDE_OPS = dict(Agent='subagent', Task='subagent', SendMessage='direct', TaskOutput='wait')
-AGY_OPS = dict(invoke_subagent='subagent', send_message='direct')
+CODEX_OPS = registry_loader.delegation_ops(
+    'codex',
+    default=dict(spawn_agent='subagent', send_input='direct', send_message='direct',
+                 followup_task='direct', wait_agent='wait', wait='wait'),
+)
+CLAUDE_OPS = registry_loader.delegation_ops(
+    'claude',
+    default=dict(Agent='subagent', Task='subagent', SendMessage='direct', TaskOutput='wait'),
+)
+AGY_OPS = registry_loader.delegation_ops(
+    'antigravity',
+    default=dict(invoke_subagent='subagent', send_message='direct'),
+)
 UNSUPPORTED_SENDS = {
     ('gmail', 'send_email'), ('slack', 'send_message'), ('slack', 'post_message'),
     ('rooms', 'ac_message'), ('au-cowork', 'ac_message'), ('au-cowork', 'ac_send_file'), ('zoom', 'send_chat_message'),
 }
-ASK = {'AskUserQuestion', 'request_user_input', 'request_user_input_async'}
+ASK = registry_loader.ask_user_tools(default={'AskUserQuestion', 'request_user_input', 'request_user_input_async'})
 
 
 def _unsupported_collaboration(namespace, name):
