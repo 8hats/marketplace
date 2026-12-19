@@ -1083,7 +1083,7 @@ def _telemetry_summary(obj, lang='en'):
     lines = _telemetry_categories(obj, lang)
     if 'agent_activity_v2' in obj:
         block = obj['agent_activity_v2']
-        readers = ', '.join({'claude-code': 'Claude Code', 'codex': 'Codex'}[p] for p in block['readers'])
+        readers = ', '.join({'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}[p] for p in block['readers'])
         lines.extend(['', f'AI activity over 14 days for {readers} and linked workers.',
                       'This includes AI agent and user chat peaks, active and occupied minutes, SDK use, human-led, '
                       'automated and unknown activity, identity conflicts and history coverage.',

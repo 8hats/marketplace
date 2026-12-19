@@ -5,6 +5,18 @@
   },
   "plugins": [
     {
+      "name": "business-task-telemetry",
+      "source": {
+        "source": "local",
+        "path": "./plugins/business-task-telemetry"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Productivity"
+    },
+    {
       "name": "done-verify",
       "source": {
         "source": "local",

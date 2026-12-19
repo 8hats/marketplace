@@ -81,17 +81,37 @@ def discover(home, errors=None):
     return files
 
 
+def _conversation_id(path):
+    """Extract the brain conversation UUID from .../brain/<uuid>/.system_generated/logs/transcript.jsonl."""
+    p = Path(path)
+    if len(p.parents) >= 3 and p.parent.name == 'logs' and p.parents[1].name == '.system_generated':
+        return p.parents[2].name or None
+    return None
+
+
 def native_ids(path):
     """Extract candidate native session IDs from an Antigravity transcript path."""
-    return default_native_ids(path, HARNESS_ID)
+    ids = default_native_ids(path, HARNESS_ID)
+    conv_id = _conversation_id(path)
+    if conv_id:
+        ids.add((HARNESS_ID, conv_id))
+    return ids
 
 
 def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None, **kwargs):
     """Read one Antigravity transcript.jsonl file into a NormalizedSessionStream."""
+    import paseo_author as pa
     health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
     contains = event_window.contains if event_window else _window_contains(lo, hi, health)
     ev, origin, is_paseo, paseo_tag, sub = [], None, False, False, False
+    conv_id = _conversation_id(path)
+    activity = getattr(health, 'activity', None)
+    if activity is not None and conv_id:
+        activity.session = activity.session or conv_id
+    if setup_counter is not None and conv_id and not getattr(setup_counter, 'root_id', None):
+        setup_counter.root_id = conv_id
+    is_paseo_automated = bool(conv_id and conv_id in pa.AUTOMATED)
     with _open_nofollow(path) as fh:
         for raw, record in _records(fh, health, lo, hi, event_window):
             if (not isinstance(record.get('type'), str) or record.get('type') in ('USER_INPUT', 'PLANNER_RESPONSE')
@@ -103,18 +123,14 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
                 record.pop('tool_calls')
             d = record
             stamp = get_stamp(d.get('created_at'))
-            if au_log is not None and contains(stamp):
-                au_log.feed(d, len(ev), stamp)
-            if setup_counter is not None:
-                setup_counter.feed(d, stamp, contains(stamp))
             src = d.get('source')
             if isinstance(src, str) and src and origin is None:
                 origin = src
             if d.get('is_subagent') or (isinstance(src, str) and 'subagent' in src.lower()):
                 sub = True
             typ = d.get('type')
-            if event_window and typ in ('USER_INPUT', 'PLANNER_RESPONSE'):
-                event_window.observe(stamp)
+            if activity is not None:
+                activity.antigravity(d, stamp, contains(stamp), text_of)
             if typ == 'USER_INPUT':
                 raw_txt = text_of(d.get('content')) or ''
                 if '<paseo-message' in raw_txt or '<paseo-system' in raw_txt:
@@ -122,9 +138,29 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
                     paseo_tag = True
                 elif '<USER_REQUEST>' in raw_txt:
                     is_paseo = True
+                before_hi = (
+                    (stamp is not None and not event_window.window.after(stamp))
+                    if event_window else (stamp is not None and stamp < hi)
+                )
+                if (activity is not None and before_hi and not sub
+                        and not is_paseo_automated and not activity.labelling):
+                    if not _is_automated_antigravity(raw_txt):
+                        unwrapped = _strip_user_request_wrapper(raw_txt)
+                        if not _is_automated_antigravity(unwrapped) and person_text(unwrapped):
+                            activity.human = True
+            if activity is not None and activity.labelling:
+                continue
+            if au_log is not None and contains(stamp):
+                au_log.feed(d, len(ev), stamp)
+            if setup_counter is not None:
+                setup_counter.feed(d, stamp, contains(stamp))
+            if event_window and typ in ('USER_INPUT', 'PLANNER_RESPONSE'):
+                event_window.observe(stamp)
             if not contains(stamp):
                 continue
             if typ == 'USER_INPUT':
+                if is_paseo_automated:
+                    continue
                 raw_txt = text_of(d.get('content')) or ''
                 # Automated Paseo wakeups, schedules, agent notifications, and agent-to-agent relays are not human turns.
                 if _is_automated_antigravity(raw_txt):
@@ -142,6 +178,8 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
                 tok = sum(_safe_int(d.get(k)) for k in ('input_tokens', 'output_tokens', 'cache_read_tokens'))
                 txt = text_of(d.get('content')) or ''
                 if txt or tok or d.get('tool_calls'):
+                    if activity is not None and type(d.get('step_index')) is int:
+                        activity.ids[len(ev)] = ('PLANNER_RESPONSE', d['step_index'])
                     ev.append((stamp, 'agent', txt, tok))
     if paseo_tag:
         health.paseo = True

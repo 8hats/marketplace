@@ -51,6 +51,7 @@ _TAIL_STAMP_RE = re.compile(rb'"(?:timestamp|created_at)"\s*:\s*"([^"\\]+)"')
 _PREFILTER_KEEP = (
     b'session_meta', b'"type":"user"', b'"type": "user"', b'"role":"user"', b'"role": "user"',
     b'user_message', b'USER_INPUT', b'UserMessage', b'is_subagent',
+    b'invoke_subagent', b'Created the following subagent:',
     b'totalCostUSD', b'totalLinesAdded', b'totalLinesRemoved',
 )
 _UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')

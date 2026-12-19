@@ -55,6 +55,45 @@ def model_code(model, allowlist):
     return model.lower() if isinstance(model, str) and model.lower() in allowlist else 'other'
 
 
+def unwrap_session_id(raw, persistence=None, runtime=None):
+    """Extract a plain native session id from Paseo persistence/runtime metadata.
+
+    Plugin providers (such as Antigravity) wrap persistence.sessionId as
+    ``plugin:{"version":1,"data":{"sessionId":"<id>"}}`` while also exposing the
+    unwrapped id under persistence.metadata.pluginProviderPersistence.data.sessionId
+    and runtimeInfo.sessionId.
+    """
+    if isinstance(raw, str) and raw:
+        if raw.startswith('plugin:'):
+            try:
+                parsed = json.loads(raw[len('plugin:'):])
+                if isinstance(parsed, dict):
+                    data = parsed.get('data')
+                    if isinstance(data, dict):
+                        inner = data.get('sessionId')
+                        if isinstance(inner, str) and inner:
+                            return inner
+            except ValueError:
+                pass
+        else:
+            return raw
+    if isinstance(persistence, dict):
+        meta = persistence.get('metadata')
+        if isinstance(meta, dict):
+            plugin_meta = meta.get('pluginProviderPersistence')
+            if isinstance(plugin_meta, dict):
+                data = plugin_meta.get('data')
+                if isinstance(data, dict):
+                    inner = data.get('sessionId')
+                    if isinstance(inner, str) and inner:
+                        return inner
+    if isinstance(runtime, dict):
+        rsid = runtime.get('sessionId')
+        if isinstance(rsid, str) and rsid and not rsid.startswith('plugin:'):
+            return rsid
+    return None
+
+
 def index(home):
     """Paseo agents on this host: {agent_id: {...metadata...}}. Any problem gives {} (today's behaviour)."""
     base = pa.db_path(home).parent / 'agents'
@@ -79,7 +118,7 @@ def index(home):
         config = record.get('config') if isinstance(record.get('config'), dict) else {}
         labels = record.get('labels') if isinstance(record.get('labels'), dict) else {}
         provider = record.get('provider') or persistence.get('provider')
-        session = persistence.get('sessionId') or runtime.get('sessionId')
+        session = unwrap_session_id(persistence.get('sessionId'), persistence, runtime)
         model = runtime.get('model') or config.get('model')
         out[record['id']] = {
             'provider_id': provider if isinstance(provider, str) else None,

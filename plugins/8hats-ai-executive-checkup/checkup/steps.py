@@ -52,6 +52,8 @@ OPTIONS = {
     'upload_problem': {'retry': 'Try again', 'other': 'Use another way'},
     'upload_uncertain': {'there': 'File is there', 'retry': 'Retry upload', 'other': 'Use another way'},
     'run_report_offer': {'want': 'Yes, send a problem report', 'no': 'Not now'},   # 7.25 (contract run-report-1)
+    'schema_offer': {'yes': 'Yes, run local zero-PII format check', 'no': 'Not now'},
+    'schema_upload': {'yes': 'Yes, send verified zero-PII format check to 8Hats', 'no': 'No, keep local only'},
 }
 RU_OPTIONS = {}
 RU_LATER = {}
@@ -75,7 +77,7 @@ FREE_TEXT = {'zone_name': 'their time zone'}
 ZONE_QUESTION = ('What is your time zone? This computer’s clock is set to {host}, which may not be where you are. '
                  'Night-time work is counted in your own time zone.')
 ZONE_FREE = 'Enter time zone'
-ORDER = ('agent', 'sdk', 'zone', 'zone_name', 'consent', *au_run.RATING_STEPS, 'offer', 'allow', 'upload_problem', 'upload_uncertain')
+ORDER = ('agent', 'sdk', 'zone', 'zone_name', 'consent', *au_run.RATING_STEPS, 'offer', 'allow', 'upload_problem', 'upload_uncertain', 'schema_offer', 'schema_upload')
 # T1/T2: the branded editions ask these, so they carry the same approved words as SHARE_QUESTION and OPTIONS.
 # texts2: the three benefits, then the question; names wording follows what the share file really carries.
 DETAILED_REPORT_QUESTION = (
@@ -367,7 +369,13 @@ def compute(work, out, *, handoff=False):
                      _do(f'Show the report-ready SAY once, then run {_handoff_next(handoff)} for the pasted request.'))
     if _value(ans, 'consent') == 'yes' and pkg and (out / 'report.html').is_file():
         pv = flow._try_json(work / flow.PREVIEW_FILE) or pkg
-        return _after_report(work, out, ans, pkg, pv, flow.analysis_language(work), handoff=handoff)
+        lang = flow.analysis_language(work)
+        res = _after_report(work, out, ans, pkg, pv, lang, handoff=handoff)
+        if not handoff and res.get('step') == 'done':
+            schema_step = _experimental_schema_step(work, out, ans, lang)
+            if schema_step is not None:
+                return schema_step
+        return res
     pv = flow._try_json(work / flow.PREVIEW_FILE)
     want_agent = _value(ans, 'agent')
     sdk_answer = _value(ans, 'sdk')
@@ -379,6 +387,10 @@ def compute(work, out, *, handoff=False):
                     or (not pv.get('assistant_history') and not pv.get('agent')))
     stopped = _history_stop(work, pv)
     if stopped:
+        if not handoff:
+            schema_step = _experimental_schema_step(work, out, ans, flow.analysis_language(work), intro=PROBLEM_SAY['no-history'])
+            if schema_step is not None:
+                return schema_step
         return _problem_report(work, out, 'no-history', ans, pkg, flow.analysis_language(work))
     if not pv or stale:
         args = ['prepare', '--preview'] + _preview_args(pv or {}, ans)
@@ -501,6 +513,67 @@ RUN_REPORT_SEND_Q = 'Send this problem report to 8Hats?'      # the separate yes
 RUN_REPORT_SEND = {'yes': 'Yes, send this report', 'no': 'Not now'}
 
 
+def _experimental_schema_step(work, out, ans, lang, *, intro=None):
+    """Guided two-step opt-in format check when experimental harnesses (Hermes, Cursor, etc.) are present."""
+    try:
+        import schema_flow
+        detected = schema_flow.detect_experimental_harnesses()
+    except Exception:
+        return None
+    if not detected:
+        return None
+    offer = _value(ans, 'schema_offer')
+    upload = _value(ans, 'schema_upload')
+    if (offer == 'no' or upload == 'no'
+            or (out / schema_flow.SCHEMA_UPLOADED_FILE).is_file()
+            or (out / schema_flow.SCHEMA_RESULT_FILE).is_file()):
+        return None
+    names = ', '.join(schema_flow.EXPERIMENTAL_NAMES.get(h, h) for h in detected)
+    if offer is None:
+        question = (
+            f'I found {names} on this computer (currently in experimental support). '
+            'Would you like to help us verify it for Tier 1 / Tier 2 support by running a local zero-PII format check? '
+            'Nothing is sent unless you separately approve after seeing the preview.'
+        )
+        blocks = ([_say(intro, lang)] if intro else []) + [
+            _ask(work, out, 'schema_offer', question, OPTIONS['schema_offer'], lang=lang),
+            _do('Record only the person’s explicit choice with its command, then run next.'),
+        ]
+        return _step('format_check', *blocks)
+    if offer == 'yes':
+        import shlex
+        script = Path(__file__).resolve().parent / 'checkup.py'
+        inspect_cmd = f'{shlex.quote(sys.executable)} {shlex.quote(str(script))} inspect --out {shlex.quote(str(out))}'
+        preview_sha = schema_flow.preview_digest(out)
+        if not preview_sha:
+            return _step(
+                'format_check',
+                _run(f'{inspect_cmd} --harness {",".join(detected)}'),
+                _do('Show the printed summary and local path to harness-schema-check.json. Nothing was sent yet. Then run next.'),
+            )
+        approved_sha = (ans.get('schema_upload') or {}).get('sha256')
+        if upload != 'yes' or approved_sha != preview_sha:
+            ask = _ask(
+                work, out, 'schema_upload',
+                'Send this verified zero-PII format check to 8Hats so we can add full support for your tool?',
+                OPTIONS['schema_upload'], lang=lang,
+            )
+            for choice in ask['questions'][0]['options']:
+                if choice['value'] == 'yes':
+                    choice['answer'] = cmd(work, out, 'answer', 'schema_upload', 'yes', '--preview', preview_sha)
+            return _step(
+                'format_check',
+                ask,
+                _do('Ask only after the person has seen the local preview. Record only their explicit choice with its command, then run next.'),
+            )
+        return _step(
+            'format_check',
+            _run(f'{inspect_cmd} --upload --yes --sha256 {preview_sha}'),
+            _do('Tell the person what it printed (including submission_id). Then run next.'),
+        )
+    return None
+
+
 def _history_stop(work, pv):
     """E5/E6: the preview or the scan stopped on the history (run_report recorded its code), so the same command would
     stop again: the run ends with a problem report instead of a loop."""
@@ -567,6 +640,20 @@ def _preview_blocks(work, out, lang):
             _do('Then run next for the normal share check.'))
 
 
+def _offer_question(pkg, lang='en'):
+    if globals().get('COMPANY'):
+        return SHARE_QUESTION
+    if lang == 'en' and isinstance(pkg, dict) and pkg.get('au_signs'):
+        try:
+            import au_report
+            teaser = au_report.detailed_report_teaser(pkg)
+            if teaser:
+                return teaser + '\n\n' + SHARE_QUESTION
+        except Exception:
+            pass
+    return SHARE_QUESTION
+
+
 def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
     if isinstance(flow._try_json(out / flow.UPLOADED_FILE), dict) or _value(ans, 'upload_uncertain') == 'there':
         return _after_share(work, out, ans, pkg, repeat=handoff)
@@ -589,7 +676,7 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
         if handoff:
             return _step('offer', *_preview_blocks(work, out, lang))
         yes, no = DETAILED_REPORT_OPTIONS
-        q = {'id': 'offer', 'step': 'offer', 'question': DETAILED_REPORT_QUESTION, 'free_text': None,
+        q = {'id': 'offer', 'step': 'offer', 'question': _offer_question(pkg, 'en'), 'free_text': None,
               'options': [
                   {'value': 'upload', 'label': yes[0], 'description': yes[1],
                     'answer': cmd(work, out, 'next', '--handoff')},
@@ -797,7 +884,8 @@ def _pending(work, out):
 
 def show(s):
     """The step as text for the agent."""
-    head = f"STEP {s['number']} of {s['of']} · {s['step']}" if s['number'] else f"DONE · {s['done']}"
+    head = (f"STEP {s['number']} of {s['of']} · {s['step']}" if s['number']
+            else f"DONE · {s['done']}" if s['done'] else f"OPTIONAL · {s['step']}")
     lines = [] if s.get('step') == 'opening' else [head]     # 17.12: the opening SAY is the very first thing printed
     for b in s['blocks']:
         if b['kind'] == 'run':
@@ -1067,6 +1155,13 @@ def cmd_answer(a):
         ans[step]['analysis_preview'] = scope
     if step == 'offer' and value == 'yes':
         ans[step]['sha256'] = flow.previewed_digest_for_yes(out, getattr(a, 'preview', None))
+    if step == 'schema_upload' and value == 'yes':
+        import schema_flow
+        live_sha = schema_flow.preview_digest(out)
+        given_sha = getattr(a, 'preview', None)
+        if not live_sha or given_sha != live_sha:
+            sys.exit('No matching format-check preview. Run next to generate a fresh local format-check preview before approving upload.')
+        ans[step]['sha256'] = live_sha
     if step == 'offer' and value == 'no':
         for marker in (flow.SHARE_PREVIEW_FILE, flow.SHARE_PREVIEW_JSON, flow.SHARE_PREVIEW_NO_NAMES_JSON, flow.CHECKED_FILE,
                        flow.CHECK_RAN_FILE, flow.LINK_FILE, flow.LINK_RESULT_FILE):
@@ -1135,6 +1230,7 @@ RUN_FILES = {sources.FILE, flow.RUN_OPTIONS, OPENING_FILE, flow.RUN_REPORT_FILE,
 OUT_FILES = {flow.HANDOFF_FILE, flow.SHARE_PREVIEW_FILE, flow.SHARE_PREVIEW_JSON, flow.SHARE_PREVIEW_NO_NAMES_JSON, 'answers.json', 'report.html', 'diagnostic-package.json', 'diagnostic-share.json', 'opened.json', 'metric-own.txt',
              'share-check.json', 'share-checked.json', 'uploaded.json', 'link.json', 'link-result.json', 'upload-uncertain.json',
              flow.RAW_SKELETON_FILE, flow.BENCHMARK_DAILY_FILE, flow.DEVICE_AUTH_FILE, flow.REPLACE_FILE, flow.DEVICE_PUSH_KEY_FILE, flow.DEVICE_PUSH_KEY_LOCK, 'NEXT-STEPS.txt',
+             'harness-schema-check.json', 'harness-schema-check.txt', 'schema-check-preview.json', 'schema-check-uploaded.json', 'schema-check-result.json',
              *run_report.OUT_FILES}
 BATCH_RE = re.compile(r'batch-\d{3}\.jsonl|calibration-[12]\.jsonl')
 OWN = {'work': (flow.RUN_OPTIONS, OPENING_FILE, 'state.json', 'preview.json'), 'out': ('answers.json', 'diagnostic-package.json')}

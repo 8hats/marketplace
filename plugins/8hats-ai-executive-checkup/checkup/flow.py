@@ -2341,9 +2341,10 @@ REPORT_READY_SIGNS = 'It shows your readings and a prompt to try. '
 REPORT_READY_LOCAL = 'Nothing has been uploaded to 8Hats.'
 
 
-def report_ready(path, opened, signs=False):
+def report_ready(path, opened, signs=False, teaser=None):
     first = REPORT_READY[bool(opened)].format(link=Path(path).resolve().as_uri())
-    return first + '\n' + (REPORT_READY_SIGNS if signs else '') + REPORT_READY_LOCAL
+    out = first + '\n' + (REPORT_READY_SIGNS if signs else '') + REPORT_READY_LOCAL
+    return (out + '\n' + teaser) if teaser else out
 
 
 def cmd_open(a):
@@ -2382,7 +2383,14 @@ def cmd_open(a):
     if say and not browser:
         status = False
     pkg = _try_json(f.parent / 'diagnostic-package.json') or {}
-    message = report_ready(f, opened, bool(pkg.get('au_signs'))) if say else report_completion(f, status)
+    teaser = None
+    if say and browser and pkg.get('au_signs'):
+        try:
+            import au_report
+            teaser = au_report.detailed_report_teaser(pkg)
+        except Exception:
+            teaser = None
+    message = report_ready(f, opened, bool(pkg.get('au_signs')), teaser=teaser) if say else report_completion(f, status)
     if not browser:
         if pkg.get('au_signs'):
             import au_report
