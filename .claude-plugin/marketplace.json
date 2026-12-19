@@ -20,6 +20,12 @@
       "category": "Developer Tools"
     },
     {
+      "name": "business-task-telemetry",
+      "description": "Bind AI agent sessions to business tasks and record outcomes (shipped, edited_by_hand, dropped) locally in ~/.8hats/.",
+      "source": "./plugins/business-task-telemetry",
+      "category": "Productivity"
+    },
+    {
       "name": "done-verify",
       "description": "Define done before multi-step work and verify completion with fresh tool evidence.",
       "source": "./plugins/done-verify",

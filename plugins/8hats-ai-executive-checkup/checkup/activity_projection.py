@@ -12,7 +12,15 @@ from raw_skeleton import RELAY, task_kind
 
 METHOD = 'stage1-stream-job-v2'
 SCOPE = 'confirmed-roots-claude-codex-v1'
-_DEFAULT_READERS = {'claude': 'claude-code', 'codex': 'codex'}
+SCOPE_V2 = 'confirmed-roots-claude-codex-antigravity-v1'
+_DEFAULT_READERS = {'claude': 'claude-code', 'codex': 'codex', 'antigravity': 'antigravity'}
+_VALID_READERS_V1 = (['claude-code'], ['codex'], ['claude-code', 'codex'])
+_VALID_READERS_V2 = (
+    ['antigravity'],
+    ['claude-code', 'antigravity'],
+    ['codex', 'antigravity'],
+    ['claude-code', 'codex', 'antigravity'],
+)
 try:
     import registry_loader as _reg
 except ImportError:
@@ -25,7 +33,7 @@ def _tier2_readers():
         return dict(_DEFAULT_READERS)
     harnesses = _reg.harnesses()
     allowed = set(_DEFAULT_READERS) if SCOPE == 'confirmed-roots-claude-codex-v1' else None
-    out = {}
+    found = {}
     for hid, entry in harnesses.items():
         if not isinstance(entry, dict) or entry.get('status', 'active') != 'active':
             continue
@@ -34,8 +42,9 @@ def _tier2_readers():
         if _reg.capabilities(hid).get('subagent_projection'):
             code = entry.get('product_code')
             if isinstance(code, str) and code:
-                out[hid] = code
-    return out
+                found[hid] = hid if code == 'other' else code
+    order = [hid for hid in _DEFAULT_READERS if hid in found] + sorted(hid for hid in found if hid not in _DEFAULT_READERS)
+    return {hid: found[hid] for hid in order}
 
 
 READERS = _tier2_readers()
@@ -58,9 +67,14 @@ def valid(block, *, minute_limit=20221):
             'method_rev', 'scope_rev', 'window_days', 'readers', 'activity_coverage', 'chat_coverage',
             'jobs_coverage', 'activity', 'jobs'}:
         return False
-    if (block['method_rev'] != METHOD or block['scope_rev'] != SCOPE or
-            type(block['window_days']) is not int or block['window_days'] != 14 or
-            block['readers'] not in (['claude-code'], ['codex'], ['claude-code', 'codex'])):
+    scope_rev = block['scope_rev']
+    readers = block['readers']
+    valid_scope = (
+        (scope_rev == SCOPE and readers in _VALID_READERS_V1)
+        or (scope_rev == SCOPE_V2 and readers in _VALID_READERS_V2)
+    )
+    if (block['method_rev'] != METHOD or not valid_scope or
+            type(block['window_days']) is not int or block['window_days'] != 14):
         return False
     ac, cc, jc = (block[key + '_coverage'] for key in ('activity', 'chat', 'jobs'))
     if any(x not in COVERAGE for x in (ac, cc, jc)):
@@ -114,8 +128,9 @@ def valid(block, *, minute_limit=20221):
 
 class Scope:
     """In-memory read evidence. Never serialize the selected folders, source IDs or graph."""
-    def __init__(self, providers):
-        self.allowed = set(providers).intersection(READERS)
+    def __init__(self, providers, *, include_antigravity=False):
+        active_readers = READERS if include_antigravity else {k: v for k, v in READERS.items() if k != 'antigravity'}
+        self.allowed = set(providers).intersection(active_readers)
         self.readers = set()
         self.readable = self.partial = self.job_gap = False
         doc = d.sources.CURRENT.get()
@@ -316,6 +331,8 @@ def project(snapshot, labels):
         else:
             a['peak_user_chats'] = None
     jobs, jc = _jobs(snapshot, labels or {})
-    block = dict(method_rev=METHOD, scope_rev=SCOPE, readers=[READERS[p] for p in snapshot.readers],
+    readers = [READERS[p] for p in snapshot.readers]
+    scope_rev = SCOPE_V2 if 'antigravity' in readers else SCOPE
+    block = dict(method_rev=METHOD, scope_rev=scope_rev, readers=readers,
                  window_days=14, activity=a, activity_coverage=ac, chat_coverage=cc, jobs=jobs, jobs_coverage=jc)
     return block if valid(block, minute_limit=snapshot.minute_limit) else None

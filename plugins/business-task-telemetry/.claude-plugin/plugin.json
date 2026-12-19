@@ -1,0 +1,21 @@
+{
+  "name": "business-task-telemetry",
+  "version": "0.1.0",
+  "description": "Bind AI agent sessions to business tasks, record outcomes (shipped, edited_by_hand, dropped), and keep a local ~/.8hats/ task catalog with zero Base dependency.",
+  "skills": "./skills/",
+  "license": "MIT",
+  "author": {
+    "name": "8Hats Lab",
+    "url": "https://8hats.ai"
+  },
+  "homepage": "https://8hats.ai/checkup",
+  "repository": "https://github.com/8hats/marketplace",
+  "keywords": [
+    "task-telemetry",
+    "business-tasks",
+    "bt",
+    "checkup",
+    "executives",
+    "productivity"
+  ]
+}

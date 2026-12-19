@@ -12,4 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import diagnose  # noqa: E402
 
 if __name__ == '__main__':
+    if len(sys.argv) >= 2 and sys.argv[1] == 'inspect':
+        import schema_flow
+        raise SystemExit(schema_flow.cli(sys.argv[2:]))
     diagnose.main()

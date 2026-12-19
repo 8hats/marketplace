@@ -22,7 +22,7 @@
         "capabilities": {
           "history_reader": true,
           "neighbor_discovery": false,
-          "subagent_projection": false,
+          "subagent_projection": true,
           "tool_trace": true
         },
         "delegation_ops": {

@@ -78,6 +78,14 @@ KINDS = {'new_task', 'sent_back', 'took_over', 'accept', 'clarify', 'other'}
 WORKS = {'text', 'code', 'other'}   # what a piece of work produces (CLASSIFY.md); style-only fixes count only for text
 AUTHORS = {'person', 'agent', 'automated'}
 PROOFS = {'test', 'file', 'link', 'output', 'none', 'n/a'}
+REWORK_CAUSES = (
+    'wrong_context',
+    'wrong_tone_format',
+    'missing_verification',
+    'hallucinated_fact',
+    'misunderstood_goal',
+    'tool_or_env_error',
+)
 # Measured once on the 8Hats reference set (kept by 8Hats, not shipped); shown in the report only for that backend and model.
 EVALUATED = {('codex', 'gpt-6.1-sol'): 'on 465 8Hats messages, this model\'s “sent back” label matched reference labels '
                                      '(themselves made by a model and cross-checked by a second model, kappa 0.79) on 93.5% of messages '
@@ -239,6 +247,10 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             stats['unreadable_folders'] = stats.get('unreadable_folders', 0) + len(errors)
             _harness(stats, prov, 'unreadable', len(errors))
             stats['unreadable_until'] = 'unknown'   # files in a folder we cannot list: any day may hold their activity
+        if prov == 'antigravity':
+            ag_children = set()
+        else:
+            ag_children = None
         for f in files:
             if progress is not None and files_scanned:
                 progress(files_scanned, files_total, sessions_found, False)
@@ -301,6 +313,11 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 _, interactive, ev = reader(f, lo, hi, counter, health, au_log=au_log, **options)
                 if au_log is not None:
                     au_log.dropped_lines = health.dropped_lines
+                if ag_children is not None:
+                    if file.antigravity_parent_links:
+                        ag_children.update(file.antigravity_parent_links)
+                    if file.parent and isinstance(file.session, str) and file.session:
+                        ag_children.add(file.session)
             except (OSError, ValueError, TypeError, OverflowError, RecursionError) as error:
                 # Last resort for malformed nested values in a provider decoder. One file cannot abort its siblings.
                 if not isinstance(error, IsADirectoryError):
@@ -311,8 +328,9 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 continue
             if (record_empty is not None and index_lo is not None and not ev and not health.boundary_hit
                     and not health.partial and not health.dropped_lines
-                    and not health.truncated_tail_lines and (health.parsed or prov not in ('claude', 'codex'))
+                    and not health.truncated_tail_lines and (health.parsed or prov not in ('claude', 'codex', 'antigravity'))
                     and not (file.sidechains or file.workers or file.worker or file.parent
+                             or file.antigravity_parent_links
                              or file.masked or file.masked_children or file.partial)
                     and not (counter and counter.benchmark_lookback)):
                 try:
@@ -323,7 +341,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 except OSError:
                     pass
             persons = sum(1 for e in ev if e[1] == 'person')
-            if activity and not health.parsed and prov in ('claude', 'codex'):
+            if activity and not health.parsed and prov in ('claude', 'codex', 'antigravity'):
                 activity.partial = True
             if activity:
                 if counter and not file.session:
@@ -338,7 +356,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                         # An observed root of unknown launch type has no eligible task labels.
                         scope.job_gap = True
                 activity.partial |= bool(health.partial or health.dropped_lines or file.partial)
-                if ev or file.sidechains or file.workers or file.worker or file.human or file.parent or file.masked or file.masked_children:
+                if (ev or file.sidechains or file.workers or file.worker or file.human
+                        or file.parent or file.antigravity_parent_links or file.masked or file.masked_children):
                     activity.native(file, interactive, ev, chat)
             if interactive == 'sub':
                 if not file.child and native is not None and (ev or file.worker):
@@ -358,7 +377,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     continue
             if prov == 'kimi':
                 kimi_seen.add(sid)
-            if native is not None and (health.parsed or ev or prov not in ('claude', 'codex')):
+            if native is not None and (health.parsed or ev or prov not in ('claude', 'codex', 'antigravity')):
                 native.update(_native_ids_of(f, prov))
                 if counter is not None and isinstance(counter.root_id, str) and counter.root_id:
                     native.add((prov, counter.root_id))
@@ -416,6 +435,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     session['au_log'] = au_log.finish(ev)
                     if isinstance(counter.root_id, str) and counter.root_id:
                         session['root_id'] = counter.root_id     # in memory only: one-to-one session matching
+                if prov == 'antigravity' and not session.get('root_id') and isinstance(file.session, str) and file.session:
+                    session['root_id'] = file.session
                 native_idents = {ident for _, ident in _native_ids_of(f, prov)}
                 if 'root_id' in session:
                     native_idents.add(session['root_id'])
@@ -434,6 +455,16 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                         progress(files_scanned, files_total, sessions_found, False)
                 else:
                     out[replace_copy] = session
+        if prov == 'antigravity' and (ag_children or (activity and activity.parents)):
+            # Antigravity parent->child links live in the parent transcript, so drop any child discovered first,
+            # independently of stats, keep_text, setup_counters, or optional activity graph collection.
+            known_children = set(ag_children or ())
+            if activity and activity.parents:
+                known_children.update(key[1] for key in activity.parents if len(key) == 2 and key[0] == 'antigravity')
+            kept = [s for s in out if not (s['provider'] == 'antigravity' and s.get('root_id') in known_children)]
+            if len(kept) != len(out):
+                sessions_found -= len(out) - len(kept)
+                out[:] = kept
         if errors and stats is not None:
             stats.setdefault('history_errors', set()).add(prov)
     if record_empty is not None and pending_empty:
@@ -687,6 +718,17 @@ def valid_label(o):
         return False
     if 'nudge' in o and not isinstance(o['nudge'], bool):
         return False
+    if 'rework_cause' in o:
+        rc = o['rework_cause']
+        if rc is None:
+            pass
+        elif isinstance(rc, str):
+            if rc.strip().lower() in ('', 'n/a', 'none'):
+                pass
+            elif rc not in REWORK_CAUSES or o['kind'] not in ('sent_back', 'took_over'):
+                return False
+        else:
+            return False
     import au_trace
     if any(k in o and (not isinstance(o[k], str) or o[k] not in allowed)
            for k, allowed in (('au_answer', au_trace.ANSWERS), ('au_outcome', au_trace.OUTCOMES))):

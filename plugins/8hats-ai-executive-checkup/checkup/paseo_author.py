@@ -139,7 +139,25 @@ def load_automated(home):
                 continue
             labels = record.get('labels') if isinstance(record, dict) else None
             persistence = record.get('persistence') if isinstance(record, dict) else None
-            session = persistence.get('sessionId') if isinstance(persistence, dict) else None
+            runtime = record.get('runtimeInfo') if isinstance(record, dict) else None
+            raw_session = persistence.get('sessionId') if isinstance(persistence, dict) else None
+            session = None
+            if isinstance(raw_session, str) and raw_session:
+                if raw_session.startswith('plugin:'):
+                    try:
+                        parsed = json.loads(raw_session[len('plugin:'):])
+                        data = parsed.get('data') if isinstance(parsed, dict) else None
+                        inner = data.get('sessionId') if isinstance(data, dict) else None
+                        if isinstance(inner, str) and inner:
+                            session = inner
+                    except ValueError:
+                        pass
+                else:
+                    session = raw_session
+            if not session and isinstance(runtime, dict):
+                rsid = runtime.get('sessionId')
+                if isinstance(rsid, str) and rsid and not rsid.startswith('plugin:'):
+                    session = rsid
             if isinstance(labels, dict) and isinstance(session, str) and session and any(k in labels for k in AUTOMATED_LABELS):
                 found.add(session)
     except OSError:

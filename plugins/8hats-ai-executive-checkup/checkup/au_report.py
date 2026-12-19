@@ -901,7 +901,11 @@ def chat_summary(pkg):
             reading, _ = _reading(row, None, confident)
         lines.append(f'{name}: {reading}')
     if pkg.get('scan_reasons'):
-        return '\n'.join(['Incomplete scan. ' + ' '.join(pkg['scan_reasons']) + ' Run a fresh scan.', *lines])
+        return '\n'.join([
+            'Incomplete scan. ' + ' '.join(pkg['scan_reasons']) + ' Run a fresh scan.',
+            *lines,
+            detailed_report_teaser(pkg),
+        ])
     if lead:
         title, rule, _ = RULES[lead]
         lines.append(f'Top rule: {title}')
@@ -915,7 +919,68 @@ def chat_summary(pkg):
         details.append(f"{_audit_number(summary, 'tasks_with_rework'):g} of {eligible:g} tasks needed rework")
     if details:
         lines.append('Task rework and checks: ' + ', '.join(details) + '.')
+    lines.append(detailed_report_teaser(pkg))
     return '\n'.join(lines)
+
+
+DETAILED_REPORT_TEASER_CLEAN = (
+    'See how your setup compares and get your 7 tailored prompts in your Detailed Report.'
+)
+
+
+def detailed_report_teaser(pkg):
+    """Build 1 concrete, zero-PII, English-only teaser line from local aggregate counts (fix 3.1b)."""
+    if not isinstance(pkg, dict) or pkg.get('scan_reasons'):
+        return DETAILED_REPORT_TEASER_CLEAN
+    local = pkg.get('au_signs') or {}
+    readings = local.get('readings') if isinstance(local, dict) else None
+    readings = readings if isinstance(readings, dict) else {}
+
+    def _measured(key):
+        row = readings.get(key)
+        if not isinstance(row, dict) or row.get('status') != 'measured':
+            return None
+        n, d = row.get('numerator'), row.get('denominator')
+        if type(n) is int and type(d) is int and n >= 0 and d > 0:
+            return n, d
+        return None
+
+    findings = []
+    sb = _measured('sent_back')
+    if sb is not None:
+        if sb[0] > 0:
+            n = sb[0]
+            findings.append(f"{n} {'task' if n == 1 else 'tasks'} needing rework")
+    else:
+        audit_summary = (pkg.get('task_audit') or {}).get('summary') or {}
+        rw = audit_summary.get('tasks_with_rework') if isinstance(audit_summary, dict) else None
+        if type(rw) is int and rw > 0:
+            findings.append(f"{rw} {'task' if rw == 1 else 'tasks'} needing rework")
+
+    dwp = _measured('done_without_proof')
+    if dwp is not None and dwp[0] > 0:
+        n, d = dwp
+        pct = round(100 * n / d)
+        if pct > 0:
+            findings.append(f'{pct}% done claims without shown proof')
+        else:
+            findings.append(f"{n} done {'claim' if n == 1 else 'claims'} without shown proof")
+
+    st = _measured('sessions_touched')
+    if st is not None and st[0] > 0:
+        n, d = st
+        pct = round(100 * n / d)
+        if pct > 0:
+            findings.append(f'{pct}% of eligible sessions with repeated text')
+        else:
+            findings.append(f"{n} eligible {'session' if n == 1 else 'sessions'} with repeated text")
+
+    if findings:
+        joined = ' and '.join(findings[:2])
+        return (
+            f'This run spotted {joined} — open your Detailed Report to see the exact breakdown + 7 copy-paste fixes.'
+        )
+    return DETAILED_REPORT_TEASER_CLEAN
 
 
 def _compact_tokens(tokens):

@@ -1,10 +1,68 @@
 """Private observations for one scan. Never add worker events to chat/label or upload streams."""
 from collections import Counter, defaultdict
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 
 from measurement_window import event_timestamp
+
+
+_AG_SUBAGENT_MARKER = 'Created the following subagent:'
+_AG_SUBAGENT_CONV_RE = re.compile(r'"conversationId"\s*:\s*"([A-Za-z0-9_-]{1,128})"')
+
+
+def _strip_user_request(text):
+    if not isinstance(text, str):
+        return ''
+    s = text.strip()
+    if s.startswith('<USER_REQUEST>') and s.endswith('</USER_REQUEST>'):
+        return s[len('<USER_REQUEST>'):-len('</USER_REQUEST>')].strip()
+    return text
+
+
+def _valid_antigravity_subagent_payload(obj):
+    if not isinstance(obj, dict):
+        return None
+    cid = identifier(obj.get('conversationId'))
+    log_uri = obj.get('logAbsoluteUri')
+    workspaces = obj.get('workspaceUris')
+    if (not cid or not isinstance(log_uri, str) or not log_uri.endswith('transcript.jsonl')
+            or not isinstance(workspaces, list)):
+        return None
+    return cid
+
+
+def _extract_antigravity_subagent_id(content, *, explicit_tool=False):
+    """Extract child conversationId strictly from an Antigravity invoke_subagent response."""
+    if isinstance(content, dict):
+        return identifier(content.get('conversationId')) if explicit_tool else None
+    if not isinstance(content, str) or 'conversationId' not in content:
+        return None
+    dec = json.JSONDecoder()
+    if _AG_SUBAGENT_MARKER in content:
+        pos = content.find(_AG_SUBAGENT_MARKER)
+        header = content[:pos]
+        if not explicit_tool and ('Created At:' not in header or 'Completed At:' not in header):
+            return None
+        after = content[pos + len(_AG_SUBAGENT_MARKER):].lstrip()
+        if after.startswith('{'):
+            try:
+                obj, _ = dec.raw_decode(after)
+                return _valid_antigravity_subagent_payload(obj)
+            except ValueError:
+                return None
+        return None
+    if explicit_tool:
+        stripped = content.lstrip()
+        if stripped.startswith('{'):
+            try:
+                obj, _ = dec.raw_decode(stripped)
+                if isinstance(obj, dict):
+                    return identifier(obj.get('conversationId'))
+            except ValueError:
+                pass
+    return None
 
 
 def identifier(value):
@@ -51,9 +109,14 @@ class Native:
         self.labelling_children = set()
         self.regular_children = set()
         self.masked_children = set()
+        self.antigravity_parent_links = set()
+        self._pending_subagent_calls = 0
         if provider == 'claude' and self.path.parent.name == 'subagents':
             self.child = child_id(self.path.stem)
             self.parent = self.path.parent.parent.name
+        elif (provider == 'antigravity' and len(self.path.parents) >= 3
+              and self.path.parent.name == 'logs' and self.path.parents[1].name == '.system_generated'):
+            self.session = identifier(self.path.parents[2].name)
 
     def input(self, text):
         if not text:
@@ -109,6 +172,59 @@ class Native:
             self.sdk = False
         self.automated |= (source == 'exec' or meta.get('originator') in ('exec', 'codex_exec')
                            or meta.get('thread_source') == 'guardian_review')
+
+    def antigravity(self, record, stamp, inside, text_of):
+        self.parent = (identifier(record.get('parent_conversation_id'))
+                       or identifier(record.get('parentConversationId'))
+                       or self.parent)
+        src = record.get('source')
+        if isinstance(src, str):
+            if src in ('sdk-cli', 'sdk-ts', 'sdk-py', 'sdk'):
+                self.sdk = True
+            elif src in ('cli', 'ide') and self.sdk is None:
+                self.sdk = False
+        typ = record.get('type')
+        if typ == 'USER_INPUT':
+            raw_txt = text_of(record.get('content')) or ''
+            if '<paseo-message' in raw_txt or '<USER_REQUEST>' in raw_txt:
+                self.sdk = True
+            elif self.sdk is None:
+                self.sdk = False
+            unwrapped = _strip_user_request(raw_txt)
+            automated = ('<paseo-message' in raw_txt or raw_txt.lstrip().startswith('<SYSTEM_MESSAGE>')
+                         or '<paseo-message' in unwrapped or unwrapped.lstrip().startswith('<SYSTEM_MESSAGE>'))
+            if worker_prompt(unwrapped):
+                self.input(unwrapped)
+            elif not automated:
+                self.input(unwrapped)
+        elif typ == 'SYSTEM_MESSAGE':
+            raw_txt = text_of(record.get('content')) or ''
+            if worker_prompt(raw_txt):
+                self.input(raw_txt)
+        elif typ == 'PLANNER_RESPONSE':
+            tool_calls = record.get('tool_calls')
+            if isinstance(tool_calls, list):
+                self._pending_subagent_calls = sum(
+                    1 for tc in tool_calls
+                    if isinstance(tc, dict) and tc.get('name') == 'invoke_subagent'
+                )
+            else:
+                self._pending_subagent_calls = 0
+            if self.labelling:
+                step = record.get('step_index')
+                if type(step) is int:
+                    self.masked.add(('PLANNER_RESPONSE', step))
+        elif typ == 'GENERIC':
+            tool_names = [v for v in (record.get('tool_name'), record.get('name')) if isinstance(v, str) and v]
+            if any(v != 'invoke_subagent' for v in tool_names):
+                return
+            explicit_tool = bool(tool_names)
+            if self._pending_subagent_calls > 0 or explicit_tool:
+                cid = _extract_antigravity_subagent_id(record.get('content'), explicit_tool=explicit_tool)
+                if cid and cid != self.session:
+                    self.antigravity_parent_links.add(cid)
+                    if self._pending_subagent_calls > 0:
+                        self._pending_subagent_calls -= 1
 
 
 class BusinessJobs:
@@ -188,7 +304,7 @@ class Activity:
             self.automated.add(key)
         if agent.get('scheduled'):
             kind = 'scheduled'
-        elif agent.get('parent') or parent:
+        elif agent.get('parent') or parent or key in self.parents:
             kind = 'child'
         elif agent and not chat:
             kind = 'sdk'
@@ -206,6 +322,17 @@ class Activity:
         self.minutes[key].update(minutes)
         if fallback:
             self.fallback.add(key)
+
+    def link_child(self, child_key, parent_key):
+        """Link a spawned child stream to its parent regardless of file discovery order."""
+        if child_key == parent_key:
+            return
+        if self.parents.setdefault(child_key, parent_key) != parent_key:
+            self.ambiguous.add(child_key)
+            self.partial = True
+        self.chats.discard(child_key)
+        if child_key in self.kind and self.kind[child_key] != 'scheduled':
+            self.kind[child_key] = 'child'
 
     def record(self, key, event, second, kind='ai', *, job=None, business=False, checkup=False):
         """Canonical event identity is scoped to the stream. A marked copy suppresses every alias."""
@@ -229,7 +356,7 @@ class Activity:
         prov = file.provider
         # Identical session-less copies share an identity. Distinct declared IDs always win over timestamps.
         sid = file.session or file.path.stem
-        if not file.session and prov in ('claude', 'codex') and not file.child:
+        if not file.session and prov in ('claude', 'codex', 'antigravity') and not file.child:
             sid = self.copies.setdefault((prov, file.digest.digest()), sid)
         key = (prov, sid)
         if file.child:
@@ -271,6 +398,8 @@ class Activity:
             return
         self.register(key, (), kind, chat, (prov, file.parent) if file.parent else None,
                       sdk=file.sdk, automated=file.automated)
+        for child_sid in file.antigravity_parent_links:
+            self.link_child((prov, child_sid), key)
         for i, (t, role, _, _) in enumerate(events):
             if role == 'agent' and i not in file.ignored:
                 self.record(key, file.ids.get(i), t.timestamp())

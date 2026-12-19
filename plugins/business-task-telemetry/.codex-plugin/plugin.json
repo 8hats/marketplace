@@ -1,0 +1,20 @@
+{
+  "name": "business-task-telemetry",
+  "version": "0.1.0",
+  "description": "Bind AI agent sessions to business tasks, record outcomes (shipped, edited_by_hand, dropped), and keep a local ~/.8hats/ task catalog with zero Base dependency.",
+  "author": {
+    "name": "8Hats Lab",
+    "url": "https://8hats.ai"
+  },
+  "homepage": "https://8hats.ai/checkup",
+  "repository": "https://github.com/8hats/marketplace",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Business Task Telemetry (/bt)",
+    "shortDescription": "Bind AI sessions to business tasks and record outcomes locally.",
+    "longDescription": "Tag AI agent sessions with your real business tasks and record lightweight outcomes (shipped, edited_by_hand, dropped) in ~/.8hats/ using a zero-dependency Python 3.9+ CLI. Raw task titles and paths stay strictly local; future 8Hats AI Executive Checkup runs can link rework and completion metrics to anonymized task codes.",
+    "developerName": "8Hats Lab",
+    "category": "Productivity"
+  }
+}

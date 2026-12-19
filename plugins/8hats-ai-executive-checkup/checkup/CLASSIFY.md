@@ -39,6 +39,13 @@ Definitions
 - nudge (optional boolean): true if the person is prompting, nudging, or checking status on an unfinished task (for
   example asking for an update, status, whether it is done, or telling the agent to continue — in any language);
   false otherwise.
+- rework_cause (optional, only when kind is sent_back or took_over): why the result had to be reworked or taken over.
+  Use one of: wrong_context (the agent used wrong or missing project, file, or background context), wrong_tone_format
+  (the output had wrong tone, structure, layout, or formatting), missing_verification (the agent skipped running checks,
+  tests, or verifying its output), hallucinated_fact (the agent invented a fact, API, file, citation, or result),
+  misunderstood_goal (the agent solved the wrong problem or missed the user's intent), tool_or_env_error (a tool,
+  command, permission, or environment failure caused the bad result). Omit the field when unsure or when kind is not
+  sent_back or took_over.
 - When unsure: kind=other, booleans false, work=other. Never quote or rewrite the texts.
 
 A-team fields (use only the excerpts already on this line, including when person is empty):
