@@ -106,12 +106,17 @@ dialog{border:0;border-radius:20px;padding:clamp(20px,3vw,40px);width:min(960px,
   #summary:has(>.tease) .lead h1{font-size:30px}
   #summary:has(>.tease) .set{margin-top:8px;font-size:14px;line-height:1.4;gap:4px 12px}
   #summary:has(>.tease)>p.w.nt{font-size:14px;line-height:1.4}
-  #summary:has(>.tease) .deck{margin-top:12px;gap:8px}
-  #summary:has(>.tease) .rd{grid-template-columns:66px minmax(0,1fr);gap:10px}
+  #summary:has(>.tease) .deck{margin-top:16px;gap:12px}
+  #summary:has(>.tease) .rd{
+    grid-template-columns:clamp(64px,18vw,124px) minmax(0,1fr);
+    gap:16px;padding:16px;background:white;border-radius:18px;align-items:start
+  }
   #summary:has(>.tease) .rd .tile{border-radius:12px}
   #summary:has(>.tease) .rd h2{margin-top:0}
-  #summary:has(>.tease) .rt{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:center}
-  #summary:has(>.tease) .rt .num{font-size:44px}
+  #summary:has(>.tease) .rt{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+  #summary:has(>.tease) .rt .num{font-size:clamp(40px,8vw,56px);line-height:1.05;margin:0}
+  #summary:has(>.tease) .rt .nm{font-size:18px;letter-spacing:0}
+  #summary:has(>.tease) .rn:empty{display:none}
   #summary:has(>.tease) .desc,#summary:has(>.tease) .cav{grid-column:1/-1}
   #summary:has(>.tease) .desc{font-size:16px;line-height:1.35;margin-top:0}
   #summary:has(>.tease) .cav{font-size:14px;line-height:1.35;margin-top:4px}

@@ -472,7 +472,7 @@ def short_input(pkg, *, example=False, brand=None):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = 'c67e0c7a852e41ccdf1403f5e6880439fb102b9f'
+KIT_SHA = 'dff307e7bc4bcb8e0d32f5e8828532306e240a44'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
@@ -534,6 +534,16 @@ def local_request(pkg, example):
             '<p class="nt" id="detail-copy-status" role="status"></p></div>')
 
 
+def _local_task_summary(pkg):
+    """Show task-level evidence separately when the unique business job count is unavailable."""
+    business = _get(pkg, 'domain_slices', 'business', 'tasks')
+    total = _get(pkg, 'domain_slices', 'all', 'tasks')
+    claims = _get(pkg, 'domain_slices', 'business', 'no_proof', 'd')
+    if _whole(business, total, claims) and 0 < business <= total:
+        return business, total, claims, pkg.get('drift') is True
+    return None
+
+
 def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     """The local Short report page from the vendored kit. Our block (the request for the detailed report, the manual upload
     and the upload privacy line) goes into the kit's slot; ids the flow's chat texts name stay as they were."""
@@ -561,7 +571,9 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     scripts = copy_script or au_report.COPY
     if data['detailed']['href'] == '#detail-prompt':
         scripts = DETAIL_JUMP + scripts
-    page, _ = _kit_build().short_page(data, slot, head, scripts)
+    local_profile = not example and not pkg.get('scan_reasons') and data['setup']['status'] == 'tested'
+    page, _ = _kit_build().short_page(data, slot, head, scripts, local_profile=local_profile,
+                                      task_summary=_local_task_summary(pkg) if not example and data.get('agent_activity_v2') else None)
     return page
 
 

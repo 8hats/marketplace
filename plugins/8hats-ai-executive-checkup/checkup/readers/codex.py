@@ -52,7 +52,8 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
                     or record.get('type') in ('event_msg', 'response_item') and not isinstance(payload.get('type'), str)
                     or record.get('type') in ('event_msg', 'response_item') and stamp is None
                     or payload.get('type') == 'token_count' and not isinstance(payload.get('info') or {}, dict)
-                    or payload.get('type') in ('user_message', 'agent_message') and not isinstance(payload.get('message'), str)):
+                    or record.get('type') == 'event_msg' and payload.get('type') in ('user_message', 'agent_message')
+                    and not isinstance(payload.get('message'), str)):
                 count_unreadable_line(health, raw, lo, hi, stamp, event_window=event_window)
                 continue
             if payload.get('type') == 'token_count':
