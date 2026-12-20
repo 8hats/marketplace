@@ -2,6 +2,9 @@ name: Publish Checkup to the MCP Registry
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['registry/checkup-mcp/**', '.github/workflows/publish-mcp-registry.yml']
 
 permissions:
   contents: read
