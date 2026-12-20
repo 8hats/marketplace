@@ -1,0 +1,15 @@
+{
+  "name": "8hats-checkup-mcp",
+  "version": "1.0.0",
+  "description": "Read and compare your saved 8Hats AI Executive Checkup summary counts and anonymous benchmark status over OAuth 2.1.",
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/",
+  "license": "MIT",
+  "author": {
+    "name": "8Hats Lab",
+    "url": "https://8hats.ai"
+  },
+  "homepage": "https://8hats.ai/checkup",
+  "repository": "https://github.com/8hats/marketplace",
+  "keywords": ["executive", "founders", "leaders", "checkup", "benchmark", "productivity"]
+}

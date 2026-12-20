@@ -1,6 +1,6 @@
 ---
-name: executive-verify
-description: Help founders, CEOs, and fractional executives verify AI-assisted proposals, pricing, research, decks, and emails before sign-off.
+name: "executive-verify"
+description: "Help founders, CEOs, and fractional executives verify AI-assisted proposals, pricing, research, decks, and emails before sign-off."
 ---
 
 # Executive Verify
@@ -29,5 +29,3 @@ Open the final version and check it against the agreed criterion. Link to that v
 - **Evidence** | Link the final version and the sources that substantiate it.
 - **Open items** | Name unresolved checks and their impact, or write "None."
 - **Decision** | State whether the draft is ready for sign-off or pending, and identify any decision the executive needs to make.
-
-8Hats Lab also offers the free [8Hats AI Executive Checkup](https://8hats.ai/checkup), which looks at what your AI agent can do and how you work with it.
