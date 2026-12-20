@@ -1,29 +1,20 @@
-# 8Hats Checkup (Cloud Connector)
+# 8Hats Checkup
 
-Read saved 8Hats AI Executive Checkup summaries in Claude, compare two runs, or check your anonymous benchmark enrollment. The connector uses OAuth 2.1 to access https://app.8hats.ai/mcp. It reads existing reports and cannot run a new Checkup.
+Review saved Checkup summary counts from your 8Hats account and see whether you participate in the anonymous benchmark. This read-only plugin cannot run a new Checkup.
 
-## Install
+## Try it
 
-```text
-/plugin install 8hats-checkup-mcp --marketplace 8hats/marketplace
-```
-
-When Claude asks you to connect, sign in to the 8Hats account where you saved your reports.
+Enable the plugin, sign in to your 8Hats account when prompted, and ask Claude to review your saved Checkup summaries or compare your two latest runs.
 
 ## Read-only tools
 
 - `list_checkup_reports` lists saved runs and their dates.
 - `get_checkup_report` reads active days and session counts for one run.
-- `get_benchmark_status` reads enrollment and cohort status.
+- `get_benchmark_status` shows whether you are enrolled and whether your comparison group is ready.
 
-## Example prompts
+## Privacy
 
-- "Which Checkup reports are saved in my account?"
-- "Compare active days and session counts for my last two runs."
-- "Am I enrolled in the anonymous benchmark? Is my cohort ready?"
+The plugin reads only aggregate summary counts and benchmark status. It never reads prompts, source code, or transcripts.
 
-## Privacy & Support
-
-The connector reads only aggregate summary counts and benchmark status, never prompts, source code, or transcripts.
-
-[Privacy Policy](https://8hats.ai/privacy) · [8Hats AI Executive Checkup](https://8hats.ai/checkup) · [hello@8hats.ai](mailto:hello@8hats.ai)
+- [Privacy Policy](https://8hats.ai/privacy)
+- [8Hats AI Executive Checkup](https://8hats.ai/checkup)
