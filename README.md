@@ -5,6 +5,7 @@ Free skills for checking your AI work setup, verifying agent work, and adding an
 | Plugin | Use it to |
 | --- | --- |
 | [`8hats-ai-executive-checkup`](plugins/8hats-ai-executive-checkup) | Run the free 8Hats AI Executive Checkup. |
+| [`8hats-checkup-mcp`](plugins/8hats-checkup-mcp) | Compare saved Checkup summaries and check anonymous benchmark enrollment. |
 | [business-task-telemetry](plugins/business-task-telemetry) | Link a session to a business task and record how it ended. |
 | [`done-verify`](plugins/done-verify) | Define completion and verify it with fresh evidence. |
 | [`8hats-executive-verify`](plugins/8hats-executive-verify) | Verify AI-assisted executive work against source evidence before sign-off. |

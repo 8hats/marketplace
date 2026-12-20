@@ -6,9 +6,14 @@ Proposals, pricing analyses, research briefs, decks, and emails rarely come with
 
 ## Try it
 
+```text
+/plugin install 8hats-executive-verify --marketplace 8hats/marketplace
+```
+
 Enable the plugin and ask Claude to use the executive-verify skill on a draft. For example, ask it to review a proposal against the approved price sheet and flag every claim that still needs confirmation before you send it. Give it access to the sources you want it to check.
 
 ## Further reading
 
 - [Checkup for Leaders](https://8hats.ai/articles/checkup-for-leaders)
 - [AI Work Diagnostic](https://8hats.ai/ai-work-diagnostic)
+- [Privacy Policy](https://8hats.ai/privacy)

@@ -44,6 +44,12 @@
       "category": "Developer Tools"
     },
     {
+      "name": "8hats-checkup-mcp",
+      "description": "Read and compare your saved 8Hats AI Executive Checkup summary counts and anonymous benchmark status over OAuth 2.1.",
+      "source": "./plugins/8hats-checkup-mcp",
+      "category": "Productivity"
+    },
+    {
       "name": "8hats-ai-executive-checkup",
       "description": "Run the free 8Hats AI Executive Checkup in Claude Code. Read a local report on your AI activity and choose whether to save a summary to your 8Hats account.",
       "source": "./plugins/8hats-ai-executive-checkup",

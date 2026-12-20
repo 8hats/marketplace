@@ -1,6 +1,6 @@
 {
   "name": "8hats-executive-verify",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Help executives verify AI-drafted proposals, pricing, research, decks, and emails before sign-off.",
   "skills": "./skills/",
   "license": "MIT",
