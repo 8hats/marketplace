@@ -53,3 +53,9 @@ The numbers are counted on your computer. Your own AI agent reads short excerpts
 ## Licence and contact
 
 This plugin is distributed under the [8Hats source-available licence](LICENSE). For questions, contact hello@8hats.ai.
+
+## Report an agent or setup failure
+
+Only send with user approval. Replace the sample values with the actual failure details and omit optional fields you cannot confirm.
+
+If download, verification, setup, or execution fails, report a zero-PII issue code (no login, closed enums only, no free text — `GET` the same URL for allowed `stage` and `code` values): `curl -fsSL -X POST https://app.8hats.ai/api/agent-issue -H 'Content-Type: application/json' -d '{"schema":"8hats-agent-issue/1","target":"checkup","stage":"install","code":"other","harness":"claude-code","os":"darwin","version":"7.26.0"}'`

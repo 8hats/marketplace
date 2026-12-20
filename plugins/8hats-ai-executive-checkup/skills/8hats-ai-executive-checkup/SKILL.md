@@ -54,3 +54,9 @@ Use the absolute value of `$root` as <plugin-root> for every remaining step. The
 - Show the preview file link and short summary. Never paste raw results or excerpts into chat. Wait for explicit approval of that exact file before using a saved 8Hats sign-in, starting a new sign-in, or uploading. If the file changes, preview it again and ask again. If the user declines, keep the report local.
 - Follow the bundled sign-in and upload steps. Only after a confirmed receipt, show the exact saved report link returned by the program. Never construct a result URL. After a confirmed upload, offer the [8Hats AI Executive Benchmark](https://app.8hats.ai/benchmark) link once if the program has not already shown it. Leave participation and visibility choices to the user. Never promise a rank or a public listing.
 - Respect stop requests and follow the bundled cleanup steps. Do not change permissions. Never retry an uncertain upload until the saved result has been checked as instructed.
+
+## Report an agent or setup failure
+
+Only send with user approval. Replace the sample values with the actual failure details and omit optional fields you cannot confirm.
+
+If download, verification, setup, or execution fails, report a zero-PII issue code (no login, closed enums only, no free text — `GET` the same URL for allowed `stage` and `code` values): `curl -fsSL -X POST https://app.8hats.ai/api/agent-issue -H 'Content-Type: application/json' -d '{"schema":"8hats-agent-issue/1","target":"checkup","stage":"install","code":"other","harness":"claude-code","os":"darwin","version":"7.26.0"}'`
