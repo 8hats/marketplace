@@ -336,6 +336,104 @@ def load(path):
     return parse(x)
 
 
+TASK_TELEMETRY = ('au_work_slices', 'au_rework_profile', 'au_task_outcomes')
+REWORK_CAUSES = ('wrong_context', 'wrong_tone_format', 'missing_verification',
+                 'hallucinated_fact', 'misunderstood_goal', 'tool_or_env_error')
+LOOP_DEPTHS = ('d0', 'd1', 'd2', 'd3plus')
+OUTCOMES = ('shipped', 'edited_by_hand', 'dropped', 'unrecorded')
+READER_HARNESSES = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
+
+
+def telemetry_keys(obj, expected, where):
+    # Do not echo unexpected field names or values into diagnostics.
+    need(isinstance(obj, dict) and set(obj) == set(expected), f'{where}: invalid fields')
+
+
+def telemetry_counts(obj, expected, where):
+    telemetry_keys(obj, expected, where)
+    need(all(is_count(obj[k]) for k in expected), f'{where}: non-negative integer counts expected')
+
+
+def telemetry_pct(value, where):
+    need(value is None or type(value) in (int, float) and 0 <= value <= 100,
+         f'{where}: percentage from 0 through 100 or null expected')
+
+
+def telemetry_rate(obj, where):
+    telemetry_keys(obj, ('n', 'd', 'pct'), where)
+    need(is_count(obj['n']) and is_count(obj['d']), f'{where}: non-negative integer counts expected')
+    telemetry_pct(obj['pct'], where + '.pct')
+
+
+def telemetry_counts_pct(obj, count_key, where):
+    telemetry_keys(obj, (count_key, 'share_pct'), where)
+    need(is_count(obj[count_key]), f'{where}.{count_key}: non-negative integer count expected')
+    telemetry_pct(obj['share_pct'], where + '.share_pct')
+
+
+def work_slices_block(v):
+    where = 'au_work_slices'
+    telemetry_keys(v, ('schema', 'window_days', 'total_sessions', 'assigned_sessions', 'unassigned_sessions', 'slices'), where)
+    need(v['schema'] == 'au-work-slices-1' and is_count(v['window_days']) and 1 <= v['window_days'] <= 366,
+         f'{where}: wrong schema or window_days')
+    need(all(is_count(v[k]) for k in ('total_sessions', 'assigned_sessions', 'unassigned_sessions')),
+         f'{where}: non-negative session counts expected')
+    need(isinstance(v['slices'], list) and len(v['slices']) <= 10, f'{where}.slices: at most ten items')
+    for row in v['slices']:
+        at = where + '.slices[]'
+        telemetry_keys(row, ('slice_id', 'anchor_kind', 'domain', 'sessions', 'turns', 'share_pct',
+                             'sent_back', 'no_proof', 'took_over'), at)
+        need(isinstance(row['slice_id'], str) and re.fullmatch(r'ws_(0[1-9]|10)', row['slice_id']),
+             f'{at}: invalid slice_id')
+        need(row['anchor_kind'] in ('cwd_cluster', 'paseo_workspace', 'git_repo', 'skill', 'mixed')
+             and row['domain'] in ('business', 'engineering', 'mixed', 'unknown'), f'{at}: invalid category')
+        need(is_count(row['sessions']) and is_count(row['turns']), f'{at}: non-negative integer counts expected')
+        telemetry_pct(row['share_pct'], at + '.share_pct')
+        for key in ('sent_back', 'no_proof', 'took_over'):
+            telemetry_rate(row[key], at + '.' + key)
+    return v
+
+
+def rework_profile_block(v):
+    where = 'au_rework_profile'
+    telemetry_keys(v, ('schema', 'total_sent_back', 'classified_sent_back', 'unclassified_sent_back', 'causes', 'loop_depth'), where)
+    need(v['schema'] == 'au-rework-profile-1', f'{where}: wrong schema')
+    need(all(is_count(v[k]) for k in ('total_sent_back', 'classified_sent_back', 'unclassified_sent_back')),
+         f'{where}: non-negative integer counts expected')
+    telemetry_keys(v['causes'], REWORK_CAUSES, where + '.causes')
+    for key in REWORK_CAUSES:
+        telemetry_counts_pct(v['causes'][key], 'count', where + '.causes.' + key)
+    telemetry_keys(v['loop_depth'], LOOP_DEPTHS, where + '.loop_depth')
+    for key in LOOP_DEPTHS:
+        telemetry_counts_pct(v['loop_depth'][key], 'tasks', where + '.loop_depth.' + key)
+    return v
+
+
+def task_outcomes_block(v):
+    where = 'au_task_outcomes'
+    telemetry_keys(v, ('schema', 'total_sessions', 'assigned_sessions', 'unassigned_sessions', 'outcomes_total', 'tasks'), where)
+    need(v['schema'] == 'au-task-outcomes-1', f'{where}: wrong schema')
+    need(all(is_count(v[k]) for k in ('total_sessions', 'assigned_sessions', 'unassigned_sessions')),
+         f'{where}: non-negative session counts expected')
+    telemetry_counts(v['outcomes_total'], OUTCOMES, where + '.outcomes_total')
+    need(isinstance(v['tasks'], list) and len(v['tasks']) <= 24, f'{where}.tasks: at most 24 items')
+    for row in v['tasks']:
+        at = where + '.tasks[]'
+        telemetry_keys(row, ('task_code', 'domain', 'active', 'sessions', 'turns', 'share_pct',
+                             'outcomes', 'sent_back', 'no_proof', 'attribution_sources'), at)
+        need(isinstance(row['task_code'], str) and re.fullmatch(r'bt_(0[1-9]|1[0-9]|2[0-4])', row['task_code']),
+             f'{at}: invalid task_code')
+        need(row['domain'] in ('business', 'engineering', 'mixed') and type(row['active']) is bool,
+             f'{at}: invalid domain or active state')
+        need(is_count(row['sessions']) and is_count(row['turns']), f'{at}: non-negative integer counts expected')
+        telemetry_pct(row['share_pct'], at + '.share_pct')
+        telemetry_counts(row['outcomes'], OUTCOMES, at + '.outcomes')
+        telemetry_rate(row['sent_back'], at + '.sent_back')
+        telemetry_rate(row['no_proof'], at + '.no_proof')
+        telemetry_counts(row['attribution_sources'], ('bind', 'auto_anchor'), at + '.attribution_sources')
+    return v
+
+
 def valid_activity_v2(v):
     """The extension is optional. A contradiction drops the entire extension."""
     def closed(obj, fields):
@@ -346,9 +444,15 @@ def valid_activity_v2(v):
 
     if not closed(v, 'method_rev scope_rev window_days readers activity_coverage chat_coverage activity jobs_coverage jobs'):
         return False
-    if (v['method_rev'] != 'stage1-stream-job-v2' or v['scope_rev'] != 'confirmed-roots-claude-codex-v1'
-            or not safe(v['window_days']) or v['window_days'] != 14
-            or v['readers'] not in (['claude-code'], ['codex'], ['claude-code', 'codex'])):
+    valid_scope = (
+        (v['scope_rev'] == 'confirmed-roots-claude-codex-v1'
+         and v['readers'] in (['claude-code'], ['codex'], ['claude-code', 'codex']))
+        or (v['scope_rev'] == 'confirmed-roots-claude-codex-antigravity-v1'
+            and v['readers'] in (['antigravity'], ['claude-code', 'antigravity'],
+                                 ['codex', 'antigravity'], ['claude-code', 'codex', 'antigravity']))
+    )
+    if (v['method_rev'] != 'stage1-stream-job-v2' or not valid_scope
+            or not safe(v['window_days']) or v['window_days'] != 14):
         return False
     ac, cc, jc = v['activity_coverage'], v['chat_coverage'], v['jobs_coverage']
     if any(c not in ('complete', 'partial', 'unavailable') for c in (ac, cc, jc)):
@@ -364,7 +468,7 @@ def valid_activity_v2(v):
         if not all(safe(n) for k, n in a.items() if k != 'peak_user_chats'):
             return False
         t, o, p, c = a['agent_minutes'], a['occupied_minutes'], a['peak_agents'], a['peak_user_chats']
-        if not (t == o == p == 0 or (1 <= o <= 20221 and p >= 1 and o + p - 1 <= t <= o * p)):
+        if not (t == o == p == 0 or (1 <= o <= 20280 and p >= 1 and o + p - 1 <= t <= o * p)):
             return False
         human = a['human_origin_minutes']
         if (c is None) != (cc == 'unavailable'):
@@ -387,7 +491,8 @@ def valid_activity_v2(v):
     if not all(safe(n) for k, n in j.items() if k not in ('eligible_items', 'labelled_items', 'jobs_sampled')):
         return False
     u, b, r = j['unique_business_jobs_claimed'], j['checked_business_jobs'], j['unresolved_business_claims']
-    if u > b or j['accepted_business_jobs'] > b or u + r > j['business_claim_messages']:
+    if (u > b or j['accepted_business_jobs'] > b or u + r > j['business_claim_messages']
+            or (u > 0) != (j['business_claim_messages'] > r)):
         return False
     e, l, sampled = j['eligible_items'], j['labelled_items'], j['jobs_sampled']
     if sampled is not None and type(sampled) is not bool:
@@ -408,11 +513,22 @@ def parse(x):
     need(isinstance(x, dict), 'an object is expected')
     fields = x.copy()
     v = fields.pop('agent_activity_v2', None)
+    telemetry = dict.fromkeys(TASK_TELEMETRY)
+    for key, check in zip(TASK_TELEMETRY, (work_slices_block, rework_profile_block, task_outcomes_block)):
+        block = fields.pop(key, None)
+        if block is not None:
+            telemetry[key] = check(block)
     a = parse_charts(fields)
     # The approved driver, reference and social labels use incompatible units.
-    a.update(driver=None, mult=False, share=False)
+    a.update(driver=None, mult=False, share=False, **telemetry)
     if valid_activity_v2(v):
         a['agent_activity_v2'] = v
+    names = fields.get('harnesses', {}).get('names', [])
+    if names:
+        a['primary_harness'] = names[0] if names[0] in HARNESSES else None
+    else:
+        readers = a.get('agent_activity_v2', {}).get('readers', [])
+        a['primary_harness'] = READER_HARNESSES.get(readers[0]) if readers else None
     return a
 
 

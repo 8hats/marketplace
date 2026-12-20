@@ -68,3 +68,58 @@ dialog{border:0;border-radius:20px;padding:clamp(20px,3vw,40px);width:min(960px,
 @media print{.cav{font-size:11px;margin-top:6px;padding-left:8px}.scr{display:none}.po th[scope=row]{white-space:nowrap}#output{break-before:auto;padding-top:16px}#output .ph{display:none}#counts .hd+.w,#covers .hd+.w{margin-top:12px}.lg2,.rate,.dur b,.dur p,.defs dd,.four .why{font-size:11px}.lg2{gap:4px 16px;margin-top:8px!important}.lg2 i{width:12px;height:12px}.rate{margin-top:4px}.dur{margin-top:8px}.dur>div{grid-template-columns:110px 1fr;padding:5px 0;gap:2px 12px}.dur p{grid-template-columns:1fr 44px}.dur .rail{height:9px}.four b{margin-top:3px}.na{font-size:13px}.cov,.defs{margin-top:6px}.defs{gap:0 28px}.defs div{padding:6px 0;break-inside:avoid}.defs dt{font-size:12px}}
 /* Keep the partial comparison and its coverage note together on the first printed page. */
 @media print{.cmp:has(.cav) .pods{margin-top:8px}.cmp:has(.cav) .pd{height:130px;margin-top:8px}}
+/* Short Report v3: compact task insight and a secondary retention action. */
+.deck-insight{grid-column:1/-1;margin-top:14px;color:var(--ink);font-size:16px;line-height:1.55;font-weight:700}
+.bt-retention h2{font-size:clamp(23px,2.2vw,32px);line-height:1.2}
+.bt-retention h2+p{margin-top:8px}
+.bt-cmd-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin-top:12px;font-size:16px;line-height:1.4}
+.bt-harness{font-weight:800;color:var(--ink)}
+.bt-cmd-row code{min-width:0;flex:1 1 330px;overflow-wrap:anywhere;color:var(--ink);font-size:14px}
+.bt-cmd-row .ghost{min-height:44px;padding:8px 16px}
+.bt-cmd-row a{display:inline-flex;align-items:center;min-height:44px}
+.bt-copy-status{color:var(--mute);font-size:14px}
+.prompt-copy-status,.bt-copy-status:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media print{.deck-insight{font-size:11px;margin-top:6px}.bt-cmd-row .ghost,.bt-copy-status{display:none}.bt-retention h2{font-size:19px}.bt-cmd-row{font-size:11px;gap:4px 8px}.bt-cmd-row code{font-size:11px}.bt-cmd-row a{min-height:0}}
+/* Keep the primary Short Report action in view while retaining the full metric deck. */
+@media screen{
+  #summary:has(>.tease){--sp:clamp(32px,4vw,64px)}
+  #summary:has(>.tease) .lead{padding-top:20px}
+  #summary:has(>.tease) .lead h1{font-size:clamp(32px,3.4vw,50px)}
+  #summary:has(>.tease) .set{margin-top:12px;gap:6px 20px;font-size:16px}
+  #summary:has(>.tease) .deck{margin-top:20px;gap:0 clamp(20px,3vw,48px)}
+  #summary:has(>.tease) .deck .tile{max-width:200px}
+  #summary:has(>.tease) .rd h2{margin-top:12px;font-size:16px}
+  #summary:has(>.tease) .num{font-size:clamp(60px,5.5vw,84px)}
+  #summary:has(>.tease) .desc{font-size:18px;margin-top:6px}
+  #summary:has(>.tease) .rn{font-size:14px;line-height:1.45;margin-top:10px}
+  #summary:has(>.tease) .deck-insight{margin-top:8px;font-size:16px;line-height:1.4}
+  #summary:has(>.tease) .tease{padding-top:24px}
+  #summary:has(>.tease) .tease .kick{margin-bottom:6px}
+  #summary:has(>.tease) .tease h2{font-size:clamp(26px,2.4vw,34px)}
+  #summary:has(>.tease) .tease .btn{margin-top:16px}
+  #summary:has(>.tease) .tease .melt{max-width:220px}
+  #summary:has(>.tease) .locks{margin-top:22px;gap:clamp(16px,3vw,48px)}
+}
+@media screen and (max-width:860px){
+  header:has(+main#summary>.tease) .w{padding-block:12px}
+  #summary:has(>.tease) .lead{padding-top:8px}
+  #summary:has(>.tease) .lead h1{font-size:30px}
+  #summary:has(>.tease) .set{margin-top:8px;font-size:14px;line-height:1.4;gap:4px 12px}
+  #summary:has(>.tease)>p.w.nt{font-size:14px;line-height:1.4}
+  #summary:has(>.tease) .deck{margin-top:12px;gap:8px}
+  #summary:has(>.tease) .rd{grid-template-columns:66px minmax(0,1fr);gap:10px}
+  #summary:has(>.tease) .rd .tile{border-radius:12px}
+  #summary:has(>.tease) .rd h2{margin-top:0}
+  #summary:has(>.tease) .rt{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:center}
+  #summary:has(>.tease) .rt .num{font-size:44px}
+  #summary:has(>.tease) .desc,#summary:has(>.tease) .cav{grid-column:1/-1}
+  #summary:has(>.tease) .desc{font-size:16px;line-height:1.35;margin-top:0}
+  #summary:has(>.tease) .cav{font-size:14px;line-height:1.35;margin-top:4px}
+  #summary:has(>.tease) .rn{margin-top:0;line-height:1.3;padding-top:4px}
+  #summary:has(>.tease) .deck-insight{font-size:15px;margin-top:0;line-height:1.3}
+  #summary:has(>.tease) .tease{padding-top:16px}
+  #summary:has(>.tease) .tease h2{font-size:24px}
+  #summary:has(>.tease) .tease .two{gap:16px}
+  #summary:has(>.tease) .tease .melt{max-width:180px}
+  #summary:has(>.tease) .tease .btn{margin-top:8px}
+}

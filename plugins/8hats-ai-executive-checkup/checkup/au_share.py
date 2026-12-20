@@ -602,10 +602,11 @@ def without_names(obj, *, source=None):
 
 def extended_payload(base, pkg):
     base = {k: v for k, v in base.items() if k not in EXTENSION_FIELDS and k not in TELEMETRY_FIELDS
-            and k not in ('screening', 'local_result', 'raw_structural', 'interface')}
+            and k not in OPTIONAL_FIELDS and k not in ('screening', 'local_result', 'raw_structural', 'interface')}
     telemetry = {k: pkg[k] for k in TELEMETRY_FIELDS if k in pkg}
     if errors := _telemetry_problems(telemetry):
         raise ValueError(errors[0])
+    telemetry.update(optional_telemetry(pkg))
     unscreened = {k: telemetry.pop(k) for k in _UNSCREENED_FIELDS if k in telemetry}
     local = local_projection(pkg)
     if local.get('quality') == 'partial':
@@ -650,6 +651,41 @@ TELEMETRY_FIELDS = ('raw_skeleton_v1', 'subscription_usage', 'extended_telemetry
 # validated against input_activity_v1 and domain_slices of the same file.
 # practice_v1 (rev 1): optional closed block of practice A1 counts, validated by practice.valid; no answer text.
 _UNSCREENED_FIELDS = frozenset(('binding',))
+# provider_minutes_v1 (provider-minutes-1): optional LLM vendor split of active session-minutes, for the Detailed report.
+# Cabinet accepts the optional block. A valid block is included in the preview,
+# while a missing or invalid one is omitted without stopping the preview.
+PROVIDER_MINUTES_UPLOAD = True
+LEVEL1_TELEMETRY_UPLOAD = True
+OPTIONAL_FIELDS = (
+    'provider_minutes_v1',
+    'au_work_slices_v1',
+    'au_rework_profile_v1',
+    'au_task_outcomes_v1',
+    'raw_models_v1',
+    'raw_harnesses_v1',
+)
+
+
+def optional_telemetry(pkg):
+    out = {}
+    if PROVIDER_MINUTES_UPLOAD:
+        try:
+            import provider_minutes
+            window = (pkg.get('input_activity_v1') or {}).get('window') if isinstance(pkg.get('input_activity_v1'), dict) else None
+            total = window.get('session_minutes') if isinstance(window, dict) else None
+            doc = pkg.get(provider_minutes.KEY)
+            if (total is not None and isinstance(doc, dict) and doc.get('status') != 'unsupported'
+                    and provider_minutes.valid(doc, total)):
+                out[provider_minutes.KEY] = doc
+        except ImportError:
+            pass
+    if LEVEL1_TELEMETRY_UPLOAD:
+        try:
+            import level1_telemetry
+            out.update(level1_telemetry.validated_share_blocks(pkg))
+        except ImportError:
+            pass
+    return out
 _MAX_TELEMETRY_NUMBER = 2**53 - 1
 _USAGE_NUMBERS = 'median_weekly_pct avg_last_30d_pct peak_pct headroom_pct'
 _TELEMETRY_PCT = ('cache_read_share_pct error_retry_rate_pct subagent_session_share_pct parallel_time_share_pct '
@@ -1013,8 +1049,25 @@ def extended_problems(obj, legacy_problems):
             return [str(exc)]
     if errors := _telemetry_problems(obj) or screening_problems(obj):
         return errors
+    # Optional fields are omitted on generation when invalid or disabled. A
+    # supplied Share-4 snapshot must not bypass these same checks at preview.
+    validated = optional_telemetry(obj)
+    raw_keys = {'raw_models_v1': 'models', 'raw_harnesses_v1': 'harnesses'}
+    if any(key in obj and (key not in validated or not same(obj[key], validated[key]))
+           for key in OPTIONAL_FIELDS if key not in raw_keys):
+        return ['invalid or disabled optional telemetry']
+    for key, kind in raw_keys.items():
+        if key not in obj:
+            continue
+        try:
+            from raw_telemetry import valid_wire_identifier_counts
+            if LEVEL1_TELEMETRY_UPLOAD and valid_wire_identifier_counts(obj[key], kind):
+                continue
+        except (ImportError, ValueError, TypeError):
+            pass
+        return ['invalid or disabled optional telemetry']
     base = {k: v for k, v in obj.items() if k not in ('local_result', 'screening', 'interface') and k not in EXTENSION_FIELDS
-            and k not in TELEMETRY_FIELDS}
+            and k not in TELEMETRY_FIELDS and k not in OPTIONAL_FIELDS}
     base['format'] = 'agent-diagnostic-share-2'
     errors = legacy_problems(base)
     counts = obj.get('screening')
@@ -1068,11 +1121,20 @@ def local_problems(obj, out):
         rebuilt = extended_payload(obj, local)
         if (all(same(obj[key], rebuilt[key]) for key in ('local_result', 'screening'))
                 and all((key in obj) == (key in rebuilt) and same(obj.get(key), rebuilt.get(key))
-                        for key in (*EXTENSION_FIELDS, *TELEMETRY_FIELDS, 'interface'))):
+                        for key in (*EXTENSION_FIELDS, *TELEMETRY_FIELDS, *OPTIONAL_FIELDS, 'interface'))):
             return []
     except (KeyError, OSError, ValueError):
         pass
     return ['local_result does not match the generated Checkup package']
+
+
+def model_preview_lead(lead, obj):
+    """Keep setup family names separate from optional public model-turn counts."""
+    if 'raw_models_v1' not in obj:
+        return lead
+    return (lead.replace('Models are listed by family only.', 'Setup models are listed by family only.')
+            + ' Additional model-turn counts use exact registered public model identifiers; '
+              'unregistered local identifiers are grouped as redacted.')
 
 
 def _telemetry_summary(obj, lang='en'):
@@ -1104,6 +1166,12 @@ def _telemetry_categories(obj, lang='en'):
         'ateam_v2_dials': 'Five Dials scores, measurement flags and estimated rework',
         'benchmark_daily': '14-day daily benchmark counts: tasks, outcomes, returns, missing proof and review coverage',
         'extended_telemetry': 'hourly activity buckets and tool-use statistics',
+        'provider_minutes_v1': 'active session-minutes by LLM provider, with mixed and unknown minutes',
+        'au_work_slices_v1': 'opaque work-stream counts and rework, missing-proof and takeover rates',
+        'au_rework_profile_v1': 'rework cause counts and loop-depth totals',
+        'au_task_outcomes_v1': 'opaque tracked-task counts and shipped, hand-edited, dropped and unrecorded outcomes',
+        'raw_models_v1': 'turn counts by exact registered public model identifiers, with unregistered IDs grouped as redacted',
+        'raw_harnesses_v1': 'session counts by known public AI harness, with unregistered names grouped as other',
     }
     readings = [label for key, label in categories.items() if key in obj]
     if not readings:

@@ -16,7 +16,7 @@ The AI agent estimates the time after counting and reports whether the browser o
 
 ## Read the report
 
-Your local report shows three readings from Claude Code, Codex and their linked workers. You can see how many AI agents were active in your busiest minute, daily AI agent time and how many business jobs AI reported completing. Each job counts once. A completion claim alone does not prove the work was done.
+Your local report shows three readings from the confirmed Claude Code, Codex and Antigravity readers and their linked workers. The report identifies which readers were included. You can see how many AI agents were active in your busiest minute, daily AI agent time and how many business jobs AI reported completing. Each job counts once. A completion claim alone does not prove the work was done.
 
 “Not measured” means Checkup could not calculate that reading. It does not mean zero.
 
@@ -59,17 +59,7 @@ Uploading saves your checked results file to your 8Hats account → Reports so y
 
 When available, the preview also lists anonymized session and task counts and durations, subscription utilization and estimated API costs, and activity and tool-use statistics. These fields contain no message text, code, file paths, or secrets.
 
-When available, the preview offers additional activity and private business outcome counts. They are included only if you approve them separately. You still decide whether to upload the file.
-
-The optional activity counts cover days with each of these five patterns.
-
-- **Session overlap** — active minutes with two or more sessions
-- **Across apps** — active minutes with two or more apps
-- **Five or more** — active minutes with five or more sessions
-- **Tool activity** — tool-active minutes with calls in two or more sessions
-- **After your input** — input groups with ten or more active AI minutes
-
-Scale & autonomy readings include peak activity and elapsed time between inputs. Elapsed time can include waits.
+The optional activity counts cover local reporting only: the legacy `observed_activity_v1` counts are computed locally; this build never uploads them. When available, `agent_activity_v2` carries the scoped AI activity and reported business-job counts. Review the exact upload preview and approve the file before sending it.
 
 For integration testing only, `python3 checkup.py share-v3 --preview` prints the aggregate-only v3 result to stdout. It never replaces the upload file or sends data. This test format is not accepted by the upload command.
 
@@ -87,5 +77,7 @@ For integration testing only, `python3 checkup.py share-v3 --preview` prints the
 - The local report builder `basic_report_data.py` and its `checkup-report/` templates.
 - The optional observed activity counts `observed_activity.py` (computed locally; this build never sends them).
 - The AI driver type `driver_type.py` and its fixed wording `driver-copy.json` and `driver-card-lines.json` (local only, never sent).
+- The split of active AI agent minutes by LLM provider `provider_minutes.py` (valid aggregate included in the optional results preview).
+- Local task-report aggregates from `level1_telemetry.py`, `au_work_slices.py`, `au_rework_profile.py`, `au_task_outcomes.py`, with local model/harness detail from `raw_telemetry.py`. Valid task aggregates and bounded public identifier counts may be included in the results preview; private local names and detail maps stay on this computer.
 - `LICENSE.txt` — the licence under which you may read and run this software
 - `8hats-lab-primary.svg` — logo embedded in the offline report

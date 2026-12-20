@@ -715,6 +715,10 @@ class SessionCounter:
         self.subscription = None
         self.turn = 0
         self.context = {}
+        # provider-minutes-1: the model each in-window activity record names itself or through its own turn, keyed by
+        # the record's instant (microseconds). In memory only; prepare keeps vendor codes (provider_minutes.stage).
+        self.model_at = {}
+        self.turn_model = None          # Codex: the model of the turn in progress, set by its turn_context only
         self.seq = 0
         self.sub_ids = set()
         self.stamp = None
@@ -798,6 +802,15 @@ class SessionCounter:
                     content = p.get('message') if self.provider == 'codex' else (d.get('message') or {}).get('content', d.get('content'))
                     if sender != 'agent' and person_text(text_of(content)):
                         self.benchmark_lookback.add((timestamp.timestamp(), 'person' if explicit_human else 'unknown'))
+        if self.provider == 'codex':
+            # The turn's own model, also from a turn_context logged before the window starts; a new turn whose context is
+            # not logged yet proves no model (provider-minutes-1). Only two equal, present turn ids prove the same turn: a
+            # turn start without an id (or after a context without one) clears the model, so it is unknown, never carried.
+            if typ == 'turn_context':
+                self.turn_model = (p.get('turn_id'), p.get('model'))
+            elif (typ == 'event_msg' and p.get('type') in ('task_started', 'turn_started') and self.turn_model
+                    and (p.get('turn_id') is None or p.get('turn_id') != self.turn_model[0])):
+                self.turn_model = None
         cumulative = [('totalCostUSD', 'cost'), ('totalLinesAdded', 'added'), ('totalLinesRemoved', 'removed')]
         if not in_window:
             if self.measurement is None and not self.seen_in_window and timestamp is not None:
@@ -815,6 +828,7 @@ class SessionCounter:
             self.meta.update({k: d[k] for k in ('entrypoint', 'version', 'cwd') if k in d})
             m = d.get('message') or {}
             if typ == 'assistant' and not d.get('isSidechain'):
+                self.model_mark(timestamp, m.get('model'))
                 key = m.get('id') or d.get('uuid') or str(self.seq)
                 row = self.turns.setdefault(key, {'time': timestamp.isoformat(), 'tools': []})
                 if m.get('content'):
@@ -884,6 +898,7 @@ class SessionCounter:
             if isinstance(d.get('source'), str) and d['source']:
                 self.meta.setdefault('source', d['source'])
             if typ == 'PLANNER_RESPONSE':
+                self.model_mark(timestamp, d.get('model'))
                 key = str(d.get('step_index') if d.get('step_index') is not None else self.seq)
                 row = self.turns.setdefault(key, {'time': timestamp.isoformat() if timestamp else '', 'tools': []})
                 if timestamp is not None and (d.get('content') or d.get('tool_calls') or d.get('toolCalls')):
@@ -914,6 +929,7 @@ class SessionCounter:
             self._normalised(d, typ, timestamp)
         elif self.provider == 'gemini':
             if typ == 'gemini':
+                self.model_mark(timestamp, d.get('model'))
                 raw_id = d.get('id')
                 key = raw_id if isinstance(raw_id, str) and raw_id else str(self.seq)
                 row = self.turns.setdefault(key, {'time': timestamp.isoformat() if timestamp else '', 'tools': []})
@@ -962,6 +978,11 @@ class SessionCounter:
             assistant = (typ == 'event_msg' and kind in ('token_count', 'agent_message')) or (typ == 'response_item' and
                         (kind in ('function_call', 'custom_tool_call') or p.get('role') == 'assistant'))
             if assistant:
+                rec_turn = p.get('turn_id')
+                proven_model = (self.turn_model[1]
+                                if self.turn_model and (rec_turn is None or self.turn_model[0] == rec_turn)
+                                else None)
+                self.model_mark(timestamp, proven_model)
                 row = self.turns.setdefault(key, {'time': timestamp.isoformat(), 'tools': []})
                 row.update({k: v for k, v in {'model': self.context.get('model'), 'effort': self.context.get('effort'),
                             'mode': self.context.get('approval_policy'), 'sandbox_policy': self.context.get('sandbox_policy')}.items() if v is not None})
@@ -1047,6 +1068,7 @@ class SessionCounter:
         """Kimi (kimi_history) and Paseo-timeline records, already reduced to one stream: reply, result, retry,
         interrupt, compaction. Ids and arguments stay ephemeral, as for the other providers."""
         if typ == 'norm.reply':
+            self.model_mark(timestamp, d.get('model'))     # Kimi and Paseo timelines record none: unknown
             key = d.get('id') or str(self.seq)
             row = self.turns.setdefault(key, {'time': timestamp.isoformat() if timestamp else '', 'tools': []})
             if timestamp is not None and (d.get('content') or d.get('calls')):
@@ -1071,6 +1093,11 @@ class SessionCounter:
             self.structural_aborted = (self.structural_aborted or 0) + 1
         elif typ == 'norm.compaction':
             self.misc['compact'] += 1
+
+    def model_mark(self, timestamp, model):
+        if timestamp is not None:
+            self.model_at.setdefault(round(timestamp.timestamp() * 1_000_000), []).append(
+                model if isinstance(model, str) else None)
 
     def record_benchmark_usage(self, key, row, total=None):
         components = tuple(max(0, int(n)) for n in _token_components(row['usage'], self.provider))
@@ -1206,6 +1233,7 @@ class SessionCounter:
                 'structural_files_touched': len(touched) if touched else None,
                 'benchmark_first': self.benchmark_first, 'benchmark_usage': list(self.benchmark_usage.values()),
                 'benchmark_human': sorted(self.benchmark_human),
+                'model_at': self.model_at,
                 'benchmark_missing_usage': sorted(stamp for key, stamp in self.benchmark_actions.items()
                                                   if key not in self.benchmark_usage)}
 

@@ -61,8 +61,10 @@ def _count(value):
     return type(value) is int and 0 <= value < 2**53
 
 
-def valid(block, *, minute_limit=20221):
+def valid(block, *, minute_limit=20280):
     """Closed candidate check. Arithmetic cannot by itself establish source or review coverage."""
+    if type(minute_limit) is not int or not 0 < minute_limit <= 20280:
+        return False
     if not isinstance(block, dict) or set(block) != {
             'method_rev', 'scope_rev', 'window_days', 'readers', 'activity_coverage', 'chat_coverage',
             'jobs_coverage', 'activity', 'jobs'}:
@@ -114,7 +116,8 @@ def valid(block, *, minute_limit=20221):
     if not isinstance(j, dict) or set(j) != set(JOBS) or not all(_count(j[k]) for k in JOB_COUNTS):
         return False
     checked, claimed, accepted, messages, unresolved = (j[k] for k in JOB_COUNTS)
-    if accepted > checked or claimed > min(checked, messages - unresolved):
+    if (accepted > checked or unresolved > messages or claimed > min(checked, messages - unresolved)
+            or bool(claimed) != (messages > unresolved)):
         return False
     eligible, labelled, sampled = (j[k] for k in JOBS[-3:])
     if eligible is None:
@@ -128,7 +131,7 @@ def valid(block, *, minute_limit=20221):
 
 class Scope:
     """In-memory read evidence. Never serialize the selected folders, source IDs or graph."""
-    def __init__(self, providers, *, include_antigravity=False):
+    def __init__(self, providers, *, include_antigravity=True):
         active_readers = READERS if include_antigravity else {k: v for k, v in READERS.items() if k != 'antigravity'}
         self.allowed = set(providers).intersection(active_readers)
         self.readers = set()
@@ -158,6 +161,7 @@ class _Unit:
     has_reply: bool
     relay: bool
     calls: tuple
+    anchor: int | None = None
 
 
 @dataclass(frozen=True)
@@ -192,19 +196,30 @@ def _units(sessions, all_items, readers):
             # Reduce each interval to its artifact kind rather than retaining a tool trace.
             evidence = (('action', task_kind(actions)),) if actions else ()
             units.append(_Unit(item['id'], pos is None, bool(item['agent_before']),
-                               bool(RELAY.match(item['person'])), evidence))
-        yield bool(s.get('root_id')) and not s.get('unlinked_job_root'), tuple(units)
+                               bool(RELAY.match(item['person'])), evidence, pos))
+        # The native reader already merged proven transcript prefixes and marked
+        # conflicting copies unlinked. An anchor is the person event's position
+        # in that canonical transcript, not its batch or sampled group index.
+        root_id = s.get('root_id')
+        root = s.get('job_root') if not s.get('unlinked_job_root') else None
+        if root is None and isinstance(root_id, str) and root_id and not s.get('unlinked_job_root'):
+            root = (s['provider'], root_id)
+        yield root, tuple(units)
 
 
-def capture(start, end, sessions, all_items, stats):
+def capture(start, end, sessions, all_items, stats, *, window_mode=None):
     """Freeze the actual read before sampling. The local clock boundaries are resolved by flow."""
     scope = stats.get('activity_scope')
-    if (not scope or not scope.readers or start.tzinfo is None or end.tzinfo is None
+    if (window_mode != 'calendar_14d' or not scope or not scope.readers or start.tzinfo is None or end.tzinfo is None
             or start.time() != dt.time() or end.time() != dt.time() or (end.date() - start.date()).days != 14):
         return None
     readers = tuple(p for p in READERS if p in scope.readers)
     limit = int((end.timestamp() - start.timestamp()) // 60)
-    observed = stats['agent_activity']
+    observed = stats.get('agent_activity')
+    actual_readers = observed.get('activity_readers') if isinstance(observed, dict) else None
+    if (not isinstance(actual_readers, (list, tuple)) or tuple(actual_readers) != tuple(sorted(readers))
+            or not 0 < limit <= 20280):
+        return None
     gap = scope.partial or observed['partial'] or bool(observed['identity_conflicts'])
     gap |= any(not s.get('root_id') and not s.get('structure_only') for s in sessions if s['provider'] in readers)
     activity = {key: observed[key] for key in ACTIVITY} if scope.readable or observed['agent_minutes'] else None
@@ -216,7 +231,7 @@ def stage(snapshot, selected):
     """Bound local evidence to the sample. One gap separates disjoint reviewed runs."""
     keep = {it['id'] for it in selected}
     groups, omitted = [], 0
-    for linked, units in snapshot.groups:
+    for root, units in snapshot.groups:
         sample = []
         for unit in units:
             if unit.key in keep:
@@ -226,7 +241,7 @@ def stage(snapshot, selected):
                 if sample and sample[-1].key is not None:
                     sample.append(_Unit(None, False, False, False, ()))
         if sample:
-            groups.append((linked, tuple(sample)))
+            groups.append((root, tuple(sample)))
     return asdict(replace(snapshot, groups=tuple(groups), omitted=omitted))
 
 
@@ -236,7 +251,13 @@ def attach(pkg, state, labels):
     if saved is None:
         return
     try:
-        groups = tuple((linked, tuple(_Unit(**unit) for unit in units)) for linked, units in saved['groups'])
+        groups = tuple((tuple(root) if root is not None else None, tuple(_Unit(**unit) for unit in units))
+                       for root, units in saved['groups'])
+        if any(root is not None and (len(root) != 2 or root[0] not in saved['readers'] or
+                                     not isinstance(root[1], str) or not root[1]) for root, _ in groups):
+            return
+        if any(unit.anchor is not None and not _count(unit.anchor) for _, units in groups for unit in units):
+            return
         snapshot = _Snapshot(**{**saved, 'groups': groups})
         reviewed = {item['id']: labels[item['id']] for item in state['items'] if item['id'] in labels}
         block = project(snapshot, reviewed)
@@ -254,6 +275,8 @@ def _review(unit, labels, multiplicity):
         return None
     if (label['claims_done'] and not unit.has_reply) or (unit.terminal and label['kind'] != 'other'):
         return None
+    if 'prev_domain' in label and label['prev_domain'] not in ('business', 'engineering', 'mixed'):
+        return None
     return label
 
 
@@ -262,18 +285,20 @@ def _jobs(snapshot, labels):
     keys = Counter(unit.key for _, units in snapshot.groups for unit in units if unit.key is not None)
     eligible, labelled = sum(keys.values()) + snapshot.omitted, 0
     gap = snapshot.job_gap or bool(snapshot.omitted)
-    for root, (linked, units) in enumerate(snapshot.groups):
+    for root, units in snapshot.groups:
         anchor = None
         group, calls, claims, accepted = [], [], 0, False
 
         def close():
             # An unresolved domain can fall back only for reviewed, eligible work.
             # No fallback for an orphan reply with no reviewed work evidence.
-            domain = classify_domain(group, evidence=task_kind(calls))
-            if domain == 'business' or (domain is None and linked and anchor is not None):
-                counts.observe(root if linked else None, anchor, claims, accepted)
+            evidence = task_kind(calls)
+            domain = ('mixed' if evidence == 'unknown' and any(label.get('domain') == 'mixed' for label in group)
+                      else classify_domain(group, evidence=evidence))
+            if domain == 'business' or (domain is None and root is not None and anchor is not None):
+                counts.observe(root, anchor, claims, accepted)
 
-        for pos, unit in enumerate(units):
+        for unit in units:
             label = _review(unit, labels, keys)
             if label is None:
                 close()
@@ -281,27 +306,36 @@ def _jobs(snapshot, labels):
                 gap = True
                 continue
             labelled += 1
-            if unit.relay or label['author'] != 'person':
-                continue
             calls.extend(unit.calls)
-            opens = label['kind'] == 'new_task'
-            # claims_done always describes the previous reply. The next opener's own
-            # domain must never classify the previous job.
+            person = not unit.terminal and not unit.relay and label['author'] == 'person'
+            opens = person and label['kind'] == 'new_task'
+            # The claim and actions describe the preceding reply, regardless of
+            # who wrote the following input (or the synthetic terminal row).
             if label['claims_done']:
                 if group:
                     claims += 1
+                    if 'prev_domain' in label:
+                        group.append({'domain': label['prev_domain']})
                 else:
                     gap = True
-                    if not opens and classify_domain([label], evidence=task_kind(calls)) == 'business':
+                    # A new opener's own domain cannot classify the orphan.
+                    previous = {'domain': label['prev_domain']} if 'prev_domain' in label else None
+                    context = [previous] if previous is not None else ([label] if unit.terminal or (person and not opens) else [])
+                    if previous is not None and previous['domain'] == 'mixed':
+                        context = []
+                    if classify_domain(context, evidence=task_kind(unit.calls)) == 'business':
                         counts.observe(None, None, 1)
             if unit.terminal:
-                if group:
+                if group and 'prev_domain' not in label:
+                    # Terminal domain evidence is about the preceding reply.
                     group.append(label)
                 break
+            if not person:
+                continue
             if opens:
                 close()
-                anchor, group, calls, claims, accepted = pos, [], [], 0, False
-            if anchor is None or not linked:
+                anchor, group, calls, claims, accepted = unit.anchor, [], [], 0, False
+            if anchor is None or root is None:
                 gap = True
             group.append(label)
             accepted |= label['kind'] == 'accept'

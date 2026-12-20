@@ -163,12 +163,12 @@ def _check(db, path):
 
 
 # Only these values leave SQLite. No text, detail text, arguments or client message ids.
-# Only the structural marker leaves SQLite. A normal mention of Checkup is not a worker assignment.
+# Return a text resemblance hint, never a trusted worker or event identity. No text leaves SQLite.
 _TEXT = "CASE WHEN json_valid(row) THEN ltrim(json_extract(row, '$.item.text')) END"
-_LABEL = (f"item_type = 'user_message' AND ({_TEXT} GLOB 'Read *CLASSIFY.md*' OR "
+_LABEL_HINT = (f"item_type = 'user_message' AND ({_TEXT} GLOB 'Read *CLASSIFY.md*' OR "
           f"{_TEXT} GLOB '# Task for *CLASSIFY.md*labels/LABELLER.txt*') AND "
           f"({_TEXT} GLOB '*units/batch-[0-9]*.jsonl*' OR {_TEXT} GLOB '*units/calibration-[12].jsonl*')")
-_QUERY = (f"SELECT CASE WHEN {_LABEL} THEN 'checkup_label' ELSE r.item_type END, "
+_QUERY = (f"SELECT CASE WHEN {_LABEL_HINT} THEN 'checkup_label_hint' ELSE r.item_type END, "
           "json_extract(r.row, '$.timestamp'), json_extract(r.row, '$.provider'), r.turn_id, "
           "json_extract(r.row, '$.item.status'), json_extract(r.row, '$.item.error') IS NOT NULL, "
           "(r.client_message_id GLOB 'msg_[0-9]*' OR r.client_message_id GLOB 'draft_msg_[0-9]*'), "
@@ -225,20 +225,17 @@ def children(home, wanted, seen=None):
             rows = db.execute(f"""
                 SELECT item_type, json_valid(row),
                        CASE WHEN json_valid(row) THEN json_extract(row, '$.timestamp') END,
-                       {_LABEL}
+                       {_LABEL_HINT}
                 FROM timeline_rows WHERE scope_id = ? AND retired_by IS NULL ORDER BY seq_start
             """, (scope,))
-            stamps, worker, regular = [], False, False
-            for kind, valid, stamp, own in rows:
-                if not valid:
+            stamps = []
+            for kind, valid, stamp, hint in rows:
+                if not valid or hint:
                     partial = True
-                elif kind == 'user_message':
-                    worker = bool(own)
-                    regular |= not worker
-                elif kind in ACTIVITY and not worker:
+                if valid and kind in ACTIVITY:
                     stamps.append(stamp)
-                    regular = True
-            yield aid, sub, stamps, partial, worker and not regular
+            # A prompt resemblance is not proof of a worker-only stream.
+            yield aid, sub, stamps, partial, False
     except sqlite3.Error as error:
         raise UnsupportedTimeline(path, f'child query: {type(error).__name__}')
     finally:

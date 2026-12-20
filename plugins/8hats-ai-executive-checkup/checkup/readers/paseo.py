@@ -49,17 +49,15 @@ def read_timeline(home, agent_id, lo, hi, setup_counter=None, *, event_window=No
     if automated is None:
         automated = pt.index(home).get(agent_id, {}).get('automated', False)
     ev = []
-    labelling = False
     for r in rows:
-        if r['item_type'] in ('user_message', 'checkup_label'):
-            labelling = r['item_type'] == 'checkup_label'
-        if labelling:
-            continue
+        kind = r['item_type']
+        if kind == 'checkup_label_hint':
+            partial = True
+            kind = 'user_message'
         stamp = event_timestamp(r['timestamp']) if isinstance(r['timestamp'], str) else None
         if stamp is None:
             partial = True
             continue
-        kind = r['item_type']
         if event_window and kind in ('user_message', *pt.ACTIVITY):
             event_window.observe(stamp)
         if kind == 'user_message':
