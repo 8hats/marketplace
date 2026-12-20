@@ -2345,22 +2345,23 @@ def has_browser(env=None, platform=None):
 
 def report_completion(path, opened=None):
     path = path.resolve()
-    browser = {True: 'Opened in the browser.', False: 'The browser did not open.',
+    browser = {True: 'Browser launch requested.', False: 'The browser did not open.',
                None: 'Browser launch not attempted.'}[opened]
     return f'Report created. {browser}\nReport path: {path}\n{MEMO_LINK}{path.as_uri()}'
 
 
 # Texts2: the report-ready SAY of `open --say`, in plain words with the real link.
-REPORT_READY = {
-    True: 'Your report is ready and open in the browser. If you don’t see it, open it here: [Open your report]({link})',
-    False: 'Your report is ready. Open it here: [Open your report]({link})',
-}
+def report_link(path):
+    path = Path(path).resolve()
+    return f'[Open your report]({path.as_uri()})\nLocal file: `{path}`'
+
+
 REPORT_READY_SIGNS = 'It shows your readings and a prompt to try. '
 REPORT_READY_LOCAL = 'Nothing has been uploaded to 8Hats.'
 
 
 def report_ready(path, opened, signs=False, teaser=None):
-    first = REPORT_READY[bool(opened)].format(link=Path(path).resolve().as_uri())
+    first = 'Your report is ready.\n' + report_link(path)
     out = first + '\n' + (REPORT_READY_SIGNS if signs else '') + REPORT_READY_LOCAL
     return (out + '\n' + teaser) if teaser else out
 
@@ -2380,7 +2381,7 @@ def cmd_open(a):
         sys.exit(f'no {f}: run report first')
     app_result = getattr(a, 'browser_result', None)
     opened, tried = app_result == 'opened', app_result is not None
-    if not tried and not getattr(a, 'no_browser', False):   # 7.16: the system browser is the fallback when the app has no side panel to drive
+    if not opened and not getattr(a, 'no_browser', False):
         tried = True
         try:
             opened = webbrowser.open(f.as_uri())
@@ -2388,7 +2389,7 @@ def cmd_open(a):
             opened = False
     mtime = f.stat().st_mtime_ns
     prev = _try_json(f.parent / OPENED_FILE) or {}
-    # 7.20: one yes/no, kept with the memo step and never in the share file. True: the memo opened in a browser (this call, or an
+    # Browser availability is local only. A successful launch request does not prove visibility (this call, or an
     # earlier one for the same memo). False: this call tried the system browser and it failed (no fallback to the local check).
     # Otherwise (`open --no-browser`) the local check; `next` asks nothing after the memo when this is True
     if opened or (prev.get('mtime') == mtime and prev.get('browser') is True):

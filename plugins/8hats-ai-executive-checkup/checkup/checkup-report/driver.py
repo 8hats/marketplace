@@ -21,8 +21,8 @@ def per_day(t):
     return f'{tenths // 10:,}.{tenths % 10}', unit
 
 
-def rhythm(g):
-    if not g or not is_count(g.get('starts')) or g['starts'] < 30 or not isinstance(g.get('hist'), list):
+def rhythm(g, minimum=30):
+    if not isinstance(g, dict) or not is_count(g.get('starts')) or g['starts'] < minimum or not isinstance(g.get('hist'), list):
         return None
     count = short = long = middle = 0
     prev = -1
@@ -77,3 +77,30 @@ def driver(activity, scope):
         text = 'The full run added up to {total} of AI activity. Each parallel chat contributed its own active minutes.'
     c_ = COPY[key]
     return dict(key=key, title=c_['title'], teaser=c_['teaser'], setup=c_['setup'].format(**facts), rhythm=text.format(**facts), challenge=c_['challenge'])
+
+
+def short_driver(activity, scope, agents=None):
+    """Apply Cabinet's strict-first profile to measured Short report windows only."""
+    if not activity or not scope.get('tested'):
+        return None
+    w = activity['window']
+    t, c, o, p = (w[k] for k in ('session_minutes', 'occupied', 'overlap', 'peak'))
+    if not all(map(is_count, (t, c, o, p))) or not t or not c or not p or o > c:
+        return None
+    strict = driver(activity, scope)
+    heavy = bool(agents and agents['peak_agents'] >= 15 and agents['agent_minutes'] >= 20000)
+    promote = heavy or (p >= 5 and 100 * o >= 35 * c and t >= 6720)
+    if strict and (strict['key'] != 'steady' or not promote):
+        return strict
+    g = rhythm((activity.get('classified') or {}).get('g30'), minimum=1)
+    if promote or (2 * o >= c and (p >= 5 or (p >= 4 and t >= 3360))):
+        key = 'team'
+    elif p >= 5 and 5 * o <= c:
+        key = 'sprint'
+    elif g and 100 * g['long'] >= 35 * g['starts']:
+        key = 'expedition'
+    elif 5 * o <= c and (p <= 2 or (g and 5 * g['short'] >= 3 * g['starts'])):
+        key = 'precision'
+    else:
+        key = 'steady'
+    return dict(key=key, title=COPY[key]['title'], teaser=COPY[key]['teaser'])

@@ -93,7 +93,7 @@ def local_art(body):
     return with_pictures(body, files), '<style>' + ''.join(styles) + '</style>'
 
 
-def short_page(x, slot='', head='', script=''):
+def short_page(x, slot='', head='', script='', *, local_profile=False, task_summary=None):
     """For a package that embeds the kit: x is the input as a dict. slot, head and script are the package's own trusted HTML.
     Returns the page and the parsed figures. Raises data.BadInput. Never pass reader text or names in the slots unescaped."""
     import data
@@ -101,6 +101,16 @@ def short_page(x, slot='', head='', script=''):
         raise RuntimeError('the template differs from template.lock')
     a = data.parse(x)
     import render
+    if local_profile and not a.get("ex") and x.get('activity') and a.get('daily') and a.get('peak'):
+        from driver import short_driver
+        partial = x['partial_history']
+        scope = dict(tested=x['setup']['status'] == 'tested', complete=not partial)
+        agents = a.get('agent_activity_v2', {}).get('activity')
+        a['driver'] = short_driver(dict(partial=int(partial), **x['activity']), scope, agents)
+    if task_summary:
+        business, total, claims, drift = task_summary
+        if all(type(n) is int and n >= 0 for n in (business, total, claims)) and 0 < business <= total and type(drift) is bool:
+            a['task_summary'] = task_summary
     body, styles = local_art(render.short(a, slot, local=True))
     return page('8Hats AI Executive Checkup · short', body, render.card(a), head + styles, script), a
 

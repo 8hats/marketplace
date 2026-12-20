@@ -123,8 +123,8 @@ SHOW_MEMO = (
     'In Claude Code use the built-in browser or side panel if available, otherwise use the system browser fallback. '
     'Verify that the page shows “{head}” before saying it opened. A launch command alone does not verify visibility. '
     'The report link is [Open your report]({link}). Use the report-ready SAY from the next command. '
-    'For an in-app browser attempt, replace --no-browser with --browser-result opened or --browser-result failed based on what you verified. '
-    'For the system browser fallback, run {system} in place of the next command.'
+    'If you verified the page, use --browser-result opened instead of --no-browser. If blocked and a desktop is available, use --browser-result failed to try the system browser. '
+    'Otherwise run the next command as printed for the system browser. Always show the link and full path before the upload question.'
 )
 
 def show_memo(work, out):
@@ -134,7 +134,7 @@ def show_memo(work, out):
         head = report.memo_parts(memo.read_text(encoding='utf-8'))['head'] or 'Your results'
     except OSError:
         head = 'Your results'
-    return SHOW_MEMO.format(link=memo.as_uri(), head=head, system=cmd(work, out, 'open', '--say'), path=memo)
+    return SHOW_MEMO.format(link=memo.as_uri(), head=head, path=memo)
 
 
 def answers(out):
@@ -640,6 +640,13 @@ def _preview_blocks(work, out, lang):
             _do('Then run next for the normal share check.'))
 
 
+def _report_offer(memo, pkg, lang):
+    question = _offer_question(pkg, lang)
+    if globals().get('COMPANY'):
+        return question
+    return flow.report_link(memo) + '\n\n' + question
+
+
 def _offer_question(pkg, lang='en'):
     if globals().get('COMPANY'):
         return SHARE_QUESTION
@@ -660,7 +667,8 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
     opened = flow._try_json(out / flow.OPENED_FILE) or {}
     memo = out / 'report.html'
     if opened.get('mtime') != _mtime(memo):
-        return _step('memo', _do(show_memo(work, out)), _run(cmd(work, out, 'open', '--no-browser', '--say')),
+        browser_args = [] if flow.has_browser() else ['--no-browser']
+        return _step('memo', _do(show_memo(work, out)), _run(cmd(work, out, 'open', *browser_args, '--say')),
                      _do((f'Show the report-ready SAY once. Then run {_handoff_next(handoff)} for the pasted request.'
                           if handoff else 'Show the report-ready SAY once. Then run next and ask its upload question right away with the question tool. Always ask it. Do not ask whether to ask it.')))   # T5
     offer = _value(ans, 'offer')
@@ -676,7 +684,7 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
         if handoff:
             return _step('offer', *_preview_blocks(work, out, lang))
         yes, no = DETAILED_REPORT_OPTIONS
-        q = {'id': 'offer', 'step': 'offer', 'question': _offer_question(pkg, 'en'), 'free_text': None,
+        q = {'id': 'offer', 'step': 'offer', 'question': _report_offer(memo, pkg, 'en'), 'free_text': None,
               'options': [
                   {'value': 'upload', 'label': yes[0], 'description': yes[1],
                     'answer': cmd(work, out, 'next', '--handoff')},
