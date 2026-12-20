@@ -136,7 +136,7 @@ def _reading(value=None, display=None, unit=None, caveat=None, reason=None):
     return {'status': 'measured', 'value': value, 'display': display, 'unit': unit, 'caveat': caveat, 'reason': None}
 
 
-USAGE_PARTIAL_CAVEAT = 'Covers only the history we could read — real usage may be higher'   # owner 17.12, exact
+USAGE_PARTIAL_CAVEAT = 'Coverage is incomplete — measured usage may be higher or lower than actual usage.'   # Wave 1 uncertainty caveat
 
 
 def readings(pkg):
@@ -155,7 +155,7 @@ def readings(pkg):
     idle = 'No active minutes were recorded.'
     power = (_reading(peak, _n(peak), 'AI chat active in your busiest minute' if peak == 1 else
                       'AI chats active in your busiest minute',
-                      'The most you used at once' + (' in the history we could read. The real peak may be higher.'
+                      'The most you used at once' + (' in the history we could read. The measured peak may differ from the actual peak.'
                                                      if partial else '. It does not show how much your setup can handle.'))
              if active else _reading(reason=idle))
     # Partial history changes the note, never the denominator.
@@ -312,9 +312,24 @@ def _current_activity(pkg):
     return {}
 
 
+def _current_task_telemetry(pkg):
+    """Only the three validated, opaque aggregate blocks reach the report kit.
+
+    The local package and Share-4 use versioned keys; the kit inputs use the
+    corresponding unversioned keys. Rendering is independent of upload consent.
+    """
+    from level1_telemetry import validated_share_blocks
+
+    blocks = validated_share_blocks(pkg)
+    return {key[:-3]: blocks[key] for key in (
+        'au_work_slices_v1', 'au_rework_profile_v1', 'au_task_outcomes_v1',
+    ) if key in blocks}
+
+
 def kit_input(pkg, *, example=False):
     """(input dict with every field that could be filled, [(field, reason)] for the rest)."""
-    gaps, out = [], {'format': KIT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg)}
+    gaps, out = [], {'format': KIT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
+                     **_current_task_telemetry(pkg)}
     names = [n for n in harnesses(pkg)['names'] if n in HARNESS_NAMES.values()]
     if pkg.get('interface') == 'paseo':
         out['interface'] = 'Paseo'
@@ -434,6 +449,7 @@ def short_input(pkg, *, example=False, brand=None):
     kit_harnesses = {'names': [n for n in h['names'] if n in HARNESS_NAMES.values()], 'complete': h['complete']}
     return {
         'format': SHORT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
+        **_current_task_telemetry(pkg),
         'interface': 'Paseo' if pkg.get('interface') == 'paseo' else None,
         'harnesses': kit_harnesses, 'providers': providers(pkg),
         'chats': sessions if _whole(sessions) and sessions > 0 else None,
@@ -456,7 +472,7 @@ def short_input(pkg, *, example=False, brand=None):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = '772a659a7c5330c33b4080e61b32e411565a06d6'
+KIT_SHA = 'c67e0c7a852e41ccdf1403f5e6880439fb102b9f'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address

@@ -207,7 +207,24 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
             scope = stats.get('activity_scope')
             losses = stats.get('history_errors', set())
             activity.partial |= bool(losses & scope.allowed if scope else losses)
-            stats['agent_activity'] = activity.summary()
+            if scope:
+                for session in out:
+                    root_id = session.get('root_id')
+                    if session['provider'] not in scope.allowed or not root_id or session.get('unlinked_job_root'):
+                        continue
+                    key = activity.canonical((session['provider'], root_id))
+                    root, origin = activity.lineage(key)
+                    if origin == 'human' and root == key:
+                        session['job_root'] = key
+                    else:
+                        session['unlinked_job_root'] = True
+            summary = activity.summary()
+            if scope:
+                # Include the actual admitted provider keys, even when activity
+                # lies outside the declared scope due to a reader defect.
+                admitted = set(activity.minutes) | {key for key, minutes in activity.fallback_minutes.items() if minutes}
+                summary['activity_readers'] = tuple(sorted(scope.readers | {key[0] for key in admitted}))
+            stats['agent_activity'] = summary
         return out
     finally:
         pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS, _kimi_reader.PASEO_SESSIONS = previous
@@ -355,7 +372,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     if prov == 'codex' and ev and not interactive and not file.automated and not file.worker:
                         # An observed root of unknown launch type has no eligible task labels.
                         scope.job_gap = True
-                activity.partial |= bool(health.partial or health.dropped_lines or file.partial)
+                file.partial |= bool(health.partial or health.dropped_lines or health.truncated_tail_lines)
+                activity.partial |= file.partial
                 if (ev or file.sidechains or file.workers or file.worker or file.human
                         or file.parent or file.antigravity_parent_links or file.masked or file.masked_children):
                     activity.native(file, interactive, ev, chat)
@@ -529,8 +547,11 @@ def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stat
     out, errors, streams = [], set(), set()
     for aid, a in wanted:
         stream = (a['family'], a['session_id'])
-        if a['session_id'] and stream in native:
-            continue                                        # the native stream parsed: it is the authoritative one
+        native_stream = bool(a['session_id'] and stream in native)
+        # Read scoped native-root timelines for interval reconciliation, while
+        # leaving the legacy returned session and its counters native-only.
+        if native_stream and (not activity or (scope and a['family'] not in scope.allowed)):
+            continue
         if a['session_id']:
             if stream in streams:
                 continue                                    # another Paseo agent on the same native session: read once
@@ -564,8 +585,13 @@ def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stat
         persons = sum(1 for e in ev if e[1] == 'person')
         eligible = bool(ev) if measurement else persons >= 2
         if activity and (not scope or a['family'] in scope.allowed):
+            # Root evidence is independent of successful enumeration of child scopes.
+            if scope and (ev or partial):
+                scope.timeline(agents, aid)
             minutes = {int(t.timestamp() // 60) for t, role, _, _ in ev if role == 'agent'}
             activity.register(activity.root(aid), minutes, 'sdk', bool(persons), fallback=True)
+        if native_stream:
+            continue
         if eligible and stats is not None:
             stats['sdk_sessions'] = stats.get('sdk_sessions', 0) + 1
         if not ev or not ((include_sdk and eligible) or include_headless) or not (measurement or persons):
@@ -715,6 +741,8 @@ def valid_label(o):
             and isinstance(o.get('prev_is_result'), bool) and o.get('proof') in PROOFS and o.get('work') in WORKS):
         return False
     if 'domain' in o and o['domain'] not in ('business', 'engineering'):
+        return False
+    if 'prev_domain' in o and o['prev_domain'] not in ('business', 'engineering', 'mixed'):
         return False
     if 'nudge' in o and not isinstance(o['nudge'], bool):
         return False

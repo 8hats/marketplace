@@ -80,7 +80,7 @@ def child_artifact(name):
 
 
 def worker_prompt(text):
-    """Specific markers in Checkup's own worker assignments, not general mentions of Checkup."""
+    """Text resemblance is an uncertainty hint only, never proof of a Checkup run."""
     if not isinstance(text, str):
         return False
     text = text.replace('\\', '/')
@@ -121,9 +121,10 @@ class Native:
     def input(self, text):
         if not text:
             return
-        self.labelling = worker_prompt(text)
-        self.has_regular_input |= not self.labelling
-        self.worker = self.labelling and not self.has_regular_input
+        # A pasted assignment, ordinary development task or historical Checkup worker can look
+        # identical. No native producer currently persists a trusted Checkup run/event marker.
+        # Keep all such events and surface uncertain coverage instead of deleting ordinary work.
+        self.partial |= worker_prompt(text)
 
     def claude(self, row, stamp, inside, text_of):
         self.session = self.session or identifier(row.get('sessionId'))
@@ -137,24 +138,13 @@ class Native:
         if row['type'] == 'user':
             text = text_of(message.get('content'))
             if side and agent and text:
-                child = child_id(agent)
-                if worker_prompt(text):
-                    self.labelling_children.add(child)
-                    if child not in self.regular_children and not self.sidechains.get(child):
-                        self.workers.add(child)
-                else:
-                    self.labelling_children.discard(child)
-                    self.workers.discard(child)
-                    self.regular_children.add(child)
+                self.partial |= worker_prompt(text)
             elif not side and not row.get('isMeta'):
                 self.input(text)
         elif side and inside:
             blocks = message.get('content') or []
             if text_of(blocks) or any(isinstance(b, dict) and b.get('type') == 'tool_use' for b in blocks):
-                if agent and child_id(agent) in self.labelling_children:
-                    if identifier(row.get('uuid')):
-                        self.masked_children.add((child_id(agent), row['uuid']))
-                elif agent:
+                if agent:
                     self.sidechains[child_id(agent)].add((stamp.timestamp(), identifier(row.get('uuid'))))
                 else:
                     self.partial = True  # cannot distinguish multiple unnamed sidechains
@@ -210,10 +200,7 @@ class Native:
                 )
             else:
                 self._pending_subagent_calls = 0
-            if self.labelling:
-                step = record.get('step_index')
-                if type(step) is int:
-                    self.masked.add(('PLANNER_RESPONSE', step))
+
         elif typ == 'GENERIC':
             tool_names = [v for v in (record.get('tool_name'), record.get('name')) if isinstance(v, str) and v]
             if any(v != 'invoke_subagent' for v in tool_names):
@@ -277,87 +264,148 @@ class Activity:
         self.bounds = bounds
         self.masked = set()
         self.agents = agents
-        self.launch = {(a['family'], a['session_id']): a for a in agents.values() if a['session_id']}
+        self.launch = defaultdict(list)
         self.minutes = defaultdict(set)
+        self.fallback_minutes = defaultdict(set)
         self.kind = {}
+        self.native_kinds = defaultdict(set)
+        self.native_partial = set()
+        self.fallback_kinds = defaultdict(set)
         self.parents = {}
+        self.parent_candidates = defaultdict(set)
         self.chats = set()
         self.automated = set()
         self.transport = {}
+        self.transport_evidence = defaultdict(set)
         self.ambiguous = set()
         self.excluded = set()
         self.partial = False
-        self.copies = {}
         self.identities = {}
+        self.event_minutes = defaultdict(set)
+        self.conflict_categories = {name: set() for name in ('event', 'stream', 'parent', 'overlap')}
         self.conflicts = 0
         self.fallback = set()
+        for aid, agent in agents.items():
+            self.launch[self.canonical(self.root(aid))].append(agent)
 
     def root(self, aid):
         a = self.agents[aid]
         return (a['family'], a['session_id'] or ('paseo', aid))
 
+    def conflict(self, category, key):
+        self.conflict_categories[category].add(key)
+        self.partial = True
+
+    def canonical(self, key):
+        seen = {}
+        while key in self.aliases:
+            if self.aliases[key] == key:
+                return key
+            if key in seen:
+                cycle = frozenset(item for item, order in seen.items() if order >= seen[key])
+                self.conflict('stream', cycle)
+                self.ambiguous.update(cycle)
+                return min(cycle, key=repr)
+            seen[key] = len(seen)
+            key = self.aliases[key]
+        return key
+
+    def set_parent(self, key, parent):
+        candidates = self.parent_candidates[key]
+        candidates.add(parent)
+        self.parents[key] = min(candidates, key=repr)
+        if len(candidates) > 1 or key == parent:
+            self.ambiguous.add(key)
+            self.conflict('parent', key)
+
     def register(self, key, minutes, kind, chat=False, parent=None, fallback=False, sdk=None, automated=False):
-        agent = self.launch.get(key, {})
-        if agent.get('internal'):
+        key = self.canonical(key)
+        records = self.launch.get(key, ())
+        # Every record for a canonical stream contributes evidence; no row wins by position.
+        flags = {(bool(a.get('scheduled')), bool(a.get('automated')), bool(a.get('internal'))) for a in records}
+        if len(flags) > 1:
+            self.ambiguous.add(key)
+            self.conflict('stream', key)
+        scheduled = any(f[0] for f in flags)
+        if flags and all(f[2] for f in flags):
             self.excluded.add(key)
-        if automated or agent.get('scheduled'):
-            self.automated.add(key)
-        if agent.get('scheduled'):
-            kind = 'scheduled'
-        elif agent.get('parent') or parent or key in self.parents:
-            kind = 'child'
-        elif agent and not chat:
-            kind = 'sdk'
-        if agent.get('parent') in self.agents:
-            parent = self.root(agent['parent'])
+        linked = False
+        for agent in records:
+            aid = agent.get('parent')
+            if aid:
+                linked = True
+                if aid in self.agents:
+                    self.set_parent(key, self.canonical(self.root(aid)))
+                else:
+                    # An unresolvable parent remains an explicit orphan, not a fabricated root.
+                    self.set_parent(key, (agent['family'], ('paseo', aid)))
         if parent:
-            if self.parents.setdefault(key, parent) != parent:
-                self.ambiguous.add(key)
-                self.partial = True
-        if self.transport.setdefault(key, sdk) != sdk:
-            self.transport[key] = None
-        if chat and kind not in ('child', 'scheduled'):
+            self.set_parent(key, self.canonical(parent))
+        if automated or scheduled or any(f[1] for f in flags):
+            self.automated.add(key)
+        if scheduled:
+            kind = 'scheduled'
+        elif linked or key in self.parents:
+            kind = 'child'
+        elif records and not chat:
+            kind = 'sdk'
+        if chat and kind != 'child':
             self.chats.add(key)
-        self.kind[key] = kind
-        self.minutes[key].update(minutes)
+        if sdk is not None:
+            self.transport_evidence[key].add(sdk)
+        evidence = self.transport_evidence[key]
+        if len(evidence) > 1:
+            self.conflict('stream', key)
+        self.transport[key] = next(iter(evidence)) if len(evidence) == 1 else None
+        priority = ('unknown', 'interactive', 'sdk', 'automation', 'child', 'scheduled')
         if fallback:
-            self.fallback.add(key)
+            self.fallback_kinds[key].add(kind)
+            self.fallback_minutes[key].update(minutes)
+        else:
+            self.native_kinds[key].add(kind)
+            self.minutes[key].update(minutes)
+        # Structural ancestry outranks source-specific display labels. Otherwise keep the native kind
+        # even when it was discovered after the fallback; compatible duplicate records merge.
+        kinds = self.native_kinds[key] or self.fallback_kinds[key]
+        if key in self.parents:
+            kinds = kinds | {'child'}
+        self.kind[key] = max(kinds, key=priority.index)
 
     def link_child(self, child_key, parent_key):
         """Link a spawned child stream to its parent regardless of file discovery order."""
-        if child_key == parent_key:
-            return
-        if self.parents.setdefault(child_key, parent_key) != parent_key:
-            self.ambiguous.add(child_key)
-            self.partial = True
+        child_key, parent_key = self.canonical(child_key), self.canonical(parent_key)
+        self.set_parent(child_key, parent_key)
         self.chats.discard(child_key)
         if child_key in self.kind and self.kind[child_key] != 'scheduled':
             self.kind[child_key] = 'child'
 
     def record(self, key, event, second, kind='ai', *, job=None, business=False, checkup=False):
         """Canonical event identity is scoped to the stream. A marked copy suppresses every alias."""
-        key = self.aliases.get(key, key)
-        identity = (key, event)
+        key = self.canonical(key)
         if checkup:
             if event is not None:
-                self.masked.add(identity)
+                self.masked.add((key, event))
             return
         if self.bounds and not self.bounds[0] <= second < self.bounds[1]:
             return
         if event is None:
-            if kind in ('ai', 'tool_attempt'):
-                self.minutes[key].add(int(second // 60))
-            return
+            if kind not in ('ai', 'tool_attempt'):
+                return
+            # No event ID does not justify bypassing copy reconciliation. Only minute activity is evidenced.
+            event = ('anonymous', second, kind)
+        identity = (key, event)
         value = (second, kind, job, business)
+        if kind in ('ai', 'tool_attempt', 'job_claim', 'subtask_claim'):
+            self.event_minutes[identity].add(int(second // 60))
         if self.identities.setdefault(identity, value) != value:
             self.identities[identity] = None
 
     def native(self, file, interactive, events, chat):
         prov = file.provider
-        # Identical session-less copies share an identity. Distinct declared IDs always win over timestamps.
-        sid = file.session or file.path.stem
-        if not file.session and prov in ('claude', 'codex', 'antigravity') and not file.child:
-            sid = self.copies.setdefault((prov, file.digest.digest()), sid)
+        self.partial |= file.partial
+        # Identical session-less copies share a provider-partitioned content identity. A filename is not proof.
+        digest = file.digest.digest()
+        sid = file.session or (('path', str(file.path.absolute())) if digest == sha256().digest() else ('content', digest))
         key = (prov, sid)
         if file.child:
             # Claude uses the root sessionId even for grandchildren. A deeper path can name their direct parent.
@@ -373,6 +421,8 @@ class Activity:
         for child, event in file.masked_children:
             self.record((*key, child), event, None, checkup=True)
         for child, observations in file.sidechains.items():
+            if file.partial:
+                self.native_partial.add(self.canonical((*key, child)))
             self.register((*key, child), (), 'child', parent=parent, sdk=file.sdk)
             for second, event in observations:
                 self.record((*key, child), event, second)
@@ -396,6 +446,8 @@ class Activity:
             kind = 'unknown'
         else:
             return
+        if file.partial:
+            self.native_partial.add(self.canonical(key))
         self.register(key, (), kind, chat, (prov, file.parent) if file.parent else None,
                       sdk=file.sdk, automated=file.automated)
         for child_sid in file.antigravity_parent_links:
@@ -417,10 +469,8 @@ class Activity:
                 root = self.root(aid)
                 key = (*root, child_id(sub))
                 # Codex scopes can name a separate native thread.
-                if root[0] == 'codex' and (root[0], sub) in self.minutes:
+                if root[0] == 'codex' and (root[0], sub) in self.kind:
                     key = (root[0], sub)
-                if key in self.minutes and key not in self.fallback:
-                    continue
                 if worker:
                     self.excluded.add(key)
                 self.partial |= partial
@@ -436,27 +486,35 @@ class Activity:
             self.partial = True
 
     def lineage(self, key):
-        seen = set()
+        seen = {}
         while key in self.parents:
-            if key in seen or key in self.ambiguous:
-                self.partial = True
+            if key in self.ambiguous:
                 return None, 'unknown'
-            seen.add(key)
+            if key in seen:
+                cycle = frozenset(item for item, order in seen.items() if order >= seen[key])
+                self.conflict('parent', cycle)
+                return None, 'unknown'
+            seen[key] = len(seen)
             key = self.parents[key]
+        if key in self.ambiguous:
+            return None, 'unknown'
         if key in self.chats and key in self.automated:
-            self.partial = True
+            self.conflict('stream', key)
             return None, 'unknown'
         if key in self.chats:
             return key, 'human'
         if key in self.automated:
             return key, 'automation'
+        if seen:
+            self.partial = True
         return None, 'unknown'
 
     def summary(self, *, classified=False):
         # Exclude descendants regardless of file order. Avoid traversing cycles in damaged parent metadata.
         descendants = defaultdict(list)
         for key, parent in self.parents.items():
-            descendants[parent].append(key)
+            if key not in self.ambiguous:
+                descendants[parent].append(key)
         pending = list(self.excluded)
         while pending:
             for key in descendants[pending.pop()]:
@@ -464,42 +522,72 @@ class Activity:
                     self.excluded.add(key)
                     pending.append(key)
         jobs = BusinessJobs()
-        humans = self.conflicts = 0
+        humans = 0
+        occupied_native = defaultdict(set)
+        measured = defaultdict(set, {key: set(minutes) for key, minutes in self.minutes.items()})
+        fallback_keys = set()
         for (key, event), row in self.identities.items():
-            if key in self.excluded or (key, event) in self.masked:
+            if key in self.excluded:
                 continue
+            occupied_native[key].update(self.event_minutes.get((key, event), ()))
             if row is None:
-                self.conflicts += 1
-                self.partial = True
+                if (key, event) not in self.masked:
+                    self.conflict('event', (key, event))
                 continue
             second, kind, anchor, business = row
+            if (key, event) in self.masked:
+                continue
             if kind == 'human':
                 humans += 1
             if kind in ('ai', 'tool_attempt', 'job_claim', 'subtask_claim'):
-                self.minutes[key].add(int(second // 60))
+                measured[key].add(int(second // 60))
             if kind == 'job_claim' and business:
                 root, _ = self.lineage(key)
                 jobs.observe(root, anchor, 1)
+        # A fallback observation in a native minute is a safe duplicate at this resolution.
+        # Without cross-source event IDs, an adjacent minute can be the same event stamped
+        # on the other side of a UTC-minute boundary. Likewise an interior gap in an otherwise
+        # complete native interval has no proof of missing history. Keep native observations,
+        # mark these overlaps uncertain, and admit only separate or evidenced missing intervals.
+        for key, minutes in self.fallback_minutes.items():
+            if key in self.excluded:
+                continue
+            covered = measured[key] | occupied_native[key]
+            missing = minutes - covered
+            uncertain = minutes & (occupied_native[key] - measured[key])
+            if covered:
+                first, last = min(covered), max(covered)
+                uncertain.update(m for m in missing
+                                 if m - 1 in covered or m + 1 in covered
+                                 or (key not in self.native_partial and first < m < last))
+            if uncertain:
+                self.conflict('overlap', key)
+            missing.difference_update(uncertain)
+            if missing:
+                measured[key].update(missing)
+                fallback_keys.add(key)
         active, chats, origin, transport = Counter(), Counter(), Counter(), Counter()
         by_chat = defaultdict(set)
         totals = dict.fromkeys(('interactive', 'sdk', 'scheduled', 'child', 'automation'), 0)
         agents = linked = fallback = 0
-        for key, minutes in self.minutes.items():
+        for key, minutes in measured.items():
             if not minutes or key in self.excluded:
                 continue
             agents += 1
             active.update(minutes)
-            kind = self.kind[key]
+            kind = self.kind.get(key, 'unknown')
             totals[kind] = totals.get(kind, 0) + len(minutes)
             linked += key in self.parents
-            fallback += key in self.fallback
+            fallback += key in fallback_keys
             root, source = self.lineage(key)
             origin[source] += len(minutes)
-            transport[self.transport[key]] += len(minutes)
+            transport[self.transport.get(key)] += len(minutes)
             if source == 'human':
                 by_chat[root].update(minutes)
         for minutes in by_chat.values():
             chats.update(minutes)
+        self.fallback = fallback_keys
+        self.conflicts = sum(len(conflicts) for conflicts in self.conflict_categories.values())
         return dict(agent_minutes=sum(active.values()), occupied_minutes=len(active), occupied=len(active),
                     peak_user_chats=max(chats.values(), default=0), reference_comparison_enabled=False,
                     human_inputs=humans if classified else None, **(jobs.counts() if classified else {}),

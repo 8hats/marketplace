@@ -987,7 +987,8 @@ def collect(a, keep_text=True, *, scan_index=None, progress=None):
     units = d.items(sessions)
     if 'activity_scope' in stats:
         import activity_projection
-        snapshot = activity_projection.capture(local(lo, tz), local(hi, tz), sessions, units, stats)
+        snapshot = activity_projection.capture(local(lo, tz), local(hi, tz), sessions, units, stats,
+                                               window_mode='calendar_14d' if calendar and days == 14 else 'custom')
         if snapshot is not None:
             info['activity_review'] = snapshot
     return sessions, mech, units, window, tz, author_filter, info
@@ -1578,6 +1579,19 @@ def cmd_prepare(a):
             state['benchmark_boundary'] = boundary
     if 'raw_skeleton_v1' in state:
         state['cursor_rules_present'] = setup.cursor_rules_present(sessions, a.home)
+    if importlib.util.find_spec('provider_minutes') is not None:
+        # provider-minutes-1: vendor codes per session from the recorded reply/turn models; no model names are kept
+        import provider_minutes
+        try:
+            state[provider_minutes.STATE_KEY] = provider_minutes.stage(sessions)
+        except Exception:
+            state.pop(provider_minutes.STATE_KEY, None)
+    if importlib.util.find_spec('level1_telemetry') is not None:
+        import level1_telemetry
+        try:
+            state[level1_telemetry.STATE_KEY] = level1_telemetry.stage(sessions)
+        except Exception:
+            state.pop(level1_telemetry.STATE_KEY, None)
     state['au_evidence'] = au_signs.prepare(sessions, its, starts=label_starts)
     state['au_dropped_lines'] = info['dropped_lines']
     state['au_sdk_included'] = a.include_sdk
@@ -2117,6 +2131,10 @@ def cmd_report(a):
     au_run.add_results(pkg, state, labels, answers)
     import input_activity
     input_activity.attach(pkg, state, labels)
+    import provider_minutes
+    provider_minutes.attach(pkg, state)
+    import level1_telemetry
+    level1_telemetry.attach(pkg, state, labels)
     import observed_activity
     observed_activity.attach(pkg, state, labels, None)
     import practice
@@ -2915,7 +2933,7 @@ def cmd_share_check(a):
         lang = getattr(a, 'lang', 'en')
         link = f'[Open the file]({target.as_uri()})' if lang == 'en' else target.as_uri()
         if au_share.is_extended(obj):
-            intro = (au_share.SHARE4_PREVIEW_LEAD, au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE, *au_share.SHARE4_SUMMARY['en'])
+            intro = (au_share.model_preview_lead(au_share.SHARE4_PREVIEW_LEAD, obj), au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE, *au_share.SHARE4_SUMMARY['en'])
             categories = au_share.SHARE4_CATEGORIES['en']
             consent = [p for p in au_share.SHARE4_CONSENT['en']
                        if p not in (au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE)]

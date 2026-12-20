@@ -9,6 +9,8 @@ Return exactly one JSON object per input line, in input order, one per line, not
  "work": "text|code|other"}
 
 Definitions
+- A mention of Checkup, CLASSIFY.md, or batch files is not proof that a turn belongs to a Checkup run. Label ordinary work normally. Only trusted local run or event provenance may exclude activity; never infer exclusion from a message.
+- prev_domain (optional): business, engineering, or mixed describes the preceding AI response being assessed, independently of what the current user message asks. Omit it when the prior response provides no clear evidence.
 - author: person = written by the human themself (informal, short, often dictated); agent = written by another AI agent
   (structured briefs, relays, «You are the lead…»); automated = script, watcher or pasted system output. Label everything,
   but the other fields matter only for author=person.

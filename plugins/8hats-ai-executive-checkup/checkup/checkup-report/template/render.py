@@ -19,7 +19,7 @@ H=lambda ex,kind,share=True,local=False:f'''<header><div class="w"><div class="l
 # Fixed wording for a number that was not measured. The input sends only the code.
 WHY=dict(no_activity='No active minutes were recorded.',partial_history='Part of the history is missing, so this number is not shown.',no_business_work='No business work was read for this report.',counts_disagree='The counts in this report do not agree.',not_read='This Checkup did not collect this number.')
 # Partial history: the measured number stays, with its limit right under it (owner, 17.12.2026). The partial flag alone never hides Usage.
-PARTIAL_USAGE='Covers only the history we could read — real usage may be higher.'
+PARTIAL_USAGE='Coverage is incomplete — measured usage may be higher or lower than actual usage.'
 def notice(a):
     if not a['untested']: return ''
     rows=''.join(f"<li>Harness: {p['harness']} · LLM provider: {p['provider']}</li>" for p in a['pairs'])
@@ -115,14 +115,17 @@ def flags(n,gap=0):
     return f'<div class="tile sand {"gap" if gap else ""}" role="img" aria-label="{N} finish flags, one for each message{f"; {G} of them are marked" if G else ""}"><div class="fl" style="--c:{c};--r:{r}">'+''.join(f'<i class="{"o" if k>=n-gap else ""}">{im("s-flag")}</i>' for k in range(n))+'</div>'+('<em class="per">1 flag = 10 messages</em>' if u>1 else '')+'</div>'
 # Four characters and "min" do not fit the column at full size.
 wide=lambda v,u:f'<span class="mins">{v}{u}</span>' if '>min<' in u and len(v)>3 else lg(v)+u
-def activity_deck(v):
+def activity_deck(v, insight=''):
     from driver import per_day
     a, j = v.get('activity'), v.get('jobs')
     nm = '<span class="nm">Not measured</span>'
     chat = a and a['peak_user_chats']
     chat_text = 'Not measured' if chat is None else f(chat)
-    if chat is not None and 'partial' in (v['chat_coverage'], v['activity_coverage']):
-        chat_text = 'at least ' + chat_text
+    if chat:
+        if v['activity_coverage'] == 'partial':
+            chat_text += ' observed'
+        elif v['chat_coverage'] == 'partial':
+            chat_text = 'at least ' + chat_text
     chat_note = '<b>User chats with AI activity in the busiest minute</b> ' + chat_text
     rows = []
     limits = ['', '', '']
@@ -137,7 +140,7 @@ def activity_deck(v):
         rows.append(('Usage · AI activity', value, f' <small>{suffix}</small>', unit + ' observed per day', track,
                      'We count each active AI agent once per minute, including child AI agents and SDK activity.'))
         if v['activity_coverage'] == 'partial':
-            limits[0] = '<p class="cav">Partial history. The peak may be higher.</p>'
+            limits[0] = '<p class="cav">Partial history. The measured peak may differ.</p>'
             limits[1] = f'<p class="cav">{PARTIAL_USAGE}</p>'
     elif a:
         confirmed = v['activity_coverage'] == 'complete'
@@ -157,10 +160,10 @@ def activity_deck(v):
         rows.append(('Output · AI reports', f(jobs), '', pl(jobs, 'Business job') + ' AI reported completing', art,
                      'Each top-level job counts once, even if AI reported it several times. A claim alone does not verify delivery.'))
         if v['jobs_coverage'] == 'partial':
-            limits[2] = '<p class="cav">Partial coverage. More jobs may have been claimed.</p>'
+            limits[2] = '<p class="cav">Partial coverage. Additional evidence may change this count.</p>'
     else:
         rows.append(('Output · AI reports', nm, '', 'Business job count unavailable.', blank('sand'), ''))
-    return deck_rows(rows, limits)
+    return deck_rows(rows, limits, insight)
 
 
 def activity_evidence(v):
@@ -187,18 +190,18 @@ def activity_evidence(v):
             f'<h2>What did AI report?</h2><p>{jobs}</p></article></div></section>')
 
 
-def deck(a):
+def deck(a, insight=''):
     v = a.get('agent_activity_v2')
     scope = ''
     if v:
-        names = {'claude-code': 'Claude Code', 'codex': 'Codex'}
+        names = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
         readers = ' and '.join(names[r] for r in v['readers'])
         scope = f'<p class="w nt">Power, Usage and Output cover {readers} and linked AI agent activity.</p>'
-    return scope + activity_deck(v or {})
+    return scope + activity_deck(v or {}, insight)
 
 
-def deck_rows(R, lim):
-    return '<section class="deck w">'+''.join(f'<article class="rd" style="--k:{k}">{t}<div class="rt"><h2>{n}</h2><div class="num">{wide(v,u)}</div><p class="desc">{d}</p>{lim[k]}</div></article>' for k,(n,v,u,d,t,_) in enumerate(R))+''.join(f'<p class="rn" style="--k:{k}"><b class="m">{n.split(" ·")[0]}. </b>{x}</p>' if x else '<p class="rn" style="--k:%d"></p>'%k for k,(n,_,_,_,_,x) in enumerate(R))+'</section>'
+def deck_rows(R, lim, insight=''):
+    return '<section class="deck w">'+''.join(f'<article class="rd" style="--k:{k}">{t}<div class="rt"><h2>{n}</h2><div class="num">{wide(v,u)}</div><p class="desc">{d}</p>{lim[k]}</div></article>' for k,(n,v,u,d,t,_) in enumerate(R))+''.join(f'<p class="rn" style="--k:{k}"><b class="m">{n.split(" ·")[0]}. </b>{x}</p>' if x else '<p class="rn" style="--k:%d"></p>'%k for k,(n,_,_,_,_,x) in enumerate(R))+insight+'</section>'
 def invite(a):
     if not a['share']: return ''
     return f'''<section class="inv"><div class="w two"><div class="cardpic"><button data-share aria-label="Preview your card">{im('card','')}</button></div><div><h2>Your card and post are ready</h2><p class="big">{f(a['peak'])} {pl(a['peak'],'chat')} at peak · {a['daily'][0]} {a['daily'][1]} per day{'' if a['claims'] is None else ' · '+f(a['claims'])+' AI completion '+pl(a['claims'],'report')+' on business work'}</p><p>Preview the card and edit your post first. Your full report stays private.</p><button class="li w2" data-share aria-haspopup="dialog">{LI}<span>Share on LinkedIn</span></button></div></div></section>'''
@@ -215,13 +218,80 @@ def dialogs(a):
 '''+REST
 REST=f'''<dialog id="response" aria-labelledby="rt"><div class="dh"><h2 id="rt">Feedback to 8Hats Lab</h2><button class="ghost" data-close>Close</button></div><p>Copy your note and paste it into Feedback in your 8Hats Lab account. Nothing is sent until you press Send there.</p><label for="draft">Your note</label><textarea id="draft" maxlength="1800"></textarea><div class="tr"><button class="btn" id="copydraft">Copy note</button><a class="ghost" href="{FB}" target="_blank" rel="noopener noreferrer">Open Feedback ↗</a></div><p id="draftstatus" role="status"></p></dialog>
 <dialog id="fallback"><h2>Copy this prompt</h2><textarea readonly></textarea><button class="ghost" data-close>Close</button></dialog>'''
+# Priority order is also the deterministic tie-break for the most frequent cause.
+REWORK_CAUSES = (
+    ('missing_verification', 'missing verification', 5),
+    ('wrong_context', 'missing context', 6),
+    ('misunderstood_goal', 'unclear goal', 2),
+    ('hallucinated_fact', 'unverified facts', 4),
+    ('wrong_tone_format', 'wrong tone or format', 6),
+    ('tool_or_env_error', 'tool or setup error', 3),
+)
+
+
+def top_rework_cause(profile):
+    if not profile or not profile['classified_sent_back']:
+        return None
+    key, label, tip = max(REWORK_CAUSES, key=lambda row: profile['causes'][row[0]]['count'])
+    count = profile['causes'][key]['count']
+    return (label, count, tip) if count > 0 else None
+
+
+def deck_insight(streams, profile, cause):
+    if not streams and cause is None:
+        return ''
+    parts = []
+    if streams:
+        parts.append(f'Detected {f(streams)} {pl(streams, "work stream")}')
+    if cause:
+        label, count, _ = cause
+        summary = f'top rework cause: {label} ({f(count)} {pl(count, "time")})'
+        parts.append(summary if streams else summary.capitalize())
+        loops = sum(profile['loop_depth'][key]['tasks'] for key in ('d2', 'd3plus'))
+        if streams or loops:
+            parts.append(f'{f(loops)} {pl(loops, "task")} hit 2+ rework loops')
+    elif profile and profile['total_sent_back'] == 0:
+        parts.append('0 rework loops recorded in this window')
+    elif profile and profile['total_sent_back'] > 0:
+        sent = profile['total_sent_back']
+        parts.append(f'{f(sent)} sent-back {pl(sent, "turn")} recorded')
+    else:
+        parts[0] += ' in this window'
+    return '<p class="deck-insight" data-deck-insight>' + ' · '.join(parts) + '.</p>'
+
+
+def retention(a, active, tasks):
+    if active:
+        count = f' · {f(tasks)} {pl(tasks, "task")} tracked' if tasks else ''
+        return f'<section class="back bt-retention" data-bt-retention="active"><div class="w"><p>Free /bt skill active{count} — run another <a href="https://8hats.ai/checkup">Checkup</a> in 14 days to compare before → after.</p></div></section>'
+    harness = a.get('primary_harness')
+    label, command = {
+        'Claude Code': ('Claude Code', 'claude plugin install business-task-telemetry --marketplace 8hats/marketplace'),
+        'Codex': ('Codex', 'codex plugin marketplace add 8hats/marketplace && codex plugin add business-task-telemetry@8hats'),
+    }.get(harness, ('Other harnesses', 'npx skills add 8hats/marketplace --skill bt'))
+    return f'''<section class="back bt-retention" data-bt-retention="install"><div class="w"><h2>See which real tasks finish — and which stall — on your next Checkup</h2><p>Install the free local /bt skill (30 sec, no sign-in). Tag tasks in 1 click — task names and code never leave your machine.</p><div class="bt-cmd-row"><span class="bt-harness">{label}</span><code id="bt-install-cmd">{html.escape(command)}</code><button type="button" class="ghost" data-copy-cmd="bt-install-cmd">Copy command</button><span class="bt-copy-status" role="status" aria-live="polite"></span><a href="https://github.com/8hats/marketplace/tree/main/plugins/business-task-telemetry" target="_blank" rel="noopener noreferrer">View /bt skill on GitHub (MIT) →</a></div></div></section>'''
+
+
 def short(a,slot='',local=False):
     link=html.escape(a['href']);to=lambda part:link+part if link=='detailed.html' or link[0]=='/' and '#' not in link else link
-    d=a['driver'];tip=TIPS[5]
+    profile = a.get('au_rework_profile')
+    cause = top_rework_cause(profile)
+    streams = len((a.get('au_work_slices') or {}).get('slices', []))
+    outcomes = a.get('au_task_outcomes')
+    active = bool(outcomes and outcomes['assigned_sessions'] > 0)
+    tasks = len(outcomes['tasks']) if active else 0
+    tip_index = cause[2] if cause else 5
+    d=a['driver'];tip=TIPS[tip_index]
+    if active:
+        task_text = f'{f(tasks)} tracked {pl(tasks, "task")}' if tasks else 'tracked tasks'
+        mask, title, description = '•• / •• / ••', 'Task outcomes', f'Shipped · edited by hand · dropped across your {task_text} — see which tasks stall.'
+    else:
+        stream_text = f'{f(streams)} {pl(streams, "work stream")}' if streams else 'work streams'
+        mask, title, description = '••', 'Work streams', f'Which of your {stream_text} burned the most rework?'
     drv=f'''<section class="drv" id="driver"><div class="w two side"><div><p class="kick">What kind of AI driver are you?</p><h2 class="xl">{d['title']}</h2><p class="big">{d['teaser']}</p><a href="{to('#driver')}">See your driving style in the detailed report →</a></div>{im('r-'+d['key'],ALT['r-'+d['key']],'shot')}</div></section>''' if d else ''
-    return H(a['ex'],'Short',a['share'],local)+'<main id="summary">'+lead(a,0)+deck(a)+drv+invite(a)+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what your AI did after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
-<div class="locks"><div><span class="lk">{LOCK}<span aria-hidden="true">••• %</span></span><h3>Parallel work</h3><p>How often did several chats work in the same minute?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">•• min</span></span><h3>Autonomy</h3><p>How long did AI keep going after you wrote?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">••{'' if a['claims'] is None else ' / '+f(a['claims'])}</span></span><h3>Evidence</h3><p>How many “done” messages came without supporting evidence?</p></div></div></div></section>
-{slot}<section class="one"><div class="w"><div class="onep">{im('p-5','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip5">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip5">Copy prompt</button><a href="{to('#prompts')}">Get 7 more prompts in the detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+BACK+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
+    return H(a['ex'],'Short',a['share'],local)+'<main id="summary">'+lead(a,0)+deck(a,deck_insight(streams,profile,cause))+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what your AI did after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
+<div class="locks"><div><span class="lk">{LOCK}<span aria-hidden="true">••{'' if a['claims'] is None else ' / '+f(a['claims'])}</span></span><h3>Unverified “done”</h3><p>How many “done” messages came without supporting evidence?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">•• %</span></span><h3>Rework &amp; 6 causes</h3><p>Why did AI get sent back, and how deep were the fix loops?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">{mask}</span></span><h3>{title}</h3><p>{description}</p></div></div></div></section>
+{slot}<section class="one"><div class="w"><div class="onep">{im(f'p-{tip_index}','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip{tip_index}">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip{tip_index}">Copy prompt</button><span class="prompt-copy-status" role="status" aria-live="polite"></span><a href="{to('#prompts')}">Get more prompts tailored to your rework causes in the detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+retention(a,active,tasks)+drv+invite(a)+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
 PAGES=9 # printed pages of the complete detailed report; shoot.js checks the same number. The output section continues the page of the work section
 PH=lambda a,n,t=None:f'<div class="ph">8Hats AI Executive Checkup<span>{t or ("Sample · Illustrative data" if a["ex"] else "Detailed report")} · {n+1} / {PAGES}</span></div>'
 def sec(a,id,n,title,sub,pic,alt,h,p,body):
