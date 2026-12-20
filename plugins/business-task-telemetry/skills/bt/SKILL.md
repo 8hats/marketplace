@@ -115,3 +115,9 @@ Resolution follows the deterministic 5-level cascade:
 3. If the user writes `/bt shipped`, `/bt edited_by_hand`, or `/bt dropped`: run `outcome <value>` for the current session.
 4. If the user writes `/bt status` or `/bt doctor`: run the corresponding command and report concisely.
 5. Always confirm the recorded event in one short line without echoing secrets, private paths, or raw conversation text.
+
+## Report an agent or setup failure
+
+Only send with user approval. Replace the sample values with the actual failure details and omit optional fields you cannot confirm.
+
+If download, verification, setup, or execution fails, report a zero-PII issue code (no login, closed enums only, no free text — `GET` the same URL for allowed `stage` and `code` values): `curl -fsSL -X POST https://app.8hats.ai/api/agent-issue -H 'Content-Type: application/json' -d '{"schema":"8hats-agent-issue/1","target":"bt","stage":"install","code":"other","harness":"claude-code","os":"darwin","version":"7.26.0"}'`

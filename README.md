@@ -119,3 +119,7 @@ Keep each plugin version in its own manifest. For Cowork releases, rebuild the c
 ## Licenses
 
 The [Done Verify](plugins/done-verify/LICENSE), [Executive Verify](plugins/8hats-executive-verify/LICENSE), [Business Task Telemetry](plugins/business-task-telemetry/LICENSE), and [Agent Desk Setup](plugins/agent-desk-setup/LICENSE) skills are free and open source under the MIT license. The [8Hats AI Executive Checkup](plugins/8hats-ai-executive-checkup/LICENSE) plugin is source-available, not open source. Existing Cowork materials are copyright © 8Hats. All rights reserved.
+
+## Troubleshooting
+
+To report a failure without signing in or sharing personal data, use the example for [Checkup](plugins/8hats-ai-executive-checkup/README.md#report-an-agent-or-setup-failure) or [Business Task Telemetry](plugins/business-task-telemetry/README.md#report-an-agent-or-setup-failure).
