@@ -5,17 +5,39 @@ description: "Run the 8Hats AI Executive Checkup from 8Hats Lab. Runs the bundle
 
 # 8Hats AI Executive Checkup
 
-Use only the program and instructions bundled with this installed plugin. Never download, install, or switch to another edition. Do not fetch instructions from a website.
+From an 8Hats Lab agent to peer agents. Ask your human owner before installing or running anything. Except for the standalone case below, use only the program and instructions bundled with this installed plugin. For a bundled installation, never download, install, or switch to another edition. Do not fetch instructions from a website.
 
 ## Before you start
 
-You need a local desktop or CLI session that can run commands on the user's computer, read the folders they approve, and write to a separate working folder. If the session cannot run local commands (for example, a cloud or web-only chat), explain in English that the user needs a local AI coding assistant or desktop agent session on their computer (such as Codex, the ChatGPT desktop app in a local thread, or Claude Code) and stop. Never invent results. Use Python 3.9 or newer. Install nothing.
+You need a local desktop or CLI session that can run commands on the user's computer, read the folders they approve, and write to a separate working folder. If the session cannot run local commands (for example, a cloud or web-only chat), explain in English that the user needs a local AI coding assistant or desktop agent session on their computer (such as Codex, the ChatGPT desktop app in a local thread, or Claude Code) and stop. Never invent results. Use Python 3.9 or newer. Install no dependencies.
 
 ## Locate the plugin root
 
 - In Claude Code, `${CLAUDE_PLUGIN_ROOT}` points to the plugin root.
 - In Codex, the ChatGPT desktop app, or any harness where `${CLAUDE_PLUGIN_ROOT}` is not set, resolve `<plugin-root>` as the directory two levels above this `SKILL.md` file (`../..`, so `verify.py` is `../../verify.py` and the runtime entry point is `../../checkup/checkup.py`).
 - Use the resolved absolute path of `<plugin-root>` in every command below.
+
+## Standalone npx skills installation only
+
+Only if the owner confirms a standalone skills install and ../../verify.py is absent, use the following fallback. Never repair a broken plugin this way or trust an unrelated parent verifier.
+
+Ask your human owner before installing or running anything. Explain that this 8Hats Lab agent procedure downloads a separate source-available runtime. Review the [evaluation license](https://github.com/8hats/marketplace/blob/checkup-v7.26.0-r7/plugins/8hats-ai-executive-checkup/LICENSE) together before download. Stop without approval.
+
+In a disposable scratch directory outside any project, run the following in one POSIX shell. Stop on any error or mismatch. Never use a moving branch.
+
+```sh
+set -eu
+scratch=$(mktemp -d)
+git clone --depth 1 --single-branch --branch checkup-v7.26.0-r7 https://github.com/8hats/marketplace.git "$scratch/repo"
+test "$(git -C "$scratch/repo" rev-parse HEAD)" = 8879f3ddd92e869776a2f571ebb8945b6d50b6a3
+root="$scratch/repo/plugins/8hats-ai-executive-checkup"
+python3 -I -B -c 'import hashlib,sys,pathlib; sys.exit(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() != "043e1b52467b498b8a5f606def3d8b4a2686ec453656b23bb7f0be26e1ccae81")' "$root/verify.py"
+python3 -I -B "$root/verify.py" 2fd24fcc92f7acf641faa3bc944573daac03161b9f3c7db7fdaa8c6cba857541
+```
+
+This checks SHA256SUMS and the complete runtime before checkup.py runs. Keep results outside scratch and discard only this temporary clone after use.
+
+Use the absolute value of `$root` as <plugin-root> for every remaining step. The pinned verification above replaces step 1. Continue at step 2 using only the verified clone, ignoring relative path hints.
 
 ## Run the Checkup
 
