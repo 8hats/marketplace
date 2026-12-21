@@ -1,0 +1,10 @@
+{
+  "name": "8hats-checkup",
+  "version": "1.0.1",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "8hats-checkup": {
+      "httpUrl": "https://app.8hats.ai/mcp"
+    }
+  }
+}

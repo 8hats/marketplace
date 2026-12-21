@@ -1,0 +1,15 @@
+{
+  "name": "8hats-checkup",
+  "displayName": "8Hats Checkup",
+  "description": "Compare active days and session counts across saved 8Hats Checkup reports and check anonymous benchmark enrollment.",
+  "version": "1.0.1",
+  "author": { "name": "8Hats Lab", "url": "https://8hats.ai" },
+  "homepage": "https://8hats.ai/checkup",
+  "repository": "https://github.com/8hats/marketplace",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Compare my two latest Checkup reports.",
+    "How many sessions did my last Checkup record?",
+    "Am I enrolled in the anonymous benchmark?"
+  ]
+}
