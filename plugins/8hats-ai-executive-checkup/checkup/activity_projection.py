@@ -1,4 +1,4 @@
-"""Current Stage 1 readings. Only project() returns a report-safe aggregate."""
+"""Current Stage 1 readings. Projection returns report-safe aggregates only."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -260,11 +260,15 @@ def attach(pkg, state, labels):
             return
         snapshot = _Snapshot(**{**saved, 'groups': groups})
         reviewed = {item['id']: labels[item['id']] for item in state['items'] if item['id'] in labels}
-        block = project(snapshot, reviewed)
+        block, all_tasks = _project(snapshot, reviewed)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         return  # a damaged optional snapshot supplies no reading
     if block is not None:
         pkg['agent_activity_v2'] = block
+        if block['jobs'] is not None:
+            pkg['all_tasks_v1'] = all_tasks
+        else:
+            pkg.pop('all_tasks_v1', None)
 
 
 def _review(unit, labels, multiplicity):
@@ -282,6 +286,7 @@ def _review(unit, labels, multiplicity):
 
 def _jobs(snapshot, labels):
     counts = BusinessJobs()
+    all_tasks = BusinessJobs()
     keys = Counter(unit.key for _, units in snapshot.groups for unit in units if unit.key is not None)
     eligible, labelled = sum(keys.values()) + snapshot.omitted, 0
     gap = snapshot.job_gap or bool(snapshot.omitted)
@@ -297,6 +302,9 @@ def _jobs(snapshot, labels):
                       else classify_domain(group, evidence=evidence))
             if domain == 'business' or (domain is None and root is not None and anchor is not None):
                 counts.observe(root, anchor, claims, accepted)
+            # Use the same reviewed group and canonical anchor across every task domain.
+            if group:
+                all_tasks.observe(root, anchor, claims)
 
         for unit in units:
             label = _review(unit, labels, keys)
@@ -318,6 +326,7 @@ def _jobs(snapshot, labels):
                         group.append({'domain': label['prev_domain']})
                 else:
                     gap = True
+                    all_tasks.observe(None, None, 1)
                     # A new opener's own domain cannot classify the orphan.
                     previous = {'domain': label['prev_domain']} if 'prev_domain' in label else None
                     context = [previous] if previous is not None else ([label] if unit.terminal or (person and not opens) else [])
@@ -341,19 +350,54 @@ def _jobs(snapshot, labels):
             accepted |= label['kind'] == 'accept'
         close()
     if (eligible and not labelled) or (not eligible and snapshot.activity is None):
-        return None, 'unavailable'
+        return None, 'unavailable', None
     if not eligible and snapshot.activity is not None and snapshot.activity['agent_minutes']:
         # A child-only or structural reading cannot establish a complete absence of jobs.
         gap = True
     result = dict(counts.counts(), eligible_items=eligible, labelled_items=labelled,
                   jobs_sampled=labelled < eligible)
-    return result, 'partial' if gap or counts.unresolved else 'complete'
+    coverage = 'partial' if gap or counts.unresolved else 'complete'
+    return result, coverage, _all_tasks_value(all_tasks, coverage)
+
+
+def valid_all_tasks(tasks, parent):
+    """Validate the closed aggregate after validating its activity parent."""
+    fields = ('checked_tasks', 'claimed_tasks', 'claim_messages', 'unresolved_claims')
+    if not parent or parent['jobs'] is None or type(tasks) is not dict or tasks.keys() != {*fields, 'coverage'}:
+        return False
+    if not all(_count(tasks[k]) for k in fields) or tasks['coverage'] not in ('complete', 'partial'):
+        return False
+    if tasks['coverage'] == 'complete' and (tasks['unresolved_claims'] or parent['jobs_coverage'] != 'complete'):
+        return False
+    resolved = tasks['claim_messages'] - tasks['unresolved_claims']
+    claimed = tasks['claimed_tasks']
+    return claimed <= min(tasks['checked_tasks'], resolved) and bool(claimed) == (resolved > 0)
+
+
+def _all_tasks_value(counts, parent_coverage):
+    """Closed owner-only sibling; every count comes from validated ephemeral evidence."""
+    checked, claimed = len(counts.checked), len(counts.claimed)
+    messages, unresolved = counts.claims, counts.unresolved
+    if not all(_count(n) for n in (checked, claimed, messages, unresolved)):
+        return None
+    resolved = messages - unresolved
+    if claimed > min(checked, resolved) or bool(claimed) != (resolved > 0):
+        return None
+    coverage = 'complete' if parent_coverage == 'complete' and not unresolved else 'partial'
+    return dict(checked_tasks=checked, claimed_tasks=claimed, claim_messages=messages,
+                unresolved_claims=unresolved, coverage=coverage)
 
 
 def project(snapshot, labels):
-    """Build only the optional value after batch validation. No persistence or transport."""
+    """Preserve the existing agent_activity_v2 projection for callers."""
+    block, _ = _project(snapshot, labels)
+    return block
+
+
+def _project(snapshot, labels):
+    """Build both optional values after batch validation. No persistence or transport."""
     if snapshot is None:
-        return None
+        return None, None
     a = snapshot.activity.copy() if snapshot.activity is not None else None
     ac = 'unavailable' if a is None else 'partial' if snapshot.partial else 'complete'
     cc = 'unavailable'
@@ -364,9 +408,9 @@ def project(snapshot, labels):
             cc = 'partial'
         else:
             a['peak_user_chats'] = None
-    jobs, jc = _jobs(snapshot, labels or {})
+    jobs, jc, all_tasks = _jobs(snapshot, labels or {})
     readers = [READERS[p] for p in snapshot.readers]
     scope_rev = SCOPE_V2 if 'antigravity' in readers else SCOPE
     block = dict(method_rev=METHOD, scope_rev=scope_rev, readers=readers,
                  window_days=14, activity=a, activity_coverage=ac, chat_coverage=cc, jobs=jobs, jobs_coverage=jc)
-    return block if valid(block, minute_limit=snapshot.minute_limit) else None
+    return (block, all_tasks) if valid(block, minute_limit=snapshot.minute_limit) else (None, None)

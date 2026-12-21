@@ -106,7 +106,7 @@ UNSURE_Q = ('The upload may have reached your 8Hats account. Please check Report
             'we are done; if not, shall I try again?')       # an upload whose outcome is unknown
 UNSURE_SENT = ('The checked results file may already be in your 8Hats account: check Reports ('
                + MINE + ') before you try uploading again.')
-OPENING_SAY = ('**Your AI setup is entering the 8Hats Pit Lane.**\n\nEveryone has the same AI engines (Claude, Codex, Gemini). What makes the difference is the **pit-lane setup**: standing rules, clear instructions, proof checks and telemetry. The Checkup runs **locally on this computer**: 8Hats receives nothing unless you choose to share your numbers at the end.\n\n**Your visual report in a few minutes:**\n- **Three readings**: AI agents active in your busiest minute, daily AI agent time and business jobs AI reported completing;\n- **One prompt to try**, ready to copy-paste;\n- **Optional upload to your 8Hats account → Reports** (nothing is sent unless you say yes; benchmark participation and visibility are separate choices).')
+OPENING_SAY = ('**Your AI setup is entering the 8Hats Pit Lane.**\n\nEveryone has the same AI engines (Claude, Codex, Gemini). What makes the difference is the **pit-lane setup**: standing rules, clear instructions, proof checks and telemetry. The Checkup runs **locally on this computer**: 8Hats receives nothing unless you choose to share your numbers at the end.\n\n**Your visual report in a few minutes:**\n- **Three readings**: AI agents active in your busiest minute, daily AI agent time and tasks AI reported completing across all types of work;\n- **One prompt to try**, ready to copy-paste;\n- **Optional upload to your 8Hats account → Reports** (nothing is sent unless you say yes; benchmark participation and visibility are separate choices).')
 OPENING_IMAGE = 'pit-lane-checkup.jpg'      # shipped in every edition
 OPENING_FILE = 'opening-shown.json'   # in the work folder: the opening was printed for this run (= flow.OPENING_FILE)
 OPENING_ASK_LEAD = (
@@ -269,11 +269,11 @@ PASEO_AUTHORS = {
 }
 
 CONSENT_CONTEXT = {
-    'en': 'Counting runs locally. The AI model in this session reads short excerpts from whichever of the two histories are available to label your work. Nothing leaves this computer for 8Hats during labelling. The excerpts become part of this session. Working copies are removed when the report is ready.',
+    'en': 'Counting runs locally. The AI model in this session reads short excerpts from whichever of the two histories are available to label your work. Nothing is sent to 8Hats during labelling. You can say “stop” at any time. The excerpts become part of this session. Working copies are removed when the report is ready.',
 }
 
 MIXED_CONSENT_CONTEXT = {
-    'en': 'Counting runs locally. To label your work, the AI model in this session reads short excerpts from both histories, including your messages and the other AI assistant’s replies. Nothing leaves this computer for 8Hats during labelling. The excerpts become part of this session. Working copies are removed when the report is ready.',
+    'en': 'Counting runs locally. To label your work, the AI model in this session reads short excerpts from both histories, including your messages and the other AI assistant’s replies. Nothing is sent to 8Hats during labelling. You can say “stop” at any time. The excerpts become part of this session. Working copies are removed when the report is ready.',
 }
 MIXED_LABELLED = {
     'en': 'During labelling, the AI model in this session read excerpts from both histories, including the other AI assistant’s replies. These excerpts became part of this session. Working copies were deleted when the report was ready.',
@@ -987,6 +987,13 @@ def source_scope(a, work, out):
             (work / 'state.json').exists() or (out / 'report.html').exists()):
         return None
     with_opening = opening_due(work, out)
+    # A native Claude question can hide the preceding message. Withhold the folder
+    # question (and its answer commands) until the assistant records delivery.
+    desktop = (os.environ.get('CLAUDE_CODE_ENTRYPOINT') == 'claude-desktop' and
+               not any(os.environ.get(k) for k in flow.CODEX_ENV))
+    interactive = not flow.sdk_host() and (desktop or flow.detect_agent() == 'claude')
+    if with_opening and (getattr(a, 'separate_opening', False) or interactive):
+        sys.exit(print_opening(a, same_command=True))
     work_r, out_r = work.resolve(), out.resolve()
     opening = opening_step(False, work_r, out_r, combined=True) if with_opening else None
     work.mkdir(parents=True, exist_ok=True)
@@ -994,11 +1001,14 @@ def source_scope(a, work, out):
         shown = flow._try_json(work / OPENING_FILE) if (work / OPENING_FILE).is_file() else None
         if not isinstance(shown, dict):
             flow._write_private(work / OPENING_FILE, {'at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')})
+    # Keep the short introduction in the first native dialog even if the client
+    # collapses earlier messages. Never repeat it on folder edits.
+    lead = with_opening or (not isinstance(doc, dict) and opening_sent(work))
     if not isinstance(doc, dict):
         doc = sources.discover(Path.home())
         flow._write_private(path, doc)
     options = {'yes': 'Yes, continue', 'add': 'Add folders', 'exclude': 'Exclude folders', 'no': 'Stop'}
-    q_text = (OPENING_ASK_LEAD + '\n\n' + sources.question(doc)) if with_opening else sources.question(doc)
+    q_text = (OPENING_ASK_LEAD + '\n\n' + sources.question(doc)) if lead else sources.question(doc)
     ask = _ask(work_r, out_r, 'sources', q_text, options)
     for choice in ask['options']:
         action = choice['value']

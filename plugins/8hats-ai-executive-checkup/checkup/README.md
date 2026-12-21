@@ -16,7 +16,7 @@ The AI agent estimates the time after counting and reports whether the browser o
 
 ## Read the report
 
-Your local report shows three readings from the confirmed Claude Code, Codex and Antigravity readers and their linked workers. The report identifies which readers were included. You can see how many AI agents were active in your busiest minute, daily AI agent time and how many business jobs AI reported completing. Each job counts once. A completion claim alone does not prove the work was done.
+Your local report shows three readings from the confirmed Claude Code, Codex and Antigravity readers and their linked workers. The report identifies which readers were included. You can see how many AI agents were active in your busiest minute, daily AI agent time and how many tasks AI reported completing across all types of work. Each top-level task counts once. Business tasks are shown separately when available. A completion claim alone does not prove the work was done.
 
 “Not measured” means Checkup could not calculate that reading. It does not mean zero.
 
@@ -59,7 +59,7 @@ Uploading saves your checked results file to your 8Hats account → Reports so y
 
 When available, the preview also lists anonymized session and task counts and durations, subscription utilization and estimated API costs, and activity and tool-use statistics. These fields contain no message text, code, file paths, or secrets.
 
-The optional activity counts cover local reporting only: the legacy `observed_activity_v1` counts are computed locally; this build never uploads them. When available, `agent_activity_v2` carries the scoped AI activity and reported business-job counts. Review the exact upload preview and approve the file before sending it.
+The optional activity counts cover local reporting only: the legacy `observed_activity_v1` counts are computed locally; this build never uploads them. When available, `agent_activity_v2` carries the scoped AI activity and reported business-job counts. When available, `all_tasks_v1` includes reviewed and reported-complete task counts across all domains, completion message counts, unresolved claims and coverage. Review the exact upload preview and approve the file before sending it.
 
 For integration testing only, `python3 checkup.py share-v3 --preview` prints the aggregate-only v3 result to stdout. It never replaces the upload file or sends data. This test format is not accepted by the upload command.
 
@@ -68,7 +68,8 @@ For integration testing only, `python3 checkup.py share-v3 --preview` prints the
 - `pit-lane-checkup.jpg` — the Pit Lane infographic shown at the start of the Checkup.
 
 - This `README.md` and the AI agent instructions `AGENT-INSTRUCTIONS.md`.
-- The Checkup and run scripts `checkup.py` (the command your AI agent runs), `diagnose.py`, `readers/` (pluggable history reader adapters), `registry_loader.py`, `registry.json`, `history_sources.py`, `measurement_window.py`, `agent_activity.py`, `paseo_author.py`, `paseo_timeline.py`, `kimi_history.py`, `flow.py`, `steps.py`, `setup_profile.py`, `device_key.py`, `run_report.py`, `support_matrix.py`, `setup_allowlist.json`, `raw_skeleton.py`, `benchmark_daily.py` and `benchmark-daily-v1.schema.json`.
+- The Git checkout launch helper `git_launch.py`.
+- The Checkup and run scripts `checkup.py` (the command your AI agent runs), `diagnose.py`, `readers/` (pluggable history reader adapters), `registry_loader.py`, `registry.json`, `history_sources.py`, `measurement_window.py`, `agent_activity.py`, `paseo_author.py`, `paseo_timeline.py`, `kimi_history.py`, `flow.py`, `steps.py`, `setup_profile.py`, `device_key.py`, `run_report.py`, `support_matrix.py`, `setup_allowlist.json`, `schema_flow.py`, `harness_schema.py`, `raw_skeleton.py`, `benchmark_daily.py` and `benchmark-daily-v1.schema.json`.
 - The labelling instructions `CLASSIFY.md` and control messages `gold.json`.
 - The report renderer, styles and font license `report.py`, `design-tokens.css`, `report-fonts.css` and `OFL.txt`.
 - The A-team history, result file and report code `au_domain.py`, `au_audit.py`, `au_review.py`, `au_dials_v2.py`, `au_signs.py`, `au_metrics.py`, `au_trace.py`, `au_share.py`, `au_run.py`, `au_report.py`, `au_report_v2.py` and `au_report_engine.py`.
@@ -76,6 +77,7 @@ For integration testing only, `python3 checkup.py share-v3 --preview` prints the
 - The aggregate activity counts per request `input_activity.py` and their numeric schema `input-activity-v1.schema.json`.
 - The local report builder `basic_report_data.py` and its `checkup-report/` templates.
 - The optional observed activity counts `observed_activity.py` (computed locally; this build never sends them).
+- The short practice exercise `practice.py` and `practice_a1.txt`.
 - The AI driver type `driver_type.py` and its fixed wording `driver-copy.json` and `driver-card-lines.json` (local only, never sent).
 - The split of active AI agent minutes by LLM provider `provider_minutes.py` (valid aggregate included in the optional results preview).
 - Local task-report aggregates from `level1_telemetry.py`, `au_work_slices.py`, `au_rework_profile.py`, `au_task_outcomes.py`, with local model/harness detail from `raw_telemetry.py`. Valid task aggregates and bounded public identifier counts may be included in the results preview; private local names and detail maps stay on this computer.

@@ -646,7 +646,7 @@ _DIAL_TELEMETRY_FIELDS = ('domain_slices', 'ateam_v2_dials', 'benchmark_daily')
 # 7.24: binding (checkup-binding-2) is a closed schema of enums and a 64-hex fingerprint; it is validated, not screened.
 # input_activity_v1 (rev 1): optional closed numeric block, validated by input_activity.valid (Cabinet: input-activity.ts).
 TELEMETRY_FIELDS = ('raw_skeleton_v1', 'subscription_usage', 'extended_telemetry', *_DIAL_TELEMETRY_FIELDS, 'binding', 'input_activity_v1',
-                    'observed_activity_v1', 'practice_v1', 'agent_activity_v2')
+                    'observed_activity_v1', 'practice_v1', 'agent_activity_v2', 'all_tasks_v1')
 # observed_activity_v1 (rev 1): optional, in the upload only after its own scoped consent (observed_activity.set_choice);
 # validated against input_activity_v1 and domain_slices of the same file.
 # practice_v1 (rev 1): optional closed block of practice A1 counts, validated by practice.valid; no answer text.
@@ -999,6 +999,12 @@ def _telemetry_problems(obj):
             return ['unsupported AI activity']
         if not activity_valid(obj['agent_activity_v2']):
             return ['invalid AI activity counts or coverage']
+    if 'all_tasks_v1' in obj:
+        if 'agent_activity_v2' not in obj:
+            return ['invalid all-task parent']
+        from activity_projection import valid_all_tasks
+        if not valid_all_tasks(obj['all_tasks_v1'], obj['agent_activity_v2']):
+            return ['invalid all-task counts or coverage']
     if 'input_activity_v1' in obj:
         try:
             from input_activity import valid
@@ -1153,6 +1159,12 @@ def _telemetry_summary(obj, lang='en'):
                       'messages, unresolved claims, eligible and labelled items and review coverage.',
                       'No messages, identifiers or file paths are included in these counts. '
                       'If the file changes, review the new preview and approve it again.'])
+    if 'all_tasks_v1' in obj:
+        tasks = obj['all_tasks_v1']
+        message_unit = 'message' if tasks['claim_messages'] == 1 else 'messages'
+        lines.append(f"All task types ({tasks['coverage']} coverage): {tasks['checked_tasks']} checked, "
+                     f"{tasks['claimed_tasks']} reported complete, {tasks['claim_messages']} completion {message_unit}, "
+                     f"{tasks['unresolved_claims']} unresolved. Only counts and coverage are included.")
     return lines + observed
 
 

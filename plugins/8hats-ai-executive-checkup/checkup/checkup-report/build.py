@@ -111,8 +111,11 @@ def short_page(x, slot='', head='', script='', *, local_profile=False, task_summ
         business, total, claims, drift = task_summary
         if all(type(n) is int and n >= 0 for n in (business, total, claims)) and 0 < business <= total and type(drift) is bool:
             a['task_summary'] = task_summary
+            # Preserve the approved local legacy estimate only when no new sibling was supplied.
+            if 'all_tasks_v1' not in x:
+                a.pop('all_tasks_v1', None)
     body, styles = local_art(render.short(a, slot, local=True))
-    return page('8Hats AI Executive Checkup · short', body, render.card(a), head + styles, script), a
+    return page('8Hats AI Executive Checkup · short', body, render.local_card(a) or render.card(a), head + styles, script), a
 
 
 def shoot(*args):
