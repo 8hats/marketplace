@@ -26,6 +26,35 @@ RELAY = re.compile(r'^\s*<[a-z-]+-message\b')
 DOMAIN_RULE_VERSION = 'vcs-v1'
 
 
+# Only an explicit, nonempty task header. The broader topic heuristic is
+# for estimates and cannot establish a boundary in reviewed work.
+_TASK_HEADER = re.compile(r'^\s*(?:new task|new request|separate task)\s*:\s*\S', re.I)
+
+
+def resolve_turns(staged, items, labels):
+    """Apply structural evidence to reviewed rows only, after scoring controls."""
+    resolved = labels.copy()
+    counts = Counter(item['id'] for item in items)
+    positions = {(item['session'], item.get('event')): item['id'] for item in items}
+    for index, row in enumerate(staged):
+        known = set(row.get('unique_humans', ()))
+        explicit = set(row.get('task_headers', ()))
+        for pos, flags in row.get('turns', {}).items():
+            pos = int(pos)
+            key = flags[0]
+            label = labels.get(key)
+            if (not label or label.get('id') != key or counts[key] != 1
+                    or positions.get((index, pos)) != key):
+                continue
+            # The preceding assistant reply is still scored independently.
+            if flags[-1]:
+                resolved[key] = dict(label, author='agent', kind='other')
+            elif pos in known and not row.get('sdk') and not row.get('unlinked_job_root'):
+                resolved[key] = dict(label, author='person',
+                                     kind='new_task' if pos in explicit else label['kind'])
+    return resolved
+
+
 def provider(value):
     return value if value in FAMILIES else 'other'
 
@@ -57,6 +86,7 @@ def stage(sessions, items, starts, tz):
         human = set(counter.get('benchmark_human', ()))
         slots = by_session[index]
         turns = {}
+        stamps = Counter(stamp.timestamp() for stamp, role, *_ in events if role == 'person')
         for pos, (_, role, text, _) in enumerate(events):
             if role != 'person':
                 continue
@@ -64,6 +94,9 @@ def stage(sessions, items, starts, tz):
             bucket = WORDS[bisect_right((15, 51, 151), words)] if words else 'unknown'
             turns[pos] = [slots.get(pos), bucket, bool(NEW_TOPIC.search(text)), _short_phrase(text) in NUDGES,
                           bool(RELAY.match(text))]
+        confirmed = [pos for pos in turns if events[pos][0].timestamp() in human]
+        unique = [pos for pos in confirmed if stamps[events[pos][0].timestamp()] == 1
+                  and not turns[pos][-1]]
         calls = counter.get('structural_calls', ())
         terminal_event = next((pos for pos in range(len(events) - 1, -1, -1)
                                if events[pos][1] == 'agent' and events[pos][2].strip()), None) if None in slots else None
@@ -73,7 +106,9 @@ def stage(sessions, items, starts, tz):
             'benchmark_first': counter.get('benchmark_first'),
             'benchmark_usage': usage,
             'benchmark_missing_usage': counter.get('benchmark_missing_usage', ()),
-            'confirmed_humans': [pos for pos in turns if events[pos][0].timestamp() in human],
+            'confirmed_humans': confirmed,
+            'unique_humans': unique,
+            'task_headers': [pos for pos in unique if _TASK_HEADER.match(events[pos][2])],
             'ignored': counter.get('structural_ignored', ()), 'calls': calls, 'tokens': tokens, 'total': total,
             'subagent_spawns': sum(kind == 'subagent' for _, (kind, _) in calls),
             'compactions': misc.get('compact', 0), 'permission_denies': misc.get('denials', 0),

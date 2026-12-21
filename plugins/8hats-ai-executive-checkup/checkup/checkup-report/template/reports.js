@@ -3,6 +3,44 @@ $('[data-i]').forEach(e=>{if(e.dataset.i==='card')return;const u=IMG[e.dataset.i
 const pv=id('preview'),img=pv&&pv.querySelector('img');if(!pv)window.cardReady=Promise.resolve('');else{window.cardReady=drawCard(CARD).then(u=>{$('[data-i=card]').forEach(e=>e.src=u);id('download').href=u;return u}).catch(()=>{id('imagehint').textContent='The image could not be drawn in this browser. Open the report in Chrome to get it.'});
 $('[data-share]').forEach(b=>b.onclick=()=>{if(!pv.open)pv.showModal();pv.scrollTop=0})}
 $('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());$('[data-print]').forEach(b=>b.onclick=()=>print());
+const dialog=id('share-card');
+if(dialog&&CARD){
+ const status=id('card-status'),save=id('card-save'),send=id('card-send'),copyImage=id('card-copy');
+ let file;
+ const prepare=async()=>{
+  status.textContent='Preparing your image…';
+  const url=await drawCard(CARD);
+  id('card-art').src=url;
+  save.href=url;
+  save.hidden=false;
+  status.textContent='';
+  const bytes=Uint8Array.from(atob(url.split(',')[1]),ch=>ch.charCodeAt(0));
+  file=new File([bytes],'8Hats-Checkup.png',{type:'image/png'});
+  copyImage.hidden=!(navigator.clipboard?.write&&window.ClipboardItem);
+  send.hidden=!(navigator.share&&navigator.canShare?.({files:[file]}));
+  return url;
+ };
+ let ready;
+ $('[data-card-open]').forEach(button=>{
+  button.hidden=false;
+  button.onclick=()=>{
+   dialog.showModal();
+   dialog.scrollTop=0;
+   if(!ready)ready=prepare().catch(()=>{
+    ready=null;
+    status.textContent=save.hidden?'Open this report in a desktop browser to create your image.':'Use Download PNG to save your card.';
+   });
+  };
+ });
+ send.onclick=async()=>{
+  try{await navigator.share({files:[file]})}
+  catch(e){if(e.name!=='AbortError')status.textContent='Sharing is unavailable. Download the PNG instead.'}
+ };
+ copyImage.onclick=async()=>{
+  try{await navigator.clipboard.write([new ClipboardItem({'image/png':file})]);status.textContent='Image copied.'}
+  catch{status.textContent='Copy is unavailable. Download the PNG instead.'}
+ };
+}
 const copy=async(box,hint,ok)=>{try{await navigator.clipboard.writeText(id(box).value);id(hint).textContent=ok}catch{id(box).focus();id(box).select();id(hint).textContent='Text selected. Use Copy on your device.'}};
 if(pv){id('postcopy').onclick=()=>copy('post','posthint','Post copied. Paste it into LinkedIn.');
 id('imagecopy').onclick=async()=>{try{await navigator.clipboard.write([new ClipboardItem({'image/png':fetch(img.src).then(r=>r.blob())})]);id('imagehint').textContent='Image copied. Paste it into LinkedIn before copying the text.'}catch{id('imagehint').textContent='Image copy is unavailable here. Download the PNG and add it as a photo.'}}}

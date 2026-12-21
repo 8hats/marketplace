@@ -139,6 +139,25 @@ def _compact_session(sess):
     return out
 
 
+def _anonymous_sessions(sessions):
+    """Keep skill-based grouping within this run without persisting add-on names."""
+    rows = [_compact_session(s) for s in sessions]
+    aliases = {}
+    for row in rows:
+        raw = row.pop('skills', None)
+        if not isinstance(raw, (list, tuple, set, dict)):
+            continue
+        codes = {}
+        for key in sorted(k for k in raw if isinstance(k, str) and k.strip()):
+            label = aliases.setdefault(key.strip().lower(), f'Skill {len(aliases)+1:04d}')
+            count = raw[key] if isinstance(raw, dict) else 1
+            codes[label] = codes.get(label, 0) + (count if type(count) is int and count > 0 else 1)
+        if codes:
+            row['skills'] = codes
+            row.setdefault('has_loaded_skill', True)
+    return rows
+
+
 def stage(sessions):
     """Capture Level 1 structural session summaries and raw_models_v1/raw_harnesses_v1 at prepare time."""
     import raw_telemetry
@@ -146,7 +165,7 @@ def stage(sessions):
     sess_list = list(sessions) if sessions else []
     raw_pair = raw_telemetry.collect_raw_telemetry(sess_list)
     return {
-        'sessions': [_compact_session(s) for s in sess_list],
+        'sessions': _anonymous_sessions(sess_list),
         'raw_models_v1': raw_pair.get('raw_models_v1'),
         'raw_harnesses_v1': raw_pair.get('raw_harnesses_v1'),
     }

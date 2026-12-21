@@ -509,10 +509,30 @@ def valid_activity_v2(v):
     return jc != 'complete' or (e is not None and l == e and sampled is False and not r)
 
 
+def valid_all_tasks_v1(tasks, parent):
+    """The optional all-domain measure requires a validated v2 jobs block."""
+    counts = ('checked_tasks', 'claimed_tasks', 'claim_messages', 'unresolved_claims')
+    if not parent or parent['jobs'] is None:
+        return False
+    if type(tasks) is not dict or tasks.keys() != {*counts, 'coverage'}:
+        return False
+    if not all(is_count(tasks[k]) and tasks[k] <= 2**53 - 1 for k in counts):
+        return False
+    if tasks['coverage'] not in ('complete', 'partial'):
+        return False
+    resolved = tasks['claim_messages'] - tasks['unresolved_claims']
+    if tasks['coverage'] == 'complete' and (tasks['unresolved_claims'] or parent['jobs_coverage'] != 'complete'):
+        return False
+    claimed = tasks['claimed_tasks']
+    return claimed <= min(tasks['checked_tasks'], resolved) and (claimed > 0) == (resolved > 0)
+
+
 def parse(x):
     need(isinstance(x, dict), 'an object is expected')
     fields = x.copy()
     v = fields.pop('agent_activity_v2', None)
+    all_tasks_present = 'all_tasks_v1' in fields
+    all_tasks = fields.pop('all_tasks_v1', None)
     telemetry = dict.fromkeys(TASK_TELEMETRY)
     for key, check in zip(TASK_TELEMETRY, (work_slices_block, rework_profile_block, task_outcomes_block)):
         block = fields.pop(key, None)
@@ -523,6 +543,9 @@ def parse(x):
     a.update(driver=None, mult=False, share=False, **telemetry)
     if valid_activity_v2(v):
         a['agent_activity_v2'] = v
+    parent = a.get('agent_activity_v2')
+    if all_tasks_present or (parent is not None and parent['jobs'] is None):
+        a['all_tasks_v1'] = all_tasks if valid_all_tasks_v1(all_tasks, parent) else None
     names = fields.get('harnesses', {}).get('names', [])
     if names:
         a['primary_harness'] = names[0] if names[0] in HARNESSES else None

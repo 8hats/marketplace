@@ -10,10 +10,11 @@ const put=(t,x,y,s,w,ls,lh,col,right,max)=>{let z=s;while(max&&wide(t,z,w,ls)>ma
 if(spaced)g.fillText(t,x,base);else for(const ch of t){g.fillText(ch,x,base);x+=g.measureText(ch).width+ls*z}};
 const ink='#1C1C1A',n=1.255;box(0,1500,'#EAF0F2');
 put('I took the 8Hats AI Executive Checkup',60,40,40,800,-.02,n,ink);{const h=200*logo.height/logo.width;g.drawImage(logo,940,40+(50.2-h)/2,200,h)}
-const head=(d.sample?43.65:0)+(d.title?88.2:0),top=Math.round(1393.8-(42+head+28+132+8+111.36+44)),y0=124;
+const scope=d.sample?'Illustrative data':d.partial?'Based on available history from supported tools':d.partial===false?'Supported tools only':'';
+const head=(scope?43.65:0)+(d.title?88.2:0),top=Math.round(1393.8-(42+head+28+132+8+111.36+44)),y0=124;
 {const h=top-y0,s=Math.max(1200/pic.width,h/pic.height),w=1200/s,k=h/s;g.drawImage(pic,(pic.width-w)*.08,(pic.height-k)/2,w,k,0,y0,1200,h)}
 box(top,1394-top,'#00695E');let y=top+42;
-if(d.sample){put('Illustrative data',60,y,30,800,0,n,'#C7E2D8');y+=43.65}
+if(scope){put(scope,60,y,30,800,0,n,'#C7E2D8');y+=43.65}
 if(d.title){put(d.title,60,y,84,900,-.04,1.05,'#fff',0,1082);y+=88.2}
 y+=28;let L=48,W;const size=()=>W=d.numbers.map(([,a,b])=>Math.max(wide(a,L,800,-.015),wide(b,L,800,-.015)));size();while(L>36&&W.length>2&&1080-W[0]-W[1]-W[2]<52){L-=1;size()}
 const gap=W.length<3?90:(1080-W[0]-W[1]-W[2])/2;let x=60;d.numbers.forEach(([v,a,b],i)=>{put(v,x,y,132,900,-.055,1,'#fff',0,W[i]+gap-14);put(a,x,y+140+(48-L)*.5,L,800,-.015,1.16,'#fff');put(b,x,y+195.68-(48-L)*.5,L,800,-.015,1.16,'#fff');x+=W[i]+gap});

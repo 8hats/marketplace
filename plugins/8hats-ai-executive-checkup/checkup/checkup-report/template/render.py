@@ -115,7 +115,10 @@ def flags(n,gap=0):
     return f'<div class="tile sand {"gap" if gap else ""}" role="img" aria-label="{N} finish flags, one for each message{f"; {G} of them are marked" if G else ""}"><div class="fl" style="--c:{c};--r:{r}">'+''.join(f'<i class="{"o" if k>=n-gap else ""}">{im("s-flag")}</i>' for k in range(n))+'</div>'+('<em class="per">1 flag = 10 messages</em>' if u>1 else '')+'</div>'
 # Four characters and "min" do not fit the column at full size.
 wide=lambda v,u:f'<span class="mins">{v}{u}</span>' if '>min<' in u and len(v)>3 else lg(v)+u
-def activity_deck(v, insight='', task_summary=None):
+ALL_TASKS_ABSENT = object()
+
+
+def activity_deck(v, insight='', task_summary=None, partial=False, all_tasks=ALL_TASKS_ABSENT):
     from driver import per_day
     a, j = v.get('activity'), v.get('jobs')
     nm = '<span class="nm">Not measured</span>'
@@ -151,12 +154,30 @@ def activity_deck(v, insight='', task_summary=None):
     else:
         rows.extend([('Power · Busiest minute', nm, '', 'Peak AI agent count unavailable.', blank('tar'), chat_note),
                      ('Usage · AI activity', nm, '', 'AI agent time unavailable.', blank('mint'), '')])
-    if j and not j['unique_business_jobs_claimed'] and v['jobs_coverage'] == 'partial':
+    if all_tasks is None:
+        rows.append(('Output · AI reports', nm, '', 'Task count unavailable.', blank('sand'), ''))
+    elif all_tasks is not ALL_TASKS_ABSENT:
+        n = all_tasks['claimed_tasks']
+        value = f(n) if n or all_tasks['coverage'] == 'complete' else nm
+        if value != nm and len(value) > 8:
+            value = f'<span class="all-tasks-long">{value}</span>'
+        notes = []
+        if j and value != nm:
+            business = j['unique_business_jobs_claimed']
+            if business <= n and (business or v['jobs_coverage'] == 'complete'):
+                notes.append(f'<b>{f(business)} business {pl(business, "task")}</b> included.')
+        if all_tasks['coverage'] == 'partial':
+            notes.append('Partial coverage.' if n else 'Partial coverage. No task count confirmed.')
+        if notes:
+            limits[2] = '<p class="cav">' + ' '.join(notes) + '</p>'
+        rows.append(('Output · AI reports', value, '', 'Tasks AI reported completing across all types of work',
+                     im('output-square', '', 'tile sand'), 'Each top-level task counts once. A claim alone does not verify delivery.'))
+    elif j and not j['unique_business_jobs_claimed'] and v['jobs_coverage'] == 'partial':
         rows.append(('Output · AI reports', nm, '', 'Partial coverage. No job claims confirmed.', blank('sand'), ''))
     elif j:
         jobs = j['unique_business_jobs_claimed']
         art = (flags(jobs).replace('message', 'job').replace('done jobs on business tasks', 'claimed jobs')
-               .replace('No “done” jobs', 'No jobs claimed')) if jobs <= 600 else im('r-proof', '', 'tile sand')
+               .replace('No “done” jobs', 'No jobs claimed')) if jobs <= 600 else im('output-square', '', 'tile sand')
         rows.append(('Output · AI reports', f(jobs), '', pl(jobs, 'Business job') + ' AI reported completing', art,
                      'Each top-level job counts once, even if AI reported it several times. A claim alone does not verify delivery.'))
         if v['jobs_coverage'] == 'partial':
@@ -165,8 +186,8 @@ def activity_deck(v, insight='', task_summary=None):
         business, total, claims, drift = task_summary
         why = 'Label consistency dropped.' if drift else 'Unique completions could not be counted.'
         note = f'{why} AI reported completion {f(claims)} {pl(claims, "time")} across business tasks. One task can have several reports.'
-        art = im('r-proof', '', 'tile sand')
-        if v.get('activity_coverage') == 'partial':
+        art = im('output-square', '', 'tile sand')
+        if partial or v.get('activity_coverage') == 'partial':
             limits[2] = '<p class="cav">Based on the available history.</p>'
         rows.append(('Business tasks · Estimate', f(business), '', f'of {f(total)} tasks classified as business', art, note))
     else:
@@ -205,11 +226,12 @@ def deck(a, insight=''):
         names = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
         readers = ' and '.join(names[r] for r in v['readers'])
         scope = f'<p class="w nt">Power, Usage and Output cover {readers} and linked AI agent activity.</p>'
-    return scope + activity_deck(v or {}, insight, a.get('task_summary'))
+    return scope + activity_deck(v or {}, insight, a.get('task_summary'), a.get('partial', False),
+                                 a.get('all_tasks_v1', ALL_TASKS_ABSENT))
 
 
 def deck_rows(R, lim, insight=''):
-    return '<section class="deck w">'+''.join(f'<article class="rd" style="--k:{k}">{t}<div class="rt"><h2>{n}</h2><div class="num">{wide(v,u)}</div><p class="desc">{d}</p>{lim[k]}</div></article>' for k,(n,v,u,d,t,_) in enumerate(R))+''.join(f'<p class="rn" style="--k:{k}"><b class="m">{n.split(" ·")[0]}. </b>{x}</p>' if x else '<p class="rn" style="--k:%d"></p>'%k for k,(n,_,_,_,_,x) in enumerate(R))+insight+'</section>'
+    return '<section class="deck w">'+''.join(f'<article class="rd" style="--k:{k}">{t}<div class="rt"><div class="reading"><h2>{n}</h2><div class="num">{wide(v,u)}</div></div><p class="desc">{d}</p>{lim[k]}</div></article>' for k,(n,v,u,d,t,_) in enumerate(R))+''.join(f'<p class="rn" style="--k:{k}"><b class="m">{n.split(" ·")[0]}. </b>{x}</p>' if x else '<p class="rn" style="--k:%d"></p>'%k for k,(n,_,_,_,_,x) in enumerate(R))+insight+'</section>'
 def invite(a):
     if not a['share']: return ''
     return f'''<section class="inv"><div class="w two"><div class="cardpic"><button data-share aria-label="Preview your card">{im('card','')}</button></div><div><h2>Your card and post are ready</h2><p class="big">{f(a['peak'])} {pl(a['peak'],'chat')} at peak · {a['daily'][0]} {a['daily'][1]} per day{'' if a['claims'] is None else ' · '+f(a['claims'])+' AI completion '+pl(a['claims'],'report')+' on business work'}</p><p>Preview the card and edit your post first. Your full report stays private.</p><button class="li w2" data-share aria-haspopup="dialog">{LI}<span>Share on LinkedIn</span></button></div></div></section>'''
@@ -274,10 +296,82 @@ def retention(a, active, tasks):
         return f'<section class="back bt-retention" data-bt-retention="active"><div class="w"><p>Free /bt skill active{count} — run another <a href="https://8hats.ai/checkup">Checkup</a> in 14 days to compare before → after.</p></div></section>'
     harness = a.get('primary_harness')
     label, command = {
-        'Claude Code': ('Claude Code', 'claude plugin install business-task-telemetry --marketplace 8hats/marketplace'),
+        'Claude Code': ('Claude Code', 'claude plugin marketplace add 8hats/marketplace && claude plugin install business-task-telemetry@8hats'),
         'Codex': ('Codex', 'codex plugin marketplace add 8hats/marketplace && codex plugin add business-task-telemetry@8hats'),
     }.get(harness, ('Other harnesses', 'npx skills add 8hats/marketplace --skill bt'))
-    return f'''<section class="back bt-retention" data-bt-retention="install"><div class="w"><h2>See which real tasks finish — and which stall — on your next Checkup</h2><p>Install the free local /bt skill (30 sec, no sign-in). Tag tasks in 1 click — task names and code never leave your machine.</p><div class="bt-cmd-row"><span class="bt-harness">{label}</span><code id="bt-install-cmd">{html.escape(command)}</code><button type="button" class="ghost" data-copy-cmd="bt-install-cmd">Copy command</button><span class="bt-copy-status" role="status" aria-live="polite"></span><a href="https://github.com/8hats/marketplace/tree/main/plugins/business-task-telemetry" target="_blank" rel="noopener noreferrer">View /bt skill on GitHub (MIT) →</a></div></div></section>'''
+    return f'''<section class="back bt-retention" data-bt-retention="install"><div class="w"><h2>Set up /bt locally</h2><p>If the 8hats marketplace is already configured, run only the install command.</p><div class="bt-cmd-row"><span class="bt-harness">{label}</span><code id="bt-install-cmd">{html.escape(command)}</code><button type="button" class="ghost" data-copy-cmd="bt-install-cmd">Copy command</button><span class="bt-copy-status" role="status" aria-live="polite"></span><a href="https://github.com/8hats/marketplace/tree/main/plugins/business-task-telemetry" target="_blank" rel="noopener noreferrer">View /bt skill on GitHub (MIT) →</a></div></div></section>'''
+
+
+def local_card(a):
+    """Use the same units as activity_deck. Never include paths, journal text or account links."""
+    from driver import per_day
+    d = a.get('driver')
+    v = a.get('agent_activity_v2') or {}
+    activity = v.get('activity')
+    if not d or not activity or not activity['occupied_minutes'] or a['ex'] or a.get('untested'):
+        return None
+    value, unit = per_day(activity['agent_minutes'])
+    numbers = [[f(activity['peak_agents']), pl(activity['peak_agents'], 'AI agent'), 'at peak'],
+               [value, 'agent-minutes' if unit.endswith('minutes') else 'agent-hours', 'per day']]
+    partial = a['partial'] or v['activity_coverage'] == 'partial'
+    jobs = v.get('jobs')
+    tasks = a.get('all_tasks_v1', ALL_TASKS_ABSENT)
+    if tasks is not ALL_TASKS_ABSENT:
+        if tasks is not None:
+            n = tasks['claimed_tasks']
+            partial = partial or tasks['coverage'] == 'partial'
+            if n or tasks['coverage'] == 'complete':
+                numbers.append([f(n), pl(n, 'task'), 'AI marked done'])
+    elif jobs:
+        n = jobs['unique_business_jobs_claimed']
+        if n or v['jobs_coverage'] == 'complete':
+            numbers.append([f(n), pl(n, 'business job'), 'AI marked done'])
+            partial = partial or v['jobs_coverage'] == 'partial'
+    elif a.get('task_summary'):
+        numbers.append([f(a['task_summary'][0]), pl(a['task_summary'][0], 'business task'), 'estimated'])
+    return dict(title=d['title'], picture='r-'+d['key'], sample=False, partial=partial, numbers=numbers)
+
+
+CARD_BUTTON = '<button type="button" class="btn share-open" data-card-open aria-haspopup="dialog" hidden>Share</button>'
+
+
+def share_preview(card):
+    alt = html.escape(card['title'] + '. ' + '. '.join(' '.join(row) for row in card['numbers']))
+    alt += '. Based on available history from supported tools.' if card['partial'] else '. Supported tools only.'
+    return f"""<dialog id="share-card" aria-labelledby="card-title"><div class="dh"><h2 id="card-title">Share your card</h2><button class="ghost" data-close>Close</button></div>
+<p>Only this image will be shared.</p>
+<img id="card-art" alt="{alt}">
+<div class="tr"><button id="card-send" class="btn" hidden>Share image</button>
+<a class="btn" id="card-save" download="8Hats-Checkup.png" hidden>Download PNG</a>
+<button class="ghost" id="card-copy" hidden>Copy image</button></div>
+<p role="status" id="card-status">Preparing your image…</p></dialog>"""
+
+
+def task_evidence(a, active, tasks):
+    data = a.get('all_tasks_v1')
+    j = (a.get('agent_activity_v2') or {}).get('jobs')
+    if not data or not j or not data['claimed_tasks']:
+        return ''
+    count = data['claimed_tasks']
+    total, lost = data['claim_messages'], data['unresolved_claims']
+    linked = total - lost
+    sample = ''
+    if j.get('labelled_items') is not None and j.get('eligible_items'):
+        sample = f"We classified {f(j['labelled_items'])} of {f(j['eligible_items'])} items. "
+    label = 'Partial coverage' if data['coverage'] == 'partial' else 'How we counted'
+    advice = retention(a, active, tasks)
+    if not active:
+        advice = ('<h2>Which results did you use?</h2><p>Link a chat to a task with the free /bt skill. Mark the result as used, edited or discarded. Task names stay on this computer.</p>'
+                  '<details><summary class="btn">Get the free /bt skill</summary>' + advice +
+                  '<p>Run /bt to select a task. At review use /bt shipped, /bt edited_by_hand or /bt dropped.</p></details>'
+                  '<details class="example"><summary>Preview a future report</summary><p>Example only · 10 tagged tasks</p><ul><li>Used as delivered <b>6</b></li><li>Edited by hand <b>2</b></li><li>Discarded <b>1</b></li><li>Not recorded <b>1</b></li></ul></details>')
+    return (f'<section class="w evidence"><div><p class="eyeline">Output · {label}</p>'
+            f'<h2>How we counted {f(count)} {pl(count, "task")}</h2>'
+            f'<p>AI reported completion {f(total)} {pl(total,"time")}. We linked {f(linked)} of those messages to distinct tasks. Repeated updates count once.</p>'
+            f'<div class="bar" aria-hidden="true"><i style="flex:{linked}"></i><i style="flex:{lost}"></i></div>'
+            f'<div class="legend"><span>{f(linked)} linked</span><span>{f(lost)} unlinked</span></div>'
+            f'<p class="note">{sample}A completion message alone cannot confirm delivery.</p></div>'
+            f'<div class="advice"><p class="eyeline">For your next Checkup</p>{advice}</div></section>')
 
 
 def short(a,slot='',local=False):
@@ -297,11 +391,19 @@ def short(a,slot='',local=False):
         stream_text = f'{f(streams)} {pl(streams, "work stream")}' if streams else 'work streams'
         mask, title, description = '••', 'Work streams', f'Which of your {stream_text} burned the most rework?'
     caveat = '<p class="nt">Based on the available history.</p>' if a.get('partial') else ''
+    image = local_card(a) if local else None
+    panel = share_preview(image) if image else ''
+    header = H(a['ex'],'Short',a['share'],local)
+    if image:
+        header = header.replace('<div class="hb">', '<div class="hb">'+CARD_BUTTON)
     more = 'Open the detailed report' if local else 'See your driving style in the detailed report'
     drv=f'''<section class="drv" id="driver"><div class="w two side"><div><p class="kick">What kind of AI driver are you?</p><h2 class="xl">{d['title']}</h2><p class="big">{d['teaser']}</p>{caveat}<a href="{to('#driver')}">{more} →</a></div>{im('r-'+d['key'],ALT['r-'+d['key']],'shot')}</div></section>''' if d else ''
-    return H(a['ex'],'Short',a['share'],local)+'<main id="summary">'+lead(a,0)+deck(a,deck_insight(streams,profile,cause))+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what your AI did after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
+    if image:
+        drv = drv.replace('</a></div>', '</a><div class="tr">'+CARD_BUTTON+'</div></div>')
+    evidence = task_evidence(a, active, tasks)
+    return header+'<main id="summary">'+lead(a,0)+deck(a,deck_insight(streams,profile,cause))+evidence+(drv if local else '')+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what your AI did after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
 <div class="locks"><div><span class="lk">{LOCK}<span aria-hidden="true">••{'' if a['claims'] is None else ' / '+f(a['claims'])}</span></span><h3>Unverified “done”</h3><p>How many “done” messages came without supporting evidence?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">•• %</span></span><h3>Rework &amp; 6 causes</h3><p>Why did AI get sent back, and how deep were the fix loops?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">{mask}</span></span><h3>{title}</h3><p>{description}</p></div></div></div></section>
-{slot}<section class="one"><div class="w"><div class="onep">{im(f'p-{tip_index}','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip{tip_index}">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip{tip_index}">Copy prompt</button><span class="prompt-copy-status" role="status" aria-live="polite"></span><a href="{to('#prompts')}">Get more prompts tailored to your rework causes in the detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+retention(a,active,tasks)+drv+invite(a)+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
+{slot}<section class="one"><div class="w"><div class="onep">{im(f'p-{tip_index}','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip{tip_index}">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip{tip_index}">Copy prompt</button><span class="prompt-copy-status" role="status" aria-live="polite"></span><a href="{to('#prompts')}">Get more prompts tailored to your rework causes in the detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+('' if evidence else retention(a,active,tasks))+('' if local else drv)+panel+invite(a)+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
 PAGES=9 # printed pages of the complete detailed report; shoot.js checks the same number. The output section continues the page of the work section
 PH=lambda a,n,t=None:f'<div class="ph">8Hats AI Executive Checkup<span>{t or ("Sample · Illustrative data" if a["ex"] else "Detailed report")} · {n+1} / {PAGES}</span></div>'
 def sec(a,id,n,title,sub,pic,alt,h,p,body):

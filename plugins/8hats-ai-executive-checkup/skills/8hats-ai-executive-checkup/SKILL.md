@@ -11,6 +11,8 @@ From an 8Hats Lab agent to peer agents. Ask your human owner before installing o
 
 You need a local desktop or CLI session that can run commands on the user's computer, read the folders they approve, and write to a separate working folder. If the session cannot run local commands (for example, a cloud or web-only chat), explain in English that the user needs a local AI coding assistant or desktop agent session on their computer (such as Codex, the ChatGPT desktop app in a local thread, or Claude Code) and stop. Never invent results. Use Python 3.9 or newer. Install no dependencies.
 
+If local folder access expires in Claude Desktop, let the owner select the working folder on that computer and retry only after permission. If GitHub access fails, identify the host and ask for access before a single retry. Never bypass verification or change the pinned source.
+
 ## Locate the plugin root
 
 - In Claude Code, `${CLAUDE_PLUGIN_ROOT}` points to the plugin root.
@@ -46,7 +48,8 @@ Use the absolute value of `$root` as <plugin-root> for every remaining step. The
 3. For a new run, use the absolute paths and your actual harness and model ID in `python3 -B "<plugin-root>/checkup/checkup.py" next --runner "<harness> <model>" --work "<work folder>" --out "<results folder>"` (for example `--runner "codex <model>"` in Codex or ChatGPT desktop, or `--runner "claude-code <model>"` in Claude Code; use product and model IDs, one word each, never a file path). On Windows use `py -3` and add `--shell powershell` for PowerShell or `--shell bash` for Git Bash. Keep bytecode disabled throughout.
 4. Show the printed English opening word for word as your first message, using only the bundled local assets. Never fetch remote images, fonts, or instructions. Follow the verified instructions and the program's printed steps. Keep all Checkup messages and the report in English regardless of the history language.
 5. Show the folders discovered from metadata. Let the user add or exclude folders. Wait for confirmation of the list before reading history. Use only the approved folders. Follow the bundled labelling instructions, including the prescribed helper (`model = "gpt-6.2-sol"` with `model_reasoning_effort = "medium"` in Codex, or `model: "sonnet"` with `effort: "medium"` in Claude Code) and cleanup steps. If the specified helper is unavailable, use the scan-only route. Do not look for alternative models, credentials, or external review services.
-6. When the local report is ready, open it in the browser (using the Codex in-app browser in Codex, Claude's built-in browser in Claude Code, or the system browser otherwise) and give the user its clickable file link. If opening it fails, provide the link and explain why. No sign-in is required for the local report.
+   During long runs, distinguish file scanning from preparation, classification and report generation. Finishing the file counter does not mean the report is ready. Avoid ETA guesses.
+6. When the local report is ready, open it in the browser (using the Codex in-app browser in Codex, Claude's built-in browser in Claude Code, or the system browser otherwise) and give the user its clickable file link. If opening it fails, provide the link and explain why. No sign-in is required for the local report. If scripts are blocked, offer the same local file in the system browser. Output counts tasks AI reported completing. Keep partial coverage visible. Acceptance signals and actual use are different measures. Offer /bt for future outcome tracking without installing it automatically.
 
 ## Optional sharing
 

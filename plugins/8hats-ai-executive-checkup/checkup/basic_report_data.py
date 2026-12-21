@@ -308,7 +308,13 @@ def _current_activity(pkg):
     if 'agent_activity_v2' in pkg:
         from activity_projection import valid
         if valid(pkg['agent_activity_v2']):
-            return {'agent_activity_v2': pkg['agent_activity_v2']}
+            current = {'agent_activity_v2': pkg['agent_activity_v2']}
+            if 'all_tasks_v1' in pkg:
+                # Preserve explicit unavailability. Never forward an unchecked extra field.
+                from activity_projection import valid_all_tasks
+                tasks = pkg['all_tasks_v1']
+                current['all_tasks_v1'] = tasks if valid_all_tasks(tasks, pkg['agent_activity_v2']) else None
+            return current
     return {}
 
 
@@ -472,7 +478,7 @@ def short_input(pkg, *, example=False, brand=None):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = 'dff307e7bc4bcb8e0d32f5e8828532306e240a44'
+KIT_SHA = '5a888ed8b2f8be1279986180df65494f4c417d8c'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
@@ -534,14 +540,37 @@ def local_request(pkg, example):
             '<p class="nt" id="detail-copy-status" role="status"></p></div>')
 
 
-def _local_task_summary(pkg):
-    """Show task-level evidence separately when the unique business job count is unavailable."""
+def _output_note(pkg, data):
+    """Keep work mix and quality checks separate from unique completions."""
+    block = data.get('agent_activity_v2')
+    if not block or block['jobs'] is not None or data['illustrative']:
+        return ''
+    notes = []
+    if pkg.get('drift') is True:
+        control = pkg.get('control')
+        a, n, b, m = (_get(control, key) for key in (
+            'first_half_agreed', 'first_half_of', 'second_half_agreed', 'second_half_of'))
+        detail = ''
+        if _whole(a, n, b, m) and n and m and a <= n and b <= m and b * n < a * m:
+            detail = f' Agreement fell from {a} of {n} checks in the first half to {b} of {m} in the second.'
+        notes.append('Output was not measured because the task labels failed the consistency check.' + detail)
+    elif _get(pkg, 'labelling_check', 'passed') is False:
+        notes.append('Output was not measured because the task labels failed the accuracy check.')
     business = _get(pkg, 'domain_slices', 'business', 'tasks')
     total = _get(pkg, 'domain_slices', 'all', 'tasks')
     claims = _get(pkg, 'domain_slices', 'business', 'no_proof', 'd')
-    if _whole(business, total, claims) and 0 < business <= total:
-        return business, total, claims, pkg.get('drift') is True
-    return None
+    gaps = _get(pkg, 'domain_slices', 'business', 'no_proof', 'n')
+    engineering = _get(pkg, 'domain_slices', 'engineering', 'tasks')
+    schema = _get(pkg, 'domain_slices', 'schema')
+    if (_get(pkg, 'labelling_check', 'passed') is True and pkg.get('drift') is True
+            and schema in ('au-domain-slices-1', 'au-domain-slices-2')
+            and _whole(business, total, claims) and 0 < business <= total
+            and (gaps is None or (_whole(gaps) and gaps <= claims))
+            and (engineering is None or (_whole(engineering) and business + engineering <= total))):
+        messages = 'completion message' if claims == 1 else 'completion messages'
+        notes.append(f'Estimated work mix · {_n(business)} of {_n(total)} task groups were classified as business. '
+                     f'AI sent {_n(claims)} {messages} about business tasks. Several can refer to the same task.')
+    return ''.join(f'<p class="nt">{note}</p>' for note in notes)
 
 
 def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
@@ -559,21 +588,20 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     # Keep empty/setup and scan-only explanations. File counts and failure reasons stay in local diagnostics.
     explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') == [au_report.SCAN_ONLY_REASON])
     status = au_report.scan_banner(pkg) if explain and not example else ''
+    data = short_input(pkg, example=example, brand=brand)
     slot = ('<section class="local-next" aria-label="Detailed report request"><div class="w">'
-            + status
+            + status + _output_note(pkg, data)
             + local_request(pkg, example)
             + f'<p class="nt">{escape(note)}</p>'
             + (f'<p class="nt">{escape(v2.PRIVACY)}</p>' if not example and not settled else '')
             + '</div></section>')
     head = (f'<meta name="referrer" content="no-referrer"><meta name="diagnostic-report-copy" content="{escape(copy_rev)}">'
             f'<meta name="checkup-report-kit" content="{KIT_SHA}"><style>{SLOT_CSS}</style>')
-    data = short_input(pkg, example=example, brand=brand)
     scripts = copy_script or au_report.COPY
     if data['detailed']['href'] == '#detail-prompt':
         scripts = DETAIL_JUMP + scripts
     local_profile = not example and not pkg.get('scan_reasons') and data['setup']['status'] == 'tested'
-    page, _ = _kit_build().short_page(data, slot, head, scripts, local_profile=local_profile,
-                                      task_summary=_local_task_summary(pkg) if not example and data.get('agent_activity_v2') else None)
+    page, _ = _kit_build().short_page(data, slot, head, scripts, local_profile=local_profile)
     return page
 
 

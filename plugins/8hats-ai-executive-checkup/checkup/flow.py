@@ -1823,7 +1823,10 @@ def labeller_codes(text):
         product = ('claude-code' if model.startswith('claude-') else
                    'kimi-code' if model in KIMI_MODELS else
                    'gemini-cli' if model.startswith('gemini-') else 'other')
-    return product, 'other' if model in KIMI_WIRE_HOLD else model
+    # Product detection accepts future model families, but the exported ID must
+    # not copy arbitrary user-supplied suffixes from the labeller line.
+    known = model in MODELS or model in ('gemini-5-ultra', 'claude-sonnet-6-0', 'o3-mini')
+    return product, model if known and model not in KIMI_WIRE_HOLD else 'other'
 
 
 def share_payload(pkg, labels, check, control_labels=()):
@@ -2003,6 +2006,9 @@ def cmd_report(a):
                'second_half_agreed': hits[1], 'second_half_of': len(halves[1])}
     drift = bool(halves[0] and halves[1]) and hits[1] / len(halves[1]) < hits[0] / len(halves[0]) - DRIFT
     labels = {k: v for k, v in all_labels.items() if k not in gold}
+    if state.get('raw_skeleton_v1') and state.get('activity_review'):
+        import raw_skeleton
+        labels = raw_skeleton.resolve_turns(state['raw_skeleton_v1'], state['items'], labels)
     its = [{'id': i['id'], 'session': i['session'], 'event': i['event'], 'person': 'x' if i['person'] else '',
             'agent_before': 'x' if i['agent_before'] else ''} for i in state['items']]
     sessions = [{'events': [(dt.datetime.fromisoformat(t), role, '', tok) for t, role, tok in evs]} for evs in state['events']]
@@ -4361,6 +4367,8 @@ def main(argv):
             p.add_argument('--without-names', action='store_true', help=argparse.SUPPRESS)
             p.add_argument('--handoff', action='store_true', help='continue an explicit request to share this existing run')
             p.add_argument('--language', choices=('en',), help=argparse.SUPPRESS)
+            p.add_argument('--separate-opening', action='store_true',
+                           help='show the opening before the folder question on clients that hide earlier messages')
             p.add_argument('--shell', choices=('bash', 'powershell'), help='save the command shell for this run')
             p.add_argument('--json', dest='as_json', action='store_true', help='the step as JSON, for programs')
         if name == 'answer':
