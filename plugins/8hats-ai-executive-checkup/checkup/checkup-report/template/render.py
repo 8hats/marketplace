@@ -212,7 +212,7 @@ def activity_evidence(v):
                   f"We labelled {f(j['labelled_items'])} of {f(j['eligible_items'])} eligible items.")
         coverage = 'Partial job coverage.' if v['jobs_coverage'] == 'partial' else 'Full job coverage in the reviewed history.'
         jobs = (f"{f(j['business_claim_messages'])} completion messages, {f(j['unresolved_business_claims'])} unresolved. "
-                f"{f(j['checked_business_jobs'])} business jobs checked, {f(j['accepted_business_jobs'])} accepted. "
+                f"{f(j['checked_business_jobs'])} business tasks identified, {f(j['accepted_business_jobs'])} accepted. "
                 f"{labels} {coverage} We did not scale up the counts.")
     return (f'<section class="ae"><div class="w two top"><article><p class="kick">AI agent activity</p>'
             f'<h2>What started the work?</h2><p>{time}</p></article><article class="am"><p class="kick">Business jobs</p>'
@@ -464,7 +464,7 @@ def quality_section(a):
             f'and periods of neighbouring changes can overlap. No significance test was run. To confirm, repeat a few tasks under the same conditions.</p></div></section>')
 
 
-def short(a,slot='',local=False):
+def short(a,slot='',local=False,*,findings_html=''):
     link=html.escape(a['href']);to=lambda part:link+part if link=='detailed.html' or link[0]=='/' and '#' not in link else link
     profile = a.get('au_rework_profile')
     cause = top_rework_cause(profile)
@@ -491,9 +491,14 @@ def short(a,slot='',local=False):
     if image:
         drv = drv.replace('</a></div>', '</a><div class="tr">'+CARD_BUTTON+'</div></div>')
     evidence = task_evidence(a, active, tasks)
-    return header+'<main id="summary">'+lead(a,0)+deck(a,deck_insight(streams,profile,cause))+evidence+(quality_latest(a,to('#changes')) if local else '')+(drv if local else '')+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what your AI did after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
+    task_evidence_present = bool(evidence)
+    if local:
+        evidence = findings_html + evidence
+        if drv:
+            drv = '<details class="w driver-link"><summary>Discover your AI driver style</summary>' + drv + '</details>'
+    return header+'<main id="summary">'+lead(a,0)+deck(a,deck_insight(streams,profile,cause))+evidence+(quality_latest(a,to('#changes')) if local else '')+(drv if local else '')+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what happened after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
 <div class="locks"><div><span class="lk">{LOCK}<span aria-hidden="true">••{'' if a['claims'] is None else ' / '+f(a['claims'])}</span></span><h3>Unverified “done”</h3><p>How many “done” messages came without supporting evidence?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">•• %</span></span><h3>Rework &amp; 6 causes</h3><p>Why did AI get sent back, and how deep were the fix loops?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">{mask}</span></span><h3>{title}</h3><p>{description}</p></div></div></div></section>
-{slot}<section class="one"><div class="w"><div class="onep">{im(f'p-{tip_index}','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip{tip_index}">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip{tip_index}">Copy prompt</button><span class="prompt-copy-status" role="status" aria-live="polite"></span><a href="{to('#prompts')}">Get more prompts tailored to your rework causes in the detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+('' if evidence else retention(a,active,tasks))+('' if local else drv)+panel+invite(a)+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
+{slot}<section class="one"><div class="w"><div class="onep">{im(f'p-{tip_index}','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip{tip_index}">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip{tip_index}">Copy prompt</button><span class="prompt-copy-status" role="status" aria-live="polite"></span><a href="{to('#prompts')}">Explore the prompts in your free detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+('' if task_evidence_present else retention(a,active,tasks))+('' if local else drv)+panel+invite(a)+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
 PAGES=9 # printed pages of the complete detailed report; shoot.js checks the same number. The output section continues the page of the work section
 PH=lambda a,n,t=None:f'<div class="ph">8Hats AI Executive Checkup<span>{t or ("Sample · Illustrative data" if a["ex"] else "Detailed report")} · {n+1} / {PAGES}</span></div>'
 def sec(a,id,n,title,sub,pic,alt,h,p,body):

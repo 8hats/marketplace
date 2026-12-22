@@ -486,7 +486,7 @@ def short_input(pkg, *, example=False, brand=None):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = '6d49dbb9c40e8eaa4beeda4c88765b2b654364c9'
+KIT_SHA = 'e73a7f415e9787f1d1d0b2892d7ebc2edf35227b'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
@@ -546,6 +546,50 @@ def local_request(pkg, example):
             f'<a class="manual-upload" href="{escape(report.DETAILS_URL)}" target="_blank" rel="noopener">'
             'Manual upload in Reports</a></div>'
             '<p class="nt" id="detail-copy-status" role="status"></p></div>')
+
+
+def _business_note(pkg, data):
+    block = data.get('agent_activity_v2')
+    detail = pkg.get('business_detail_v1')
+    if not block or data['illustrative'] or not detail or pkg.get('drift'):
+        return ''
+    from activity_projection import valid_business_detail
+    if not valid_business_detail(detail, block):
+        return ''
+    jobs = block['jobs']
+    n, c = jobs['checked_business_jobs'], jobs['unique_business_jobs_claimed']
+    if not n:
+        return ''
+    i, u, v = detail['accepted_claimed'], detail['uncertain'], detail['uncertain_claimed']
+    accepted = (f' You accepted {i} of those {c} in writing. '
+                f'For {c-i}, we found no written acceptance.') if c else ''
+    other = jobs['accepted_business_jobs'] - i
+    extra = f' Written acceptances without a completion message: {other}.' if other else ''
+    uncertain = f' Of the {c} reported finished, {v} had an uncertain category.' if c else ''
+    return ('<section class="w local-business"><h2>Business tasks</h2>'
+            f'<div class="split" aria-hidden="true"><i style="flex:{i}"></i><i style="flex:{c-i}"></i><i style="flex:{n-c}"></i></div>'
+            f'<p>AI reported finishing {c} of {n} business tasks.{accepted}</p>'
+            f'<p>Tasks with no completion message: {n-c}.{extra}</p>'
+            f'<p class="nt">Clearly classified as business work: {n-u} of {n}. '
+            f'Uncertain category: {u} of {n}.{uncertain}</p></section>')
+
+
+def _verification_tip(pkg, data):
+    if data['illustrative'] or pkg.get('drift') or _get(pkg, 'labelling_check', 'passed') is not True:
+        return ''
+    counts = _get(pkg, 'domain_slices', 'business', 'no_proof') or {}
+    n, d = _get(counts, 'n'), _get(counts, 'd')
+    if not _whole(n, d) or not 0 < n <= d:
+        return ''
+    return ('<section class="w local-business"><h2>Can you trust “done”?</h2>'
+            f'<p>We found no evidence of a check in <b>{n} of {d}</b> business completion messages. '
+            'AI can report finishing the same task several times. A missing check does not mean the result was wrong.</p>'
+            '<p>Install Done Verify once for Claude Code or Codex. In a new chat, ask it to check the result '
+            'against your requirements and show what still needs your review.</p>'
+            '<a class="btn" href="https://github.com/8hats/marketplace/tree/main/plugins/done-verify" '
+            'rel="noreferrer">Get Done Verify free →</a>'
+            '<p>Or paste this into your next request</p><blockquote>Show me what you produced, how you checked it '
+            'and what you found. Flag anything you could not verify.</blockquote></section>')
 
 
 def _output_note(pkg, data):
@@ -609,7 +653,8 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     if data['detailed']['href'] == '#detail-prompt':
         scripts = DETAIL_JUMP + scripts
     local_profile = not example and not pkg.get('scan_reasons') and data['setup']['status'] == 'tested'
-    page, _ = _kit_build().short_page(data, slot, head, scripts, local_profile=local_profile)
+    page, _ = _kit_build().short_page(data, slot, head, scripts, local_profile=local_profile,
+                                       findings_html=_business_note(pkg, data) + _verification_tip(pkg, data))
     return page
 
 

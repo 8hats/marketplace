@@ -311,3 +311,11 @@ dialog{border:0;border-radius:20px;padding:clamp(20px,3vw,40px);width:min(960px,
 .qc .qc-m .rail{display:none}.qc .qc-d p+strong+p{margin-top:2px}
 .qc .hd h2{font-size:19px}
 }
+
+.driver-link{margin-block:24px}.driver-link>summary{cursor:pointer;color:var(--jade);font-weight:800;text-decoration:underline}
+.local-business{margin-block:24px;padding:clamp(16px,3vw,32px);background:#fff;border-radius:20px;overflow-wrap:anywhere}
+.local-business h2{font-size:clamp(22px,3vw,32px);line-height:1.15}
+.local-business p,.local-business .btn{margin-top:12px}
+.local-business .split{display:flex;height:20px;gap:2px;border-radius:6px;overflow:hidden;margin-top:14px}
+.local-business .split i{background:#00695e}.local-business .split i:nth-child(2){background:#65ab9c}
+.local-business .split i:last-child{background:repeating-linear-gradient(135deg,#d5dedf 0 7px,#b8caca 7px 14px)}

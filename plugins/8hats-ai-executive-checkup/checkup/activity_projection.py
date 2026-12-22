@@ -260,13 +260,14 @@ def attach(pkg, state, labels):
             return
         snapshot = _Snapshot(**{**saved, 'groups': groups})
         reviewed = {item['id']: labels[item['id']] for item in state['items'] if item['id'] in labels}
-        block, all_tasks = _project(snapshot, reviewed)
+        block, all_tasks, detail = _project(snapshot, reviewed)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         return  # a damaged optional snapshot supplies no reading
     if block is not None:
         pkg['agent_activity_v2'] = block
         if block['jobs'] is not None:
             pkg['all_tasks_v1'] = all_tasks
+            return detail  # The caller applies quality gates before building the private preview.
         else:
             pkg.pop('all_tasks_v1', None)
 
@@ -286,6 +287,7 @@ def _review(unit, labels, multiplicity):
 
 def _jobs(snapshot, labels):
     counts = BusinessJobs()
+    confirmed = set()
     all_tasks = BusinessJobs()
     keys = Counter(unit.key for _, units in snapshot.groups for unit in units if unit.key is not None)
     eligible, labelled = sum(keys.values()) + snapshot.omitted, 0
@@ -302,6 +304,8 @@ def _jobs(snapshot, labels):
                       else classify_domain(group, evidence=evidence))
             if domain == 'business' or (domain is None and root is not None and anchor is not None):
                 counts.observe(root, anchor, claims, accepted)
+                if domain == "business" and root is not None and anchor is not None:
+                    confirmed.add((root, anchor))
             # Use the same reviewed group and canonical anchor across every task domain.
             if group:
                 all_tasks.observe(root, anchor, claims)
@@ -350,14 +354,37 @@ def _jobs(snapshot, labels):
             accepted |= label['kind'] == 'accept'
         close()
     if (eligible and not labelled) or (not eligible and snapshot.activity is None):
-        return None, 'unavailable', None
+        return None, 'unavailable', None, None
     if not eligible and snapshot.activity is not None and snapshot.activity['agent_minutes']:
         # A child-only or structural reading cannot establish a complete absence of jobs.
         gap = True
     result = dict(counts.counts(), eligible_items=eligible, labelled_items=labelled,
                   jobs_sampled=labelled < eligible)
     coverage = 'partial' if gap or counts.unresolved else 'complete'
-    return result, coverage, _all_tasks_value(all_tasks, coverage)
+    detail = business_detail(counts, confirmed) if coverage == 'complete' else None
+    return result, coverage, _all_tasks_value(all_tasks, coverage), detail
+
+
+def business_detail(counts, confirmed):
+    """Intersect deduplicated scoped job keys locally before discarding them."""
+    return dict(accepted_claimed=len(counts.accepted & counts.claimed),
+                uncertain=len(counts.checked - confirmed),
+                uncertain_claimed=len(counts.claimed - confirmed))
+
+
+def valid_business_detail(detail, parent):
+    if not valid(parent) or parent['jobs_coverage'] != 'complete':
+        return False
+    if type(detail) is not dict or detail.keys() != {'accepted_claimed', 'uncertain', 'uncertain_claimed'}:
+        return False
+    if not all(_count(value) for value in detail.values()):
+        return False
+    jobs = parent['jobs']
+    total, claimed = jobs['checked_business_jobs'], jobs['unique_business_jobs_claimed']
+    def possible(group, overlap):
+        return max(0, group + claimed - total) <= overlap <= min(group, claimed)
+    return (possible(jobs['accepted_business_jobs'], detail['accepted_claimed'])
+            and possible(detail['uncertain'], detail['uncertain_claimed']))
 
 
 def valid_all_tasks(tasks, parent):
@@ -390,14 +417,14 @@ def _all_tasks_value(counts, parent_coverage):
 
 def project(snapshot, labels):
     """Preserve the existing agent_activity_v2 projection for callers."""
-    block, _ = _project(snapshot, labels)
+    block, _, _ = _project(snapshot, labels)
     return block
 
 
 def _project(snapshot, labels):
     """Build both optional values after batch validation. No persistence or transport."""
     if snapshot is None:
-        return None, None
+        return None, None, None
     a = snapshot.activity.copy() if snapshot.activity is not None else None
     ac = 'unavailable' if a is None else 'partial' if snapshot.partial else 'complete'
     cc = 'unavailable'
@@ -408,9 +435,9 @@ def _project(snapshot, labels):
             cc = 'partial'
         else:
             a['peak_user_chats'] = None
-    jobs, jc, all_tasks = _jobs(snapshot, labels or {})
+    jobs, jc, all_tasks, detail = _jobs(snapshot, labels or {})
     readers = [READERS[p] for p in snapshot.readers]
     scope_rev = SCOPE_V2 if 'antigravity' in readers else SCOPE
     block = dict(method_rev=METHOD, scope_rev=scope_rev, readers=readers,
                  window_days=14, activity=a, activity_coverage=ac, chat_coverage=cc, jobs=jobs, jobs_coverage=jc)
-    return (block, all_tasks) if valid(block, minute_limit=snapshot.minute_limit) else (None, None)
+    return (block, all_tasks, detail) if valid(block, minute_limit=snapshot.minute_limit) else (None, None, None)
