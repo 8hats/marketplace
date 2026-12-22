@@ -1183,7 +1183,7 @@ def _telemetry_summary(obj, lang='en'):
         detail = obj['business_detail_v1']
         jobs = obj['agent_activity_v2']['jobs']
         lines.append(f"Business tasks: you accepted {detail['accepted_claimed']} of the "
-                     f"{jobs['unique_business_jobs_claimed']} AI reported finishing. Uncertain category: "
+                     f"{jobs['unique_business_jobs_claimed']} AI reported finishing. Acceptance means written confirmation. Uncertain category: "
                      f"{detail['uncertain']} overall, including {detail['uncertain_claimed']} reported finished.")
     for q in obj.get('quality_changes_v1', []):
         client = {'claude': 'Claude Code', 'codex': 'Codex'}[q['client']]

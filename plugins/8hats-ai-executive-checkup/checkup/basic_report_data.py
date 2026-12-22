@@ -577,12 +577,16 @@ def _business_note(pkg, data):
 def _verification_tip(pkg, data):
     if data['illustrative'] or pkg.get('drift') or _get(pkg, 'labelling_check', 'passed') is not True:
         return ''
+    # Only emitted by flow after calibration, label and complete-coverage checks.
+    from activity_projection import valid_business_detail
+    if not valid_business_detail(pkg.get('business_detail_v1'), data.get('agent_activity_v2')):
+        return ''
     counts = _get(pkg, 'domain_slices', 'business', 'no_proof') or {}
     n, d = _get(counts, 'n'), _get(counts, 'd')
     if not _whole(n, d) or not 0 < n <= d:
         return ''
     return ('<section class="w local-business"><h2>Can you trust “done”?</h2>'
-            f'<p>We found no evidence of a check in <b>{n} of {d}</b> business completion messages. '
+            f'<p>We found no evidence of a check in <b>{n} of {d}</b> reviewed business completion messages. '
             'AI can report finishing the same task several times. A missing check does not mean the result was wrong.</p>'
             '<p>Install Done Verify once for Claude Code or Codex. In a new chat, ask it to check the result '
             'against your requirements and show what still needs your review.</p>'
