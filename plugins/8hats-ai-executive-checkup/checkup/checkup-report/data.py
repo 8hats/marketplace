@@ -527,9 +527,57 @@ def valid_all_tasks_v1(tasks, parent):
     return claimed <= min(tasks['checked_tasks'], resolved) and (claimed > 0) == (resolved > 0)
 
 
+QUALITY_VALUES = {
+    'version': r'[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}(-alpha\.[0-9]{1,3})?',
+    'model': r'claude-fable-5(-[12])?|claude-(opus|sonnet|haiku)-[345](-[0-9])?|gpt-[456](\.[0-9])?(-codex)?',
+    'effort': r'low|medium|high|xhigh|max',
+    'joint': r'multiple',
+}
+
+
+def valid_quality_changes(rows):
+    from datetime import date
+    keys = 'client kind old new last_old first_new days before_n after_n before_pct after_pct effort_known'.split()
+    if type(rows) is not list or not 1 <= len(rows) <= 3:
+        return False
+    previous = None
+    for row in rows:
+        if type(row) is not dict or set(row) != set(keys):
+            return False
+        if not all(type(row[k]) is str for k in keys[:6]):
+            return False
+        kind = row['kind']
+        if row['client'] not in ('claude', 'codex') or kind not in QUALITY_VALUES:
+            return False
+        if not all(re.fullmatch(QUALITY_VALUES[kind], row[k]) for k in ('old', 'new')):
+            return False
+        if kind != 'joint' and row['old'] == row['new']:
+            return False
+        if type(row['effort_known']) is not bool or (kind == 'effort' and not row['effort_known']):
+            return False
+        if type(row['days']) is not int or not 3 <= row['days'] <= 7:
+            return False
+        if not all(type(row[k]) is int and 10 <= row[k] <= 1000000 for k in ('before_n', 'after_n')):
+            return False
+        if not all(type(row[k]) in (int, float) and 0 <= row[k] <= 100 and round(row[k], 1) == row[k]
+                   for k in ('before_pct', 'after_pct')):
+            return False
+        try:
+            old, new = (date.fromisoformat(row[k]) for k in ('last_old', 'first_new'))
+        except ValueError:
+            return False
+        if (not 2000 <= old.year <= new.year < 2100 or old.isoformat() != row['last_old']
+                or new.isoformat() != row['first_new'] or not 0 <= (new-old).days <= 7
+                or (previous and previous < new)):
+            return False
+        previous = new
+    return True
+
+
 def parse(x):
     need(isinstance(x, dict), 'an object is expected')
     fields = x.copy()
+    changes = fields.pop('quality_changes_v1', None)
     v = fields.pop('agent_activity_v2', None)
     all_tasks_present = 'all_tasks_v1' in fields
     all_tasks = fields.pop('all_tasks_v1', None)
@@ -539,6 +587,8 @@ def parse(x):
         if block is not None:
             telemetry[key] = check(block)
     a = parse_charts(fields)
+    if valid_quality_changes(changes):
+        a["quality_changes_v1"] = changes
     # The approved driver, reference and social labels use incompatible units.
     a.update(driver=None, mult=False, share=False, **telemetry)
     if valid_activity_v2(v):

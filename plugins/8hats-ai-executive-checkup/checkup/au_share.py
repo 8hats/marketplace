@@ -646,7 +646,7 @@ _DIAL_TELEMETRY_FIELDS = ('domain_slices', 'ateam_v2_dials', 'benchmark_daily')
 # 7.24: binding (checkup-binding-2) is a closed schema of enums and a 64-hex fingerprint; it is validated, not screened.
 # input_activity_v1 (rev 1): optional closed numeric block, validated by input_activity.valid (Cabinet: input-activity.ts).
 TELEMETRY_FIELDS = ('raw_skeleton_v1', 'subscription_usage', 'extended_telemetry', *_DIAL_TELEMETRY_FIELDS, 'binding', 'input_activity_v1',
-                    'observed_activity_v1', 'practice_v1', 'agent_activity_v2', 'all_tasks_v1')
+                    'observed_activity_v1', 'practice_v1', 'agent_activity_v2', 'all_tasks_v1', 'quality_changes_v1')
 # observed_activity_v1 (rev 1): optional, in the upload only after its own scoped consent (observed_activity.set_choice);
 # validated against input_activity_v1 and domain_slices of the same file.
 # practice_v1 (rev 1): optional closed block of practice A1 counts, validated by practice.valid; no answer text.
@@ -999,6 +999,13 @@ def _telemetry_problems(obj):
             return ['unsupported AI activity']
         if not activity_valid(obj['agent_activity_v2']):
             return ['invalid AI activity counts or coverage']
+    if 'quality_changes_v1' in obj:
+        try:
+            from quality_changes import valid_quality_changes
+        except ImportError:
+            return ['unsupported setup comparison']
+        if not valid_quality_changes(obj['quality_changes_v1']):
+            return ['invalid setup comparison']
     if 'all_tasks_v1' in obj:
         if 'agent_activity_v2' not in obj:
             return ['invalid all-task parent']
@@ -1165,11 +1172,20 @@ def _telemetry_summary(obj, lang='en'):
         lines.append(f"All task types ({tasks['coverage']} coverage): {tasks['checked_tasks']} checked, "
                      f"{tasks['claimed_tasks']} reported complete, {tasks['claim_messages']} completion {message_unit}, "
                      f"{tasks['unresolved_claims']} unresolved. Only counts and coverage are included.")
+    for q in obj.get('quality_changes_v1', []):
+        client = {'claude': 'Claude Code', 'codex': 'Codex'}[q['client']]
+        kind = {'version': 'version', 'model': 'model', 'effort': 'reasoning effort', 'joint': 'several settings'}[q['kind']]
+        change = kind if q['kind'] == 'joint' else f"{kind} {q['old']} to {q['new']}"
+        effort = 'recorded' if q['effort_known'] else 'unknown'
+        lines.append(f"{client}: {change}. Old setting last seen {q['last_old']}, new setting first seen {q['first_new']}. "
+                     f"{q['days']} days per period. Rework before: {q['before_pct']:g}% ({q['before_n']} tasks). "
+                     f"After: {q['after_pct']:g}% ({q['after_n']} tasks). Reasoning effort: {effort}.")
     return lines + observed
 
 
 def _telemetry_categories(obj, lang='en'):
     categories = {
+        'quality_changes_v1': 'local dates, setup changes, comparable task counts and rework rates',
         'input_activity_v1': 'Aggregate activity counts over the 14 days: for each request, how many minutes the AI agent worked and how many tool calls it tried, plus overlapping sessions and a first-week/second-week split. No content, dates, names or file paths.',
         'practice_v1': 'Results of a short practice exercise the assistant ran: which of 4 answers were correct, and how many seconds it took.',
         'raw_skeleton_v1': 'anonymized session and task counts and durations',

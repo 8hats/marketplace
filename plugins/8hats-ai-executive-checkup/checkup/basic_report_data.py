@@ -304,6 +304,14 @@ KIT_INTERFACES = {'Claude Code', 'Codex', 'Antigravity'}          # Paseo needs 
 KIT_PROVIDERS = ('OpenAI', 'Anthropic', 'Google')
 
 
+def _setup_changes(pkg):
+    if 'quality_changes_v1' in pkg:
+        from quality_changes import valid_quality_changes
+        if valid_quality_changes(pkg['quality_changes_v1']):
+            return {'quality_changes_v1': pkg['quality_changes_v1']}
+    return {}
+
+
 def _current_activity(pkg):
     if 'agent_activity_v2' in pkg:
         from activity_projection import valid
@@ -334,7 +342,7 @@ def _current_task_telemetry(pkg):
 
 def kit_input(pkg, *, example=False):
     """(input dict with every field that could be filled, [(field, reason)] for the rest)."""
-    gaps, out = [], {'format': KIT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
+    gaps, out = [], {**_setup_changes(pkg), 'format': KIT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
                      **_current_task_telemetry(pkg)}
     names = [n for n in harnesses(pkg)['names'] if n in HARNESS_NAMES.values()]
     if pkg.get('interface') == 'paseo':
@@ -454,7 +462,7 @@ def short_input(pkg, *, example=False, brand=None):
     h = harnesses(pkg)
     kit_harnesses = {'names': [n for n in h['names'] if n in HARNESS_NAMES.values()], 'complete': h['complete']}
     return {
-        'format': SHORT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
+        **_setup_changes(pkg), 'format': SHORT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
         **_current_task_telemetry(pkg),
         'interface': 'Paseo' if pkg.get('interface') == 'paseo' else None,
         'harnesses': kit_harnesses, 'providers': providers(pkg),
@@ -478,7 +486,7 @@ def short_input(pkg, *, example=False, brand=None):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = '5a888ed8b2f8be1279986180df65494f4c417d8c'
+KIT_SHA = '6d49dbb9c40e8eaa4beeda4c88765b2b654364c9'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address

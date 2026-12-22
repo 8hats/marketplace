@@ -59,7 +59,7 @@ Uploading saves your checked results file to your 8Hats account → Reports so y
 
 When available, the preview also lists anonymized session and task counts and durations, subscription utilization and estimated API costs, and activity and tool-use statistics. These fields contain no message text, code, file paths, or secrets.
 
-The optional activity counts cover local reporting only: the legacy `observed_activity_v1` counts are computed locally; this build never uploads them. When available, `agent_activity_v2` carries the scoped AI activity and reported business-job counts. When available, `all_tasks_v1` includes reviewed and reported-complete task counts across all domains, completion message counts, unresolved claims and coverage. Review the exact upload preview and approve the file before sending it.
+The optional activity counts cover local reporting only: the legacy `observed_activity_v1` counts are computed locally; this build never uploads them. When available, `agent_activity_v2` carries the scoped AI activity and reported business-job counts. When available, `all_tasks_v1` includes reviewed and reported-complete task counts across all domains, completion message counts, unresolved claims and coverage. When available, `quality_changes_v1` includes up to three observed changes in client version, model or reasoning effort, local dates, comparison lengths, task counts and rework rates. Review the exact upload preview and approve the file before sending it.
 
 For integration testing only, `python3 checkup.py share-v3 --preview` prints the aggregate-only v3 result to stdout. It never replaces the upload file or sends data. This test format is not accepted by the upload command.
 
@@ -73,7 +73,7 @@ For integration testing only, `python3 checkup.py share-v3 --preview` prints the
 - The labelling instructions `CLASSIFY.md` and control messages `gold.json`.
 - The report renderer, styles and font license `report.py`, `design-tokens.css`, `report-fonts.css` and `OFL.txt`.
 - The A-team history, result file and report code `au_domain.py`, `au_audit.py`, `au_review.py`, `au_dials_v2.py`, `au_signs.py`, `au_metrics.py`, `au_trace.py`, `au_share.py`, `au_run.py`, `au_report.py`, `au_report_v2.py` and `au_report_engine.py`.
-- The scoped AI activity and business job counts `activity_projection.py`.
+- The scoped AI activity and business job counts `activity_projection.py`, and local setup comparisons `quality_changes.py`.
 - The aggregate activity counts per request `input_activity.py` and their numeric schema `input-activity-v1.schema.json`.
 - The local report builder `basic_report_data.py` and its `checkup-report/` templates.
 - The optional observed activity counts `observed_activity.py` (computed locally; this build never sends them).

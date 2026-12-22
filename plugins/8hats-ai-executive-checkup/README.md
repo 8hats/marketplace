@@ -18,6 +18,8 @@ The illustrated local HTML report uses bundled local images and fonts (zero remo
 - **Usage · AI activity:** daily AI agent time observed across the 14 days.
 - **Output · AI reports:** how many unique business jobs AI reported completing (each top-level job counts once; a completion claim alone does not verify delivery).
 
+When enough comparable tasks are available, your private report shows how often you returned work or took over before and after a change in Claude Code or Codex. It compares similar types of work around a change in client version, model or reasoning effort. Timing alone does not establish the cause. If you approve an upload, the preview includes the settings that changed, local dates, task counts and rework rates.
+
 Your agent runs a labelling helper inside your own session using your existing AI plan (no external vendor or separate paid key) to sort short excerpts from your sessions for job and pattern readings. If the helper is unavailable, the report shows measured scan counts only and leaves out readings that require labels.
 
 ## Share your report and explore the 8Hats AI Executive Benchmark
@@ -34,7 +36,9 @@ Visit the [8Hats AI Executive Benchmark](https://app.8hats.ai/benchmark) to see 
 
 **Runs.** It runs `claude --version` and `codex --version`. If it cannot tell your time zone from this computer or your Paseo schedules, it reads `git config user.email` and the time-zone offsets of your own commits from the last 60 days in projects your sessions used, and keeps only the offset. The programs it runs may write their own temporary files. It opens the report in your browser. If you approve sharing and need to sign in, it opens the sign-in page. After you sign in, it uses system tools to read your computer's system ID.
 
-**Labelling.** Your agent runs a labelling helper inside your own session on the model named in the Checkup instructions, using your existing AI plan. The working copies of the excerpts are deleted when the report is ready or the run ends. If you stop or close a session part way, they can stay in the work folder, and you can delete that folder.
+**Labelling.** When enough comparable tasks are available, your private report shows how often you returned work or took over before and after a change in Claude Code or Codex. It compares similar types of work around a change in client version, model or reasoning effort. Timing alone does not establish the cause. If you approve an upload, the preview includes the settings that changed, local dates, task counts and rework rates.
+
+Your agent runs a labelling helper inside your own session on the model named in the Checkup instructions, using your existing AI plan. The working copies of the excerpts are deleted when the report is ready or the run ends. If you stop or close a session part way, they can stay in the work folder, and you can delete that folder.
 
 **Sharing.** The Checkup uses your existing 8Hats sign-in or starts a new one only after you approve the previewed file. Browser sign-in requests write-only `diagnostics:write` access to save approved summaries, and the one-way device code links uploads from this computer to your 8Hats account. The summary contains activity counts and setup details. It excludes chat text, prompts and file contents. To recognise your computer in your account, the Checkup derives that one-way device code from your computer's system ID, your user name on that computer, a value linked to your 8Hats account, your operating system and your chip type, and sends it together with a public key for that computer. The system ID and your user name never leave your computer. The upload goes only to app.8hats.ai.
 
