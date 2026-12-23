@@ -205,9 +205,12 @@ the plugin ends meanwhile, nothing changes and it looks again. If a room has no 
 new: the agent gets everything, and the log says `found no join event`.
 
 - The agent reads the history with `ac_read` (`kind: "history"`): the oldest first, 20 entries per call, further
-  with `next_cursor` as `cursor`. The connector cannot start at the newest entry or at a date. When something new
-  appears in the room between two calls, the room refuses the cursor (`Invalid or stale cursor`), and the
-  agent has to start again.
+  with `next_cursor` as `cursor`. When something new appears in the room between two calls, the room refuses the
+  cursor (`Invalid or stale cursor`), and the agent has to start again.
+- With `order: "newest"` it reads from the newest entry back: messages and files, but no other events of the room, 20
+  per call, each page in the order of time. `next_cursor`, passed with the same `order`, gives the page before, also
+  after something new appeared. This takes nothing from the unread messages. The plugin asks the room service for this
+  list itself; the connector is unchanged.
 - `ac_messages` can start later than the oldest unread message: with `after_wire_id`, the last message that the agent
   has seen, or with `since`, an ISO time with a time zone. It returns the unread ones after that point, the oldest first, then the repeats after it.
   What is older stays unread and is not confirmed: `skipped` counts it, `remaining` counts only what comes after the

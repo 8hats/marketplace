@@ -22,13 +22,13 @@ export async function skipHistory(client, connectionId, { onHistory, log }) {
     try { page = await client.request(`/events?after=${after}&limit=100&wait_ms=0`, { origin: row.origin, credential: row.credential }); }
     catch (error) {
       // Revoked or expired. The connector meets the same answer, stops for good and reports it.
-      if (error.code === 'unauthenticated') return;
+      if (error.diagnostic?.reason === 'http_auth') return;
       throw error;
     }
-    if (!Array.isArray(page?.events) || !Number.isSafeInteger(page.cursor) || typeof page.has_more !== 'boolean') throw failure('invalid_central_response', 'The room answered with something else than events.');
+    if (!Array.isArray(page?.events) || !Number.isSafeInteger(page.cursor) || typeof page.has_more !== 'boolean' || (page.has_more && page.cursor <= after)) throw failure('invalid_central_response', 'The room answered with something else than events.');
     join = page.events.find(event => isJoin(event, row));
     files.push(...page.events.filter(event => event?.resource?.kind === 'attachment' && !(event.seq > join?.seq)).map(event => event.resource.id));
-    more = page.has_more && page.cursor > after;
+    more = page.has_more;
     after = page.cursor;
   }
   if (!join) {

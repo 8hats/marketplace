@@ -81,14 +81,17 @@ test('a lost connection and a restart during the look at the history lose nothin
   assert.deepEqual(seen(await context.shim.call('ac_messages')), ['early 1']);
 });
 
-test('an answer that does not say whether more events follow is no proof that there is no join', async t => {
+for (const [what, change] of [
+  ['that does not say whether more events follow', data => delete data.has_more],
+  ['that promises more events and does not move on', data => Object.assign(data, { events: [], cursor: 0, has_more: true })],
+]) test(`an answer ${what} is no proof that there is no join`, async t => {
   const context = await joined(t, { old: 150 }), { root, room, id } = context, handle = room.handle.bind(room);
   let broken = 1;
   room.handle = async request => {
     const answer = await handle(request);
     if (!new URL(request.url, room.origin).pathname.endsWith('/events') || broken-- <= 0) return answer;
     const { data } = JSON.parse(answer.body);
-    delete data.has_more;
+    change(data);
     return { ...answer, body: JSON.stringify({ data }) };
   };
   post(room, 1, 'new');
@@ -97,11 +100,11 @@ test('an answer that does not say whether more events follow is no proof that th
   assert.equal(readRecord(root, a, id).history_end, 151);
 });
 
-test('a connection that the room revoked before its first opening stops, as any other does', async t => {
+for (const [status, code] of [[401, 'unauthenticated'], [403, 'forbidden']]) test(`a connection that the room refuses with ${status} before its first opening stops, as any other does`, async t => {
   const { root, room } = await joined(t, { old: 10 }), handle = room.handle.bind(room);
-  room.handle = async request => (request.url.includes('/exchange') ? handle(request) : { status: 401, body: JSON.stringify({ error: { code: 'unauthenticated', message: 'unauthenticated', request_id: 'fake' } }) });
+  room.handle = async request => (request.url.includes('/exchange') ? handle(request) : { status, body: JSON.stringify({ error: { code, message: code, request_id: 'fake' } }) });
   start(t, root, room);
-  await until(async () => /unauthenticated/.test((await runRooms(root, ['status'])).stdout), 'the status');
+  await until(async () => new RegExp(code).test((await runRooms(root, ['status'])).stdout), 'the status');
   let asked = 0;
   const count = room.handle;
   room.handle = request => { asked++; return count(request); };

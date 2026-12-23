@@ -150,6 +150,13 @@ export class FakeRoom {
         return this.#operations.get(key);
       }, agent));
     }
+    if (route === '/messages' && method === 'GET') {
+      // As in the room service: messages and files only, the newest page first, each page in the order of time.
+      const limit = Number(searchParams.get('limit') ?? 80), before = Number(searchParams.get('cursor') ?? Infinity);
+      if (Number.isNaN(before)) return this.#error(400, 'invalid_request');
+      const all = this.#events.filter(event => ['message', 'attachment'].includes(event.resource.kind) && event.seq < before), page = all.slice(-limit);
+      return this.#data({ items: page.map(event => ({ id: event.resource.id, author: this.#authors.get(event.resource.id), text: this.#texts.get(event.resource.id), at: event.at })), ...(all.length > limit ? { next_cursor: String(page[0].seq) } : {}) });
+    }
     if (route === '/files' && method === 'GET') {
       // As in the room service: the oldest first, at most 100.
       const all = this.#events.filter(event => event.resource.kind === 'attachment'), files = all.filter(event => event.seq > after).slice(0, 100), cursor = files.at(-1)?.seq ?? after;

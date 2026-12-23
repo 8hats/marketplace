@@ -75,6 +75,17 @@ test('messages that no turn proved are repeated only after the starting point', 
   assert.deepEqual(seen(await shim.call('ac_messages')), ['repeat: message 3', 'repeat: message 4', 'repeat: message 5']);
 });
 
+test('an old notice that the connector drops meanwhile is not counted twice', async t => {
+  const { room, shim, staged } = await open(t, { unread: 5 });
+  for (const kind of ['roomHeartbeatNotice', 'postMessage', 'postMessage']) room.post(kind, `new ${room.lastSeq}`);
+  room.events.slice(-3).forEach((event, index) => { event.at = minute(6 + index); });
+  await until(() => staged().length === 8, 'the new events');
+  // The room has no current notice any more, so the connector drops the saved one during the next call.
+  room.events[5].kind = 'ended';
+  const answer = await shim.call('ac_messages', { since: minute(7), limit: 1 });
+  assert.deepEqual([seen(answer), answer.remaining, answer.skipped], [['new 6'], 1, 5]);
+});
+
 test('an unknown id and a wrong starting point are errors and change nothing', async t => {
   const { ids, shim, staged } = await open(t);
   await refused(() => shim.call('ac_messages', { after_wire_id: 'no-such-message' }), 'unknown_message');

@@ -210,7 +210,8 @@ export function runRooms(root, args, input = '') {
     child.stdin.end(input);
   });
 }
-export const allPoll = (room, names, since = Date.now()) => until(() => names.every(name => (room.polls(since)[name] ?? 0) >= 2), `polls from ${names}`);
+/** The second poll shows that the first was answered. The look for the join does not wait for events and is no poll. */
+export const allPoll = (room, names, since = Date.now()) => until(() => names.every(name => room.requests.filter(request => request.agent === name && request.waitMs > 0 && request.at >= since).length >= 2), `polls from ${names}`);
 
 export async function setup(t, options) {
   const root = scratch(t), room = new FakeRoom(options), ids = {};

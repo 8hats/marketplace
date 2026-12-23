@@ -60,6 +60,9 @@ export async function readAfter(client, handler, { after_wire_id, since, ...args
   // Without a later one: an id that no event has, for the connector's own empty answer.
   const result = await handler({ ...args, wire_ids: ids.length > 0 ? ids : ['none'] }, {});
   if (result.isError) return result;
-  const { remaining = 0 } = result.structuredContent, skipped = Math.min(staged.length - later.length, remaining);
+  // Counted now: the connector may have dropped outdated notices meanwhile, and what it returns stays in the list until
+  // the agent has it.
+  const older = (client.row?.staged ?? []).filter(event => isAfter({ id: event.resource.id, seq: event.seq, at: event.at }) === false).length;
+  const { remaining = 0 } = result.structuredContent, skipped = Math.min(older, remaining);
   return { ...result, structuredContent: { ...result.structuredContent, remaining: remaining - skipped, skipped } };
 }
