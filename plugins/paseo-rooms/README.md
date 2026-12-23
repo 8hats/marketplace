@@ -244,6 +244,8 @@ new: the agent gets everything, and the log says `found no join event`.
   per call, each page in the order of time. `next_cursor`, passed with the same `order`, gives the page before, also
   after something new appeared. This takes nothing from the unread messages. The plugin asks the room service for this
   list itself; the connector is unchanged.
+- The room also writes an event for each command of the agent, with all that it returned. `ac_messages` gives these
+  results only when no message or other news is left, so that a message does not wait behind them.
 - `ac_messages` can start later than the oldest unread message: with `after_wire_id`, the last message that the agent
   has seen, or with `since`, an ISO time with a time zone. It returns the unread ones after that point, the oldest first, then the repeats after it.
   What is older stays unread and is not confirmed: `skipped` counts it, `remaining` counts only what comes after the

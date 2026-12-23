@@ -41,7 +41,12 @@ export class FakeRoom {
   gone = new Set();
   #texts = new Map();
   #authors = new Map();
+  /** The length of what a command returns. */
+  commandSize = 10;
+  /** Whether the results of commands cannot be read now. */
+  failCommandReads = false;
   #operations = new Map();
+  #commands = new Map();
   #agents = new Map();
   #invitations = new Map();
   #events = [];
@@ -156,6 +161,19 @@ export class FakeRoom {
       if (Number.isNaN(before)) return this.#error(400, 'invalid_request');
       const all = this.#events.filter(event => ['message', 'attachment'].includes(event.resource.kind) && event.seq < before), page = all.slice(-limit);
       return this.#data({ items: page.map(event => ({ id: event.resource.id, author: this.#authors.get(event.resource.id), text: this.#texts.get(event.resource.id), at: event.at })), ...(all.length > limit ? { next_cursor: String(page[0].seq) } : {}) });
+    }
+    if (route === '/commands' && method === 'POST') {
+      // As in the room service: each command, also a read, is an event for the agent that sent it.
+      const { command, arguments: input } = JSON.parse(body), id = randomUUID();
+      const answer = { command_id: id, state: 'completed', result: { status: command === 'consumer.ac.read' ? 'ok' : 'committed', data: { input, text: 'x'.repeat(this.commandSize) } } };
+      this.#commands.set(id, { agent, answer });
+      this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'commandResult', resource: { kind: 'command', id }, at: new Date().toISOString(), only: agent });
+      return this.#data(answer);
+    }
+    if (route.startsWith('/commands/') && method === 'GET') {
+      if (this.failCommandReads) return this.#error(503, 'central_unavailable');
+      const command = this.#commands.get(route.split('/').at(-1));
+      return command?.agent === agent ? this.#data(command.answer) : this.#error(404, 'not_found');
     }
     if (route === '/files' && method === 'GET') {
       // As in the room service: the oldest first, at most 100.

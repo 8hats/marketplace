@@ -3,7 +3,7 @@ import { codeOf, failure } from './failure.mjs';
 import { checkOrder, readInOrder, withOrder } from './newest.mjs';
 import { runTool } from './receipts.mjs';
 import { Replies } from './replies.mjs';
-import { checkStart, readAfter, startOf, withStart } from './start.mjs';
+import { checkStart, readUnread, startOf, withStart } from './start.mjs';
 
 /**
  * Connector tools that agents do not get. Waiting inside a turn costs what this plugin saves, and
@@ -123,8 +123,10 @@ export class Calls {
           throw failure('file_contains_credential', 'The file was not sent: it contains the private credential of a room connection. Do not send it in another form.');
         }
         if (name === 'ac_read') return readInOrder(seat.client, handler, args);
-        if (name === 'ac_messages') isAfter = await startOf(seat.client, args, this.handover.given(seat.agentId, seat.connectionId));
-        return isAfter ? readAfter(seat.client, handler, args, isAfter) : handler(args, {});
+        // Messages that the agent names are read as they are.
+        if (name !== 'ac_messages' || args.wire_ids) return handler(args, {});
+        isAfter = await startOf(seat.client, args, this.handover.given(seat.agentId, seat.connectionId));
+        return readUnread(seat.client, handler, args, isAfter);
       }));
       if (name === 'ac_messages' && !result.isError) {
         given = await this.handover.prepare(seat, args, result, events, isAfter);
