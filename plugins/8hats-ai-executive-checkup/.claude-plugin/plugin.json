@@ -1,7 +1,7 @@
 {
   "name": "8hats-ai-executive-checkup",
   "displayName": "8Hats AI Executive Checkup",
-  "version": "7.26.1",
+  "version": "7.26.2",
   "description": "Run the free 8Hats AI Executive Checkup in Claude Code. Read a local report on your AI activity and choose whether to save a summary to your 8Hats account.",
   "author": {
     "name": "8Hats Lab",

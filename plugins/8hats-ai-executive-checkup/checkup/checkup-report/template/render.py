@@ -212,7 +212,7 @@ def activity_evidence(v):
                   f"We labelled {f(j['labelled_items'])} of {f(j['eligible_items'])} eligible items.")
         coverage = 'Partial job coverage.' if v['jobs_coverage'] == 'partial' else 'Full job coverage in the reviewed history.'
         jobs = (f"{f(j['business_claim_messages'])} completion messages, {f(j['unresolved_business_claims'])} unresolved. "
-                f"{f(j['checked_business_jobs'])} business jobs checked, {f(j['accepted_business_jobs'])} accepted. "
+                f"{f(j['checked_business_jobs'])} business tasks identified, {f(j['accepted_business_jobs'])} accepted. "
                 f"{labels} {coverage} We did not scale up the counts.")
     return (f'<section class="ae"><div class="w two top"><article><p class="kick">AI agent activity</p>'
             f'<h2>What started the work?</h2><p>{time}</p></article><article class="am"><p class="kick">Business jobs</p>'
@@ -374,7 +374,97 @@ def task_evidence(a, active, tasks):
             f'<div class="advice"><p class="eyeline">For your next Checkup</p>{advice}</div></section>')
 
 
-def short(a,slot='',local=False):
+# Quality changes: rework rate before and after a version, model or effort change. Timing only, never a cause.
+QC_CLIENT = {'claude': 'Claude Code', 'codex': 'Codex'}
+QC_KIND = {'version': 'Version', 'model': 'Model', 'effort': 'Reasoning effort'}
+QC_MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
+QC_RATE = 'Rework rate: tasks you sent back or took over, per task, adjusted for task type.'
+
+
+def quality_changes(a):
+    """Newest first, three at most. Each row carries its two date windows and the difference in points."""
+    from datetime import date, timedelta
+    day = lambda d, year=False: f'{d.day}&nbsp;{QC_MONTHS[d.month-1]}' + (f'&nbsp;{d.year}' if year else '')
+    span = lambda x, y: day(x, True) if x == y else f'{day(x, x.year != y.year)} – {day(y, True)}'
+    out = []
+    for r in (a.get('quality_changes_v1') or [])[:3]:
+        old, new, one = date.fromisoformat(r['last_old']), date.fromisoformat(r['first_new']), timedelta(days=1)
+        end, start, n = min(old, new - one), new + one, max(r['days'], 1) - 1
+        diff = round(r['after_pct'] - r['before_pct'], 1)
+        what = 'Several settings changed' if r['kind'] == 'joint' else f"{QC_KIND[r['kind']]} {html.escape(str(r['old']))} → {html.escape(str(r['new']))}"
+        out.append(dict(r, title=f"{QC_CLIENT[r['client']]} · {what}", last=day(old, True), first=day(new, True),
+                        before=span(end - n * one, end), after=span(start, start + n * one), diff=diff,
+                        points='No difference' if not diff else f"{'+' if diff > 0 else '−'}{abs(diff):.1f} <small>{pl(abs(diff), 'point')}</small>",
+                        way='same' if not diff else 'more' if diff > 0 else 'less'))
+    return out
+
+
+def quality_short(r):
+    """Wording of one change for the short card: compact windows, whole percentages where exact, points as pp."""
+    from datetime import date, timedelta
+    old, new, one = date.fromisoformat(r['last_old']), date.fromisoformat(r['first_new']), timedelta(days=1)
+    end, start, n = min(old, new - one), new + one, (max(r['days'], 1) - 1) * one
+    day = lambda d: f'{d.day}&nbsp;{QC_MONTHS[d.month-1]}'
+    def span(x, y):
+        if x.year != y.year: return f'{day(x)}&nbsp;{x.year} – {day(y)}&nbsp;{y.year}'
+        return f'{day(x)} – {day(y)}' if x.month != y.month else f'{x.day}–{day(y)}'
+    client, was, now = QC_CLIENT[r['client']], html.escape(str(r['old'])), html.escape(str(r['new']))
+    name = {'joint': f'{client} · several settings', 'version': f'{client} {was}&nbsp;→&nbsp;{now}',
+            'model': f'{client} · {was} → {now}'}.get(r['kind'], f'{client} · {was}&nbsp;→&nbsp;{now}')
+    side = lambda label, when, pct, count, tone: (
+        f'<div class="qc-w"><p><b>{label}</b> · {when} · {f(count)} {pl(count, "task")}</p>'
+        f'<div class="rail {tone}" role="img" aria-label="{label}: {pct:g}% of comparable tasks returned or taken over"><i style="width:{min(max(pct, 0), 100):.2f}%"></i></div></div>')
+    diff = r['diff']
+    return dict(name=name, seen=f'{new.day:02d}&nbsp;{QC_MONTHS[new.month-1]}&nbsp;{new.year}',
+                kind='Several settings' if r['kind'] == 'joint' else QC_KIND[r['kind']],
+                rates=f"{r['before_pct']:g}% → {r['after_pct']:g}%",
+                pp='0 pp' if not diff else f"{'+' if diff > 0 else '-'}{abs(diff):g} pp",
+                sides=side('Before', span(end - n, end), r['before_pct'], r['before_n'], 'was')
+                      + side('After', span(start, start + n), r['after_pct'], r['after_n'], {'more': 'hum', 'less': '', 'same': 'was'}[r['way']]),
+                effort='' if r['effort_known'] else '<span class="qc-q">Reasoning effort: unknown</span>')
+
+
+def quality_latest(a, href):
+    """Short report: the latest change in one compact card."""
+    rows = quality_changes(a)
+    if not rows:
+        return ''
+    r = rows[0]
+    s = quality_short(r)
+    more = f'See all {len(rows)} changes' if len(rows) > 1 else 'See dates and method'
+    # Only a paired local HTML file has a guaranteed changes anchor.
+    if href != 'detailed.html#changes':
+        more = html.escape(a['label'])
+    return (f'<section class="qc-s" data-quality-change><div class="w"><div class="paper"><div><p class="kick">Latest change in your AI setup</p>'
+            f'<h3>{s["name"]}</h3><p class="mu">First observed {s["seen"]}</p><p class="qc-p"><span>{s["kind"]}</span>{s["effort"]}</p></div>'
+            f'<div class="qc-n"><p class="qc-r"><strong>{s["rates"]}</strong><b class="qc-pp {r["way"]}">{s["pp"]}</b></p>{s["sides"]}</div>'
+            f'<p class="nt">Share of comparable tasks you returned or took over. Timing alone does not prove cause. <a href="{href}">{more} →</a></p></div></div></section>')
+
+
+def quality_section(a):
+    """Detailed report: every change with its dates, comparable task counts and the caveat."""
+    rows = quality_changes(a)
+    if not rows:
+        return ''
+    cell = lambda t, when, pct, n: (f'<div><p><b>{t}</b> · {when}</p><strong>{pct:.1f}%</strong>'
+                                    f'<div class="rail hum" role="img" aria-label="{t}: {pct:.1f}% of tasks sent back or taken over"><i style="width:{min(max(pct, 0), 100):.2f}%"></i></div>'
+                                    f'<p>{f(n)} comparable {pl(n, "task")}</p></div>')
+    body = ''
+    for r in rows:
+        effort = '' if r['effort_known'] or r['kind'] == 'effort' else ' Reasoning effort was not recorded, so it may have changed too.'
+        body += paper(r['title'],
+                      f'<p class="mu">Old setting last seen {r["last"]} · new setting first seen {r["first"]} · {r["days"]} {pl(r["days"], "day")} on each side</p>'
+                      f'<div class="qc-m">{cell("Before", r["before"], r["before_pct"], r["before_n"])}{cell("After", r["after"], r["after_pct"], r["after_n"])}'
+                      f'<div class="qc-d {r["way"]}"><p><b>Difference</b></p><strong>{r["points"]}</strong><p>{"same rework rate" if not r["diff"] else r["way"] + " rework after the change"}</p></div></div>'
+                      + (mini(effort.strip()) if effort else ''), 'full')
+    return (f'<section class="qc" id="changes"><div class="w hd"><h2 class="xl">What changed in your AI setup</h2><p class="sub">Rework before and after</p></div>'
+            f'<div class="w"><p class="big">{QC_RATE} A lower rate means you stepped in less often.</p>{body}'
+            f'<p class="mini">Dates are local. The day a new setting first appeared is left out, and both sides use the same mix of task types. '
+            f'The dates line up, which alone does not show that the change caused the difference: other things may have changed in the same days, '
+            f'and periods of neighbouring changes can overlap. No significance test was run. To confirm, repeat a few tasks under the same conditions.</p></div></section>')
+
+
+def short(a,slot='',local=False,*,findings_html=''):
     link=html.escape(a['href']);to=lambda part:link+part if link=='detailed.html' or link[0]=='/' and '#' not in link else link
     profile = a.get('au_rework_profile')
     cause = top_rework_cause(profile)
@@ -401,9 +491,14 @@ def short(a,slot='',local=False):
     if image:
         drv = drv.replace('</a></div>', '</a><div class="tr">'+CARD_BUTTON+'</div></div>')
     evidence = task_evidence(a, active, tasks)
-    return header+'<main id="summary">'+lead(a,0)+deck(a,deck_insight(streams,profile,cause))+evidence+(drv if local else '')+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what your AI did after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
+    task_evidence_present = bool(evidence)
+    if local:
+        evidence = findings_html + evidence
+        if drv:
+            drv = '<details class="w driver-link"><summary>Discover your AI driver style</summary>' + drv + '</details>'
+    return header+'<main id="summary">'+lead(a,0)+deck(a,deck_insight(streams,profile,cause))+evidence+(quality_latest(a,to('#changes')) if local else '')+(drv if local else '')+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what happened after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
 <div class="locks"><div><span class="lk">{LOCK}<span aria-hidden="true">••{'' if a['claims'] is None else ' / '+f(a['claims'])}</span></span><h3>Unverified “done”</h3><p>How many “done” messages came without supporting evidence?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">•• %</span></span><h3>Rework &amp; 6 causes</h3><p>Why did AI get sent back, and how deep were the fix loops?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">{mask}</span></span><h3>{title}</h3><p>{description}</p></div></div></div></section>
-{slot}<section class="one"><div class="w"><div class="onep">{im(f'p-{tip_index}','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip{tip_index}">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip{tip_index}">Copy prompt</button><span class="prompt-copy-status" role="status" aria-live="polite"></span><a href="{to('#prompts')}">Get more prompts tailored to your rework causes in the detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+('' if evidence else retention(a,active,tasks))+('' if local else drv)+panel+invite(a)+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
+{slot}<section class="one"><div class="w"><div class="onep">{im(f'p-{tip_index}','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip{tip_index}">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip{tip_index}">Copy prompt</button><span class="prompt-copy-status" role="status" aria-live="polite"></span><a href="{to('#prompts')}">Explore the prompts in your free detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+('' if task_evidence_present else retention(a,active,tasks))+('' if local else drv)+panel+invite(a)+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
 PAGES=9 # printed pages of the complete detailed report; shoot.js checks the same number. The output section continues the page of the work section
 PH=lambda a,n,t=None:f'<div class="ph">8Hats AI Executive Checkup<span>{t or ("Sample · Illustrative data" if a["ex"] else "Detailed report")} · {n+1} / {PAGES}</span></div>'
 def sec(a,id,n,title,sub,pic,alt,h,p,body):
@@ -538,6 +633,7 @@ def detailed(a,offer=None):
     EV+=f'''<div class="chk">{flags(a['claims'],a['proof'])}<p><b>Worth checking</b> · For {f(a['proof'])} of {f(a['claims'])} “done” messages, the record lacked supporting evidence. The work may still be correct. Check the original result before relying on it.</p></div>''' if CP and a['claims'] else ''
     o+=f'''<section class="ae"><div class="w two top"><article><p class="kick">Autonomy</p><h2>How long did AI work after you wrote?</h2>{AU}{RT}</article>
 <article class="am"><p class="kick">Evidence</p><h2>Which results did you confirm?</h2>{EV or missing(a,'business_flags','sent_back','no_proof')}</article></div><p class="w pon"><a href="#prompts">Find 8 prompts to improve your setup on the next page →</a></p></section>'''
+    o+=quality_section(a)
     cards=''.join(f'<article class="pr {"on" if j==5 else ""}">{im(f"p-{j}","","prop")}<p class="kick">{tg.split(" · ")[1]}</p><h3>{ti}</h3><p id="tip{j}">{m}</p><button class="btn" data-prompt="tip{j}" aria-label="Copy prompt · {ti}">Copy prompt</button></article>' for j,(tg,ti,m) in enumerate(TIPS))
     gap=f"In {f(a['proof'])} of {f(a['claims'])} “done” messages, we couldn’t see how AI checked the result. " if CP and a['claims'] else ''
     o+=f'''<section class="det prs" id="prompts">{PH(a,2)}<div class="w"><div class="hd"><h2 class="xl">8 prompts to improve your setup</h2><p class="sub">Ready to copy</p></div><p class="big sl">Start with <a href="#tip5">Make “done” easy to verify</a>. {gap}Paste the prompt into your next request.</p><div class="pg">{cards}</div><a class="up" href="#summary">Back to overview ↑</a></div></section>

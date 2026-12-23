@@ -93,7 +93,7 @@ def local_art(body):
     return with_pictures(body, files), '<style>' + ''.join(styles) + '</style>'
 
 
-def short_page(x, slot='', head='', script='', *, local_profile=False, task_summary=None):
+def short_page(x, slot='', head='', script='', *, local_profile=False, task_summary=None, findings_html=''):
     """For a package that embeds the kit: x is the input as a dict. slot, head and script are the package's own trusted HTML.
     Returns the page and the parsed figures. Raises data.BadInput. Never pass reader text or names in the slots unescaped."""
     import data
@@ -114,7 +114,7 @@ def short_page(x, slot='', head='', script='', *, local_profile=False, task_summ
             # Preserve the approved local legacy estimate only when no new sibling was supplied.
             if 'all_tasks_v1' not in x:
                 a.pop('all_tasks_v1', None)
-    body, styles = local_art(render.short(a, slot, local=True))
+    body, styles = local_art(render.short(a, slot, local=True, findings_html=findings_html))
     return page('8Hats AI Executive Checkup · short', body, render.local_card(a) or render.card(a), head + styles, script), a
 
 

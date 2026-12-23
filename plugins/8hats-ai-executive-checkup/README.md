@@ -16,7 +16,11 @@ The illustrated local HTML report uses bundled local images and fonts (zero remo
 
 - **Power · Busiest minute:** how many AI agents were active in your busiest minute.
 - **Usage · AI activity:** daily AI agent time observed across the 14 days.
-- **Output · AI reports:** how many unique business jobs AI reported completing (each top-level job counts once; a completion claim alone does not verify delivery).
+- **Output · AI reports:** how many distinct tasks AI reported finishing. The label identifies the types of work included. A separate business breakdown shows how many reported completions you accepted in writing when that overlap is measurable. Completion messages can repeat for the same task.
+
+When available, the private upload preview includes three counts for this breakdown. They cover written acceptance among reported completions and uncertain business classifications overall and among reported completions. Public report links omit these counts.
+
+When enough comparable tasks are available, your private report shows how often you returned work or took over before and after a change in Claude Code or Codex. It compares similar types of work around a change in client version, model or reasoning effort. Timing alone does not establish the cause. If you approve an upload, the preview includes the settings that changed, local dates, task counts and rework rates.
 
 Your agent runs a labelling helper inside your own session using your existing AI plan (no external vendor or separate paid key) to sort short excerpts from your sessions for job and pattern readings. If the helper is unavailable, the report shows measured scan counts only and leaves out readings that require labels.
 

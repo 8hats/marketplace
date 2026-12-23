@@ -34,6 +34,13 @@ from urllib.parse import urlsplit
 import paseo_author
 import registry_loader
 
+# Only the full Checkup ships the optional comparison module.
+if Path(__file__).with_stem('quality_changes').is_file():
+    from quality_changes import record as _record_quality
+else:
+    def _record_quality(*args):
+        pass
+
 ALLOW = registry_loader.allowlist()
 COUNT = ('0', '1–2', '3–5', '6–10', '11–25', '26–50', '51–100', '101–250', '>250')
 TOKEN = ('<0.1 M', '0.1–1 M', '1–5 M', '5–20 M', '20–50 M', '>50 M')
@@ -707,6 +714,7 @@ class SessionCounter:
     def __init__(self, provider):
         self.provider = provider
         self.turns, self.calls, self.results = {}, {}, {}
+        self.quality_marks, self.quality_version = [], None
         self.meta, self.misc = {}, Counter()
         self.skills, self.mcp = Counter(), Counter()
         self.rate, self.cost, self.added, self.removed = None, None, None, None
@@ -774,6 +782,8 @@ class SessionCounter:
         if self.provider == 'codex' and typ == 'session_meta':
             self.meta.update(p)
             self.root_id = p.get('id')
+            self.quality_version = p.get('cli_version')
+            self.turn_model = None
         elif self.provider == 'claude' and not self.root_id:
             self.root_id = d.get('sessionId')
         origin = d.get('origin')
@@ -829,6 +839,8 @@ class SessionCounter:
             m = d.get('message') or {}
             if typ == 'assistant' and not d.get('isSidechain'):
                 self.model_mark(timestamp, m.get('model'))
+                _record_quality(self.quality_marks, timestamp, d.get('version'), m.get('model'),
+                                d.get('effort', d.get('perTurnEffort', m.get('effort'))))
                 key = m.get('id') or d.get('uuid') or str(self.seq)
                 row = self.turns.setdefault(key, {'time': timestamp.isoformat(), 'tools': []})
                 if m.get('content'):
@@ -983,6 +995,8 @@ class SessionCounter:
                                 if self.turn_model and (rec_turn is None or self.turn_model[0] == rec_turn)
                                 else None)
                 self.model_mark(timestamp, proven_model)
+                _record_quality(self.quality_marks, timestamp, self.quality_version, proven_model,
+                                self.context.get('effort') if proven_model else None)
                 row = self.turns.setdefault(key, {'time': timestamp.isoformat(), 'tools': []})
                 row.update({k: v for k, v in {'model': self.context.get('model'), 'effort': self.context.get('effort'),
                             'mode': self.context.get('approval_policy'), 'sandbox_policy': self.context.get('sandbox_policy')}.items() if v is not None})
@@ -1220,7 +1234,7 @@ class SessionCounter:
                 check_evidence.append((start, receipt, 'code_edit'))
             if key in self.verification_calls:
                 check_evidence.append((start, receipt, 'check'))
-        return {'provider': self.provider, 'meta': self.meta, 'turns': list(self.turns.values()), 'tools': dict(Counter(self.calls.values())),
+        return {'quality_marks': self.quality_marks, 'provider': self.provider, 'meta': self.meta, 'turns': list(self.turns.values()), 'tools': dict(Counter(self.calls.values())),
                 'matched': dict(matched), 'failed': dict(failed), 'skills': dict(self.skills), 'mcp': dict(self.mcp),
                 'misc': dict(self.misc), 'rate': self.rate, 'cost': self.cost, 'added': self.added, 'removed': self.removed,
                 'plugins': self.plugins, 'tool_messages': self.tool_messages if self.provider == 'codex' else list(self.turns.values()),

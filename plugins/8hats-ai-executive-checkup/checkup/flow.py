@@ -1537,6 +1537,8 @@ def cmd_prepare(a):
     if 'activity_review' in info:
         import activity_projection
         state['activity_review'] = activity_projection.stage(info['activity_review'], its)
+        import quality_changes
+        state['quality_marks_v1'] = quality_changes.stage(sessions)
     elif not PROJECT_ACTIVITY and info.get('agent_activity') is not None:
         state['agent_activity'] = info['agent_activity']  # local only
     state['label_sampling'] = sampling
@@ -2201,9 +2203,21 @@ def cmd_report(a):
             print('Warning: the 14-day benchmark counts could not be safely built and were skipped.', file=sys.stderr)
         else:
             pkg['benchmark_daily'] = counters
+    pkg.pop('business_detail_v1', None)
+    detail = None
     if PROJECT_ACTIVITY and 'activity_review' in state:
         import activity_projection
-        activity_projection.attach(pkg, state, labels if check['passed'] and not drift else {})
+        detail = activity_projection.attach(pkg, state, labels if check['passed'] and not drift else {})
+        if check['passed'] and not drift and (cal is None or cal.get('passed')) and state.get('quality_marks_v1'):
+            import quality_changes
+            try:
+                zone = resolve_tz(state['window']['timezone'])[0]
+            except SystemExit:
+                pass  # No reliable local zone. Omit this optional comparison.
+            else:
+                quality_changes.attach(pkg, state, labels, zone)
+    if detail is not None and check['passed'] and not drift and (cal is None or cal.get('passed')):
+        pkg['business_detail_v1'] = detail
     import observed_activity
     observed_activity.attach(pkg, state, labels, (_try_json(out / ANSWERS_FILE) or {}).get(observed_activity.ANSWER))
     share = share_payload(pkg, labels, check, control_labels)
