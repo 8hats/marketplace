@@ -162,3 +162,22 @@ test('a confirmation of a page that failed is repeated with the next page', asyn
   await polled();
   await until(async () => await unread() === 0, 'both confirmations');
 });
+
+test('the result of a command that nobody can read any more does not hold up the rest', async t => {
+  const { room, paseo, shim, unread, polled } = await open(t);
+  room.post('postMessage', 'one');
+  await polled();
+  assert.deepEqual(texts(await shim.call('ac_messages')), ['one']);
+  // The turn does not show the message, so the next one gets it again.
+  await paseo.endTurn(a);
+  await paseo.startTurn(a);
+  await annotate(shim);
+  room.gone.add(room.events.at(-1).resource.id);
+  await annotate(shim);
+  await polled();
+  const answer = await shim.call('ac_messages');
+  assert.equal(answer.isError, undefined, JSON.stringify(answer));
+  assert.deepEqual(answer.messages.map(message => message.code ?? `${message.repeat ? 'repeat: ' : ''}${message.text}`), ['not_found', 'repeat: one']);
+  assert.deepEqual([answer.command_results.map(item => item.request_wire_id), answer.remaining], [[room.events.at(-1).resource.id], 0]);
+  await until(async () => await unread() === 0, 'the confirmation');
+});

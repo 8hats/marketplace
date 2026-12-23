@@ -181,11 +181,12 @@ export class Handover {
       return true;
     };
 
-    // The connector returns one entry for each event, in order: commands in a list of their own.
-    const lists = { message: messages.values(), command: commands.values() };
+    // The connector returns one entry for each event, in order: the results of commands in a list of their own, but
+    // a command that the agent may not read any more among the messages.
+    const lists = { message: [...messages], command: [...commands] };
     let cut = 0;
     for (const event of events) {
-      const list = event.resource.kind === 'command' ? 'command' : 'message', value = lists[list].next().value, { id } = event.resource;
+      const list = event.resource.kind === 'command' && lists.command[0]?.wire_id === event.event_id ? 'command' : 'message', value = lists[list].shift(), { id } = event.resource;
       const own = value.from !== undefined && value.from.id === client.row?.agent_id, kept = event.resource.kind === 'message' && !own;
       const entry = { list, event, value: kept && known.has(id) ? { ...value, repeat: true } : value };
       if (kept) Object.assign(entry, { id, seq: event.seq, at: event.at, sha256: typeof value.text === 'string' ? hash(value.text) : null, unavailable: value.message_kind === 'unavailable' ? value.code : undefined });

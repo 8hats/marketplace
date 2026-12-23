@@ -31,13 +31,15 @@ export class FakeRoom {
   acknowledged = [];
   /** Files that agents uploaded. */
   files = [];
+  /** While true, the room does not tell its state, so that nobody knows which heartbeat is the current one. */
+  failSession = false;
   /** Runs before a confirmation is accepted, with the agent. Delay it to test a slow one. */
   onAcknowledge = async () => {};
   /** How many of the next confirmations fail. */
   failAcknowledge = 0;
   /** Ids of messages that cannot be read now, as when the service is overloaded. */
   unreadable = new Set();
-  /** Ids of messages that were deleted, so that nobody can read them. */
+  /** Ids of messages and commands that were deleted, so that nobody can read them. */
   gone = new Set();
   #texts = new Map();
   #authors = new Map();
@@ -119,6 +121,7 @@ export class FakeRoom {
     this.requests.push({ at: Date.now(), method, route, agent, ...(route === '/events' ? { after, waitMs } : {}) });
     if (route === '/session') {
       if (this.heartbeatSessionHangs) await delay(60000, undefined, { signal, ref: false });
+      if (this.failSession) return this.#error(503, 'central_unavailable');
       const current_id = this.#events.findLast(event => event.kind === 'roomHeartbeatNotice')?.resource.id ?? null;
       return this.#data({ room: { id: 'room-1', title: 'Fake room', status: 'in_progress', discussion: 'open', heartbeat: { current_id } } });
     }
@@ -171,8 +174,8 @@ export class FakeRoom {
       return this.#data(this.commandsPending ? { command_id: id, state: 'pending', result: { status: 'pending', request_wire_id: id } } : answer);
     }
     if (route.startsWith('/commands/') && method === 'GET') {
-      const command = this.#commands.get(route.split('/').at(-1));
-      return command?.agent === agent ? this.#data(command.answer) : this.#error(404, 'not_found');
+      const id = route.split('/').at(-1), command = this.#commands.get(id);
+      return command?.agent === agent && !this.gone.has(id) ? this.#data(command.answer) : this.#error(404, 'not_found');
     }
     if (route === '/files' && method === 'GET') {
       // As in the room service: the oldest first, at most 100.
