@@ -1,0 +1,123 @@
+import { Calls, listTools } from './calls.mjs';
+import { importConnector, installConnector } from './connector.mjs';
+import { codeOf } from './failure.mjs';
+import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
+import { Handover } from './handover.mjs';
+import { Health } from './health.mjs';
+import { PaseoCli } from './paseo-cli.mjs';
+import { installCommand, Rooms } from './rooms.mjs';
+import { hasLeft, Seats } from './seats.mjs';
+import { installShim, SERVER_NAME, shimSettings, socketFile } from './shims.mjs';
+import { ShimSocket } from './socket.mjs';
+import { Bindings, prepareStorage, storageRoot } from './storage.mjs';
+import { Wakes } from './wakes.mjs';
+
+/**
+ * Unsafe storage, an unreadable bindings file or a wrong connector throws here, so Paseo shows the
+ * plugin as failed with the reason. The alternative is a running plugin that polls nothing.
+ */
+export function createPlugin({ connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {} }) {
+  return function contribute(server) {
+    const root = storageRoot({ env });
+    socketFile(root);
+    prepareStorage(root);
+    const bindings = new Bindings(root);
+    const filename = installConnector(root, connectorSource), shim = installShim(root, shimSource);
+    const handover = new Handover({ root, bindings, log });
+    const rooms = new Rooms({ root, bindings, handover, log, token: installCommand(root, commandSource), ...roomsOptions });
+    const wakes = new Wakes({ bindings, handover, log, cli: PaseoCli.find({ root, env }), awaitsTools: agentId => rooms.awaitsTools(agentId),
+      recoverTools: agentId => rooms.recoverTools(agentId), ...wakeOptions });
+    let faults = null;
+    rooms.onDisconnected = (agentId, connection) => { wakes.disconnected(agentId, connection); faults?.close(agentId); };
+    rooms.activity = agentId => wakes.activity(agentId);
+    rooms.faults = (agentId, connection) => ({ codes: faults?.current(agentId) ?? [], unread: wakes.failed(agentId, connection).length });
+    const use = paseo => { rooms.use(paseo); wakes.use(paseo); };
+
+    // Gives an agent with a room its tools. An error here would keep the agent from opening.
+    server.addHook('agent.open.before', ({ request }, context) => {
+      use(context?.paseo);
+      if (request.purpose !== 'interactive') return request;
+      // Paseo opens an archived agent only to show its history, so this one is in use.
+      wakes.opened(request.agentId);
+      if (!request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
+      try {
+        const settings = shimSettings(root, shim, request.agentId, request.provider);
+        rooms.opened(request.agentId);
+        wakes.toolsReady(request.agentId);
+        return { ...request, mcpServers: { ...request.mcpServers, [SERVER_NAME]: settings } };
+      } catch (error) { log(`agent=${request.agentId} opens without room tools code=${codeOf(error)}`); return request; }
+    });
+
+    server.addHook('agent.turn.before', ({ agent, turnId }, { paseo }) => {
+      use(paseo);
+      handover.turnStarted(agent.id, turnId);
+    });
+
+    server.addHook('agent.turn.after', ({ agent, turnId, outcome }, { paseo }) => {
+      use(paseo);
+      handover.turnEnded(paseo, agent.id, turnId, outcome);
+      rooms.turnEnded(agent.id);
+      wakes.turnEnded(agent.id);
+    });
+
+    server.addHook('agent.archive.after', ({ agent }, { paseo }) => {
+      use(paseo);
+      wakes.archived(agent.id);
+    });
+
+    let seats = null, socket = null, stopping = false;
+    // The connector keeps the time of the last successful poll in memory, so it is null until the first one.
+    const evaluateSeats = state => {
+      const watched = connected(), now = Date.now();
+      wakes.tick();
+      // First the records, then the health file: its time of the tick says that every seat was evaluated.
+      try { faults?.evaluate(watched.map(item => localFacts(item, now)), now, { retired: state === 'retired' }); }
+      catch (error) { log(`could not evaluate the seats code=${codeOf(error)}`); }
+      return watched.map(({ agentId, connection, seat, expected }) => {
+        const reason = expected ? 'watched' : connection.reason === 'agent_archived' ? 'agent_archived' : 'paused';
+        return { seat: agentId, expected, reason, last_successful_poll: seat?.client?.lastSuccessAt ?? null };
+      });
+    };
+    const localFacts = ({ agentId, connection, seat, expected }, now) => {
+      let given = null;
+      try { given = handoverOf({ handover, wakes, agentId, connection, seat, now }); } catch (error) { log(`agent=${agentId} could not tell which messages it has code=${codeOf(error)}`); }
+      return { target: agentId, labels: { room: connection.room_name, seat: seat?.client?.row?.display_name }, expected, polling: pollingOf(seat), handover: given };
+    };
+    const connected = () => bindings.list().flatMap(({ agentId, connection }) => {
+      const seat = seats?.list().find(item => item.agentId === agentId && item.connectionId === connection.connection_id);
+      const expected = connection.state === 'active';
+      // Nobody waits for messages in a room that the agent left. A paused seat is closed, not left.
+      if (expected && hasLeft(seat)) return [];
+      return [{ agentId, connection, seat, expected }];
+    });
+    const health = new Health({ env, seats: evaluateSeats, log });
+    if (health.instance !== null) faults = new LocalFaults({ root: health.root, instance: health.instance, tickSeconds: health.tickSeconds, log });
+    const started = importConnector(filename).then(async connector => {
+      if (stopping) return;
+      seats = new Seats({ root, connector, log, ...seatOptions, onEvent: item => { wakes.hint(item); return seatOptions.onEvent?.(item); } });
+      rooms.seats = seats;
+      wakes.start(seats);
+      const opened = seats.list().length;
+      const tools = await listTools(connector);
+      socket = new ShimSocket({ root, tools, log, rooms, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      await socket.listen();
+      log(`started, saved seats: ${opened}`);
+    }).catch(error => {
+      log(`did not start code=${codeOf(error)}`);
+      exit(1);
+    });
+    // Not reached after a failed start, which ends the process.
+    void started.then(() => health.start());
+    return async () => {
+      stopping = true;
+      health.stop();
+      await started;
+      socket?.close();
+      // A wake that Paseo does not answer does not hold up the stop: the next process sends it again.
+      void wakes.stop();
+      await Promise.all([rooms.stop(seatOptions.stopMs), seats?.stop(), handover.stop(seatOptions.stopMs)]);
+      handover.close();
+      socket?.drop();
+    };
+  };
+}

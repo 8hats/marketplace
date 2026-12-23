@@ -1,0 +1,20 @@
+{
+  "name": "@8hats/paseo-rooms",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "vendor-connector": "node scripts/vendor-connector.mjs",
+    "check:daemon": "node scripts/daemon-check.mjs",
+    "check:handover": "node scripts/handover-check.mjs",
+    "check:rooms": "node scripts/rooms-check.mjs",
+    "check:wakes": "node scripts/wake-check.mjs",
+    "check:release": "node scripts/release-check.mjs",
+    "package:release": "node scripts/package-release.mjs"
+  },
+  "license": "SEE LICENSE IN LICENSE"
+}

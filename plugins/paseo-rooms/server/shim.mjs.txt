@@ -1,0 +1,188 @@
+// The program that gives one agent its room tools. The agent's provider starts it and speaks MCP with
+// it on standard input and output. It holds no room connection: it passes each call to the plugin over
+// a socket and passes the answer back. The plugin may restart meanwhile, so each call connects anew.
+//
+// This file is stored as text because Paseo does not tell a plugin where its folder is. The plugin
+// writes it to its storage. It must not import anything but Node's own modules.
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+
+// { socket, agent_id, token, provider }. Only the path is an argument: other users can read arguments.
+const grantFile = process.argv[2];
+/** How long to wait for a plugin that does not accept connections, for example during a restart. */
+const waitMs = Number(process.env.PASEO_ROOMS_WAIT_MS ?? 30000);
+/** How often to send one call again when the plugin ends without an answer. */
+const maxLost = 3;
+const protocols = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const instructions = 'Tools for the one room that this agent is connected to. The connection stays open while you are not running, so do not wait or poll for messages. Read new messages with ac_messages and files with ac_files. Read ac_conversation_structure before you write in a structured room. Give ac_send_file the full path of a file; if that is refused as path_not_supported, pass data_base64 and filename.';
+
+const readGrant = () => JSON.parse(readFileSync(grantFile, 'utf8'));
+
+/** Sends one request. Resolves with the answer and its socket, which still needs the confirmation. */
+function ask(request, signal) {
+  return new Promise((resolve, reject) => {
+    const { socket: address, agent_id, token } = readGrant();
+    const chunks = [];
+    let connected = false;
+    const socket = net.connect({ path: address, signal }, () => {
+      connected = true;
+      socket.write(`${JSON.stringify({ agent_id, token, ...request })}\n`);
+    });
+    socket.on('data', chunk => {
+      chunks.push(chunk);
+      // An answer is one line, so its only newline is its end.
+      if (chunk.at(-1) === 10) resolve({ answer: JSON.parse(Buffer.concat(chunks).toString('utf8')), socket });
+    });
+    socket.on('error', () => {});
+    socket.on('close', () => reject(Object.assign(new Error('No answer'), { connected })));
+  });
+}
+
+/**
+ * Asks until the plugin answers. Sending a call again is safe: the id tells the plugin that it is the
+ * same call, and the plugin and the room recognise one that was already carried out.
+ */
+async function forward(request, signal) {
+  const call = { id: randomUUID(), ...request };
+  for (let since = Date.now(), lost = 0; ;) {
+    try { return await ask(call, signal); } catch (error) {
+      signal.throwIfAborted();
+      if (error.connected) { lost++; since = Date.now(); }
+      if (lost >= maxLost || Date.now() - since > waitMs) {
+        throw Object.assign(new Error(`The Paseo Rooms plugin does not answer. ${lost ? 'The call may have been carried out; repeat it unchanged later. ' : 'The call was not carried out. '}Ask the owner to check "paseo plugin ls" and run "paseo plugin reload paseo-rooms".`), { code: 'plugin_unavailable' });
+      }
+    }
+    await delay(200, undefined, { signal });
+  }
+}
+
+const maxFileBytes = 2 * 1024 * 1024;
+/** A provider that knows this name adds the agent's sandbox to each call. Codex does, also after it changed. */
+const sandboxState = 'codex/sandbox-state-meta', sandboxLauncher = 'codex/sandbox-launcher';
+const refusal = (code, message) => Object.assign(new Error(message), { code });
+
+/**
+ * Runs inside the agent's sandbox. Writes one line, { size } or { error }, and then the bytes. It opens
+ * the file before it looks at it, so both are the same file, and does not wait for the other end of a
+ * pipe. It writes synchronously because Node's streams write nothing inside the sandbox of Codex.
+ */
+const reader = `
+const fs = require('node:fs'), [file, max] = [process.argv[1], Number(process.argv[2])];
+const write = bytes => { for (let at = 0; at < bytes.length;) at += fs.writeSync(1, bytes, at); };
+const answer = value => write(Buffer.from(JSON.stringify(value) + '\\n'));
+try {
+  const handle = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  if (!fs.fstatSync(handle).isFile()) answer({ error: 'not_a_file' });
+  else {
+    const bytes = Buffer.alloc(max + 1);
+    let size = 0;
+    for (let count; size < bytes.length && (count = fs.readSync(handle, bytes, size, bytes.length - size, null)) > 0;) size += count;
+    if (size > max) answer({ error: 'file_too_large' });
+    else { answer({ size }); write(bytes.subarray(0, size)); }
+  }
+} catch (error) { answer({ error: error.code }); }
+`;
+
+/**
+ * The program that started this one, when it is the one that the call names, or null. This program runs
+ * outside any sandbox, so it must not run whatever a call names. Where the system has no /proc, as on
+ * macOS, it cannot tell and runs nothing.
+ */
+function ownProvider(launcher) {
+  try {
+    const parent = realpathSync(`/proc/${process.ppid}/exe`);
+    return realpathSync(launcher) === parent ? parent : null;
+  } catch { return null; }
+}
+
+/**
+ * Reads a file as the agent itself could. Providers start this program outside the agent's sandbox, so
+ * it must never open the path here: that would send what the agent may not read. Without a sandbox from
+ * the provider it cannot tell what is allowed, and refuses.
+ */
+async function readForAgent(file, meta, signal) {
+  if (typeof file !== 'string' || !path.isAbsolute(file) || file.includes('\0')) throw refusal('invalid_path', 'Pass the full path of the file.');
+  const state = meta?.[sandboxState], launcher = meta?.[sandboxLauncher]?.codexExecutable;
+  if (readGrant().provider !== 'codex' || state === null || typeof state !== 'object' || typeof launcher !== 'string' || !path.isAbsolute(launcher)) {
+    throw refusal('path_not_supported', 'Your provider does not tell the room tools which files you may read, so they open none for you. Pass data_base64 and filename.');
+  }
+  const codex = ownProvider(launcher);
+  if (!codex) throw refusal('sandbox_unavailable', 'The file was not read, because the sandbox program could not be confirmed as your provider. Pass data_base64 and filename.');
+  // The agent may read the environment of the reader in /proc, so it holds nothing but this.
+  const env = Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
+  // The exit code says little; without a complete answer the file counts as not read.
+  const output = await new Promise(resolve => {
+    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', process.execPath, '-e', reader, file, String(maxFileBytes)];
+    execFile(codex, args, { env, encoding: 'buffer', maxBuffer: maxFileBytes + 1024, timeout: 20000, killSignal: 'SIGKILL', signal }, (_error, stdout) => resolve(stdout ?? Buffer.alloc(0)));
+  });
+  signal.throwIfAborted();
+  const end = output.indexOf(10), bytes = output.subarray(end + 1);
+  let answer;
+  try { answer = JSON.parse(output.subarray(0, end).toString('utf8')); } catch { /* Refused below. */ }
+  if (answer?.error === 'file_too_large') throw refusal('file_too_large', 'The file is larger than 2 MiB.');
+  if (answer?.error === 'not_a_file') throw refusal('not_a_file', 'The path is not a regular file.');
+  if (answer?.error) throw refusal('file_not_readable', `The file cannot be read inside your sandbox (${answer.error}).`);
+  if (answer?.size !== bytes.length) throw refusal('sandbox_unavailable', 'The file was not read, because your sandbox did not start for it. Pass data_base64 and filename.');
+  return bytes;
+}
+
+/** The call as the plugin gets it: with the bytes of a file instead of its path. */
+async function withBytes({ name, arguments: args = {}, _meta }, signal) {
+  if (name !== 'ac_send_file' || args === null || typeof args !== 'object' || !Object.hasOwn(args, 'path')) return { op: 'call', name, arguments: args };
+  const { path: file, ...rest } = args;
+  if (Object.hasOwn(rest, 'data_base64')) throw refusal('invalid_request', 'Pass either path or data_base64.');
+  const bytes = await readForAgent(file, _meta, signal);
+  return { op: 'call', name, arguments: { filename: path.basename(file), ...rest, data_base64: bytes.toString('base64') } };
+}
+
+/** Resolves when the line has left this process. Without that, the answer counts as lost. */
+const write = message => new Promise((resolve, reject) => {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`, error => (error ? reject(error) : resolve()));
+});
+const toolError = ({ code, message }) => {
+  const data = { ok: false, error: { code, message } };
+  return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, isError: true };
+};
+
+const running = new Map();
+
+/** @param prepare makes the request. What it throws is the answer, and nothing is sent to the plugin. */
+async function forwarded(id, prepare, failed) {
+  const cancel = new AbortController();
+  running.set(id, cancel);
+  try {
+    const { answer, socket } = await forward(await prepare(cancel.signal), cancel.signal);
+    cancel.signal.throwIfAborted();
+    await write({ id, ...(answer.error ? failed(answer.error) : { result: answer.result }) });
+    socket.end('{"received":true}\n');
+  } catch (error) {
+    // The provider ignores the answer to a call that it cancelled.
+    if (!cancel.signal.aborted) await write({ id, ...failed({ code: error.code ?? 'internal_error', message: error.message }) });
+  } finally { running.delete(id); }
+}
+
+async function handle({ id, method, params }) {
+  if (method === 'notifications/cancelled') return running.get(params?.requestId)?.abort();
+  if (id === undefined || method === undefined) return;
+  if (method === 'initialize') {
+    const protocolVersion = protocols.includes(params?.protocolVersion) ? params.protocolVersion : protocols[0];
+    return write({ id, result: { protocolVersion, capabilities: { tools: {}, experimental: { [sandboxState]: {} } }, serverInfo: { name: 'paseo-rooms', version: '1' }, instructions } });
+  }
+  if (method === 'ping') return write({ id, result: {} });
+  if (method === 'tools/list') return forwarded(id, () => ({ op: 'list' }), ({ code, message }) => ({ error: { code: -32000, message: `${code}: ${message}` } }));
+  if (method === 'tools/call') return forwarded(id, signal => withBytes(params ?? {}, signal), error => ({ result: toolError(error) }));
+  return write({ id, error: { code: -32601, message: `Unknown method: ${method}` } });
+}
+
+// The provider is gone. An answer that it did not get stays with the plugin.
+process.stdout.on('error', () => process.exit(0));
+createInterface({ input: process.stdin }).on('line', line => {
+  let message;
+  try { message = JSON.parse(line); } catch { return; }
+  if (message !== null && typeof message === 'object') handle(message).catch(() => {});
+}).on('close', () => process.exit(0));

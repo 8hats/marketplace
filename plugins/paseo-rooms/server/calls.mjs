@@ -1,0 +1,132 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { codeOf, failure } from './failure.mjs';
+import { runTool } from './receipts.mjs';
+import { Replies } from './replies.mjs';
+
+/**
+ * Connector tools that agents do not get. Waiting inside a turn costs what this plugin saves, and
+ * `enter_room` would be a second way into a room, past the limit of one connection.
+ */
+export const HIDDEN_TOOLS = ['wait_for_room_event', 'enter_room'];
+/** These change nothing, so after a lost answer they simply run again. */
+const READS = ['list_rooms', 'get_room_status', 'get_watch_status', 'ac_commands', 'ac_read', 'ac_conversation_structure'];
+// Receiving files by id marks them as received, so it is not a read.
+const isRead = (name, args) => READS.includes(name) || (name === 'ac_files' && !args.wire_ids);
+
+/**
+ * The tools as the connector describes them. It describes them without a connection, so an agent gets
+ * its list also while its seat cannot open; providers ask for it only once.
+ */
+export async function listTools({ createRuntime }) {
+  let handler;
+  // A client with a row makes createRuntime skip the search for a saved connection.
+  await createRuntime({ client: { row: {} }, injectedServer: { registerTool() {}, server: { setRequestHandler: (_schema, list) => { handler = list; } } } });
+  return (await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name));
+}
+
+function withNotice({ at, result }) {
+  const data = { ...result.structuredContent, saved_answer: `This is the answer to the same call of ${at}, which did not reach you. The call was not carried out again. Repeat it if you want to carry it out anew.` };
+  return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+}
+
+/** Carries out the tool calls that arrive from shims, one at a time for each agent. */
+export class Calls {
+  /**
+   * @param openMs longest wait for a seat that is still opening, for example after a restart.
+   * @param handover keeps what the agent was given until it is proven that the agent has it.
+   * @param onRead called with the agent's id after it received messages or files.
+   */
+  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, onRead = () => {} }) {
+    Object.assign(this, { root, seats, bindings, handover, log, openMs, onRead });
+    this.names = new Set(tools.map(tool => tool.name));
+  }
+
+  /**
+   * @param caller.gone tells whether the shim has left.
+   * @param caller.deliver sends the result and resolves to whether the shim passed it on.
+   */
+  async run(agentId, { id, name, arguments: args = {} }, caller) {
+    this.#check(agentId, name, args);
+    const seat = this.seats.list().find(item => item.agentId === agentId && this.#isBound(item));
+    if (!seat) throw failure('not_connected', 'This agent has no open room connection.');
+    // Counts from now, so calls that wait for the seat together do not wait one after another.
+    const opened = seat.runtime ? null : Promise.race([seat.ready, delay(this.openMs, undefined, { ref: false })]);
+    // The connector refuses a second tool while one runs. Also, the next call must see whether this
+    // answer arrived. So a call ends only with its confirmation.
+    const turn = seat.calls.then(() => this.#carryOut(seat, { id, name, args }, caller, opened));
+    seat.calls = turn.catch(() => {});
+    return turn;
+  }
+
+  #check(agentId, name, args) {
+    if (!this.names.has(name)) throw failure('unknown_tool', 'This tool is not available.');
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) throw failure('invalid_request', 'Tool arguments must be an object.');
+    // The shim replaces a path with the bytes. The connector would open it in this process, past the
+    // limits of the agent's sandbox.
+    if (name === 'ac_send_file' && Object.hasOwn(args, 'path')) throw failure('path_not_supported', 'The plugin opens no files for an agent. Pass data_base64 and filename.');
+    // Refused here, before the connector uses the link. An open seat's client could not save the new
+    // credential, so a link never reaches it, also where the limit would allow another connection.
+    if (name === 'connect_to_room' && args.invite !== undefined) {
+      this.bindings.assertCanConnect(agentId);
+      throw failure('use_rooms_connect', 'An agent cannot use an invitation link itself. The link was not used. Ask the owner to run "rooms connect" for this agent.');
+    }
+  }
+
+  #isBound(seat) {
+    return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId);
+  }
+
+  /**
+   * Run this right before anything is done or answered for the agent. The seat's client must hold the
+   * connection that the agent is bound to, or none, as after `disconnect_from_room`.
+   */
+  #assertBound(seat) {
+    if (this.seats.stopping) throw failure('stopping', 'The plugin is stopping.');
+    const actual = seat.client?.row?.connection_id ?? seat.connectionId;
+    if (actual !== seat.connectionId || !this.#isBound(seat)) throw failure('connection_not_bound', 'The open room connection is not the one that this agent is bound to. Nothing was done.');
+  }
+
+  async #carryOut(seat, { id, name, args }, caller, opened) {
+    this.#assertBound(seat);
+    if (caller.gone()) return;
+    const replies = new Replies(this.root, seat.agentId);
+    const report = (text, error) => this.log(`seat agent=${seat.agentId} connection=${seat.connectionId} ${text} code=${codeOf(error)}`);
+    // Messages need no saved answer: without a confirmation they stay in the inbox.
+    const key = name === 'ac_messages' || isRead(name, args) ? null : replies.key(seat.connectionId, name, args);
+    let saved = key && replies.find(key);
+    if (!saved) {
+      await opened;
+      this.#assertBound(seat);
+      if (caller.gone()) return;
+      // A plugin that stopped late may have finished this call while the seat waited for its lease.
+      saved = key && replies.find(key);
+    }
+    let result, events = [], given = null, kept = Boolean(saved);
+    // This needs no open seat. After a disconnect and a restart, for example, the seat does not open.
+    if (saved) result = saved.id === id ? saved.result : withNotice(saved);
+    else {
+      if (!seat.runtime) throw failure('seat_not_open', `The room connection did not open (${seat.error ?? 'still_opening'}).`);
+      // A confirmation that failed earlier. If it fails again, the messages are returned once more.
+      if (name === 'ac_messages') {
+        await seat.client.confirm().catch(() => {});
+        await this.handover.settled(seat.agentId);
+      }
+      ({ result, events } = await runTool(name, () => seat.handlers.get(name)(args, {})));
+      if (name === 'ac_messages' && !result.isError) {
+        given = await this.handover.prepare(seat, args, result, events);
+        ({ result, events } = given);
+      }
+      // After an error the connector keeps the operation's key, so the same call is safe to repeat.
+      if (key && !result.isError) {
+        try { replies.save(key, { id, at: new Date().toISOString(), result }); kept = true; replies.limit(key); } catch (error) { report('could not save an answer', error); }
+      }
+    }
+    let received = false;
+    try { received = await caller.deliver(result); } finally { given?.delivered(received); }
+    // First and by itself: the answer has arrived, whether or not the room accepts a confirmation now.
+    try { if (kept) { if (received) replies.remove(key); else replies.removeOthers(key); } } catch (error) { report('could not remove a saved answer', error); }
+    // One attempt for each call. What fails here is repeated with a later call.
+    try { if (received) await seat.client?.confirm(events); } catch (error) { report('could not confirm messages', error); }
+    if (received && ['ac_messages', 'ac_files'].includes(name)) this.onRead(seat.agentId);
+  }
+}

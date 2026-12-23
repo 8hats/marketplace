@@ -1,0 +1,189 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer } from 'node:https';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const secret = () => randomBytes(32).toString('base64url');
+
+/**
+ * A stand-in for the room service. It records every request with the agent it came from, so a test
+ * can tell which seats poll. Use `fetchFn` in one process, or `listen` for real HTTPS on localhost.
+ */
+export class FakeRoom {
+  requests = [];
+  /** Requests refused because their credential is not, or no longer, valid. */
+  refused = 0;
+  /** While true, every request fails as it does without a network. */
+  offline = false;
+  /**
+   * Answers a credential renewal. `renew` replaces the credential at once, as the room service does,
+   * and returns the new one. Delay it, or never answer, to test a slow or lost answer.
+   */
+  onRenewal = renew => renew();
+  /** Runs after a link was used and before the answer. Delay it, or fail, to test a late or lost answer. */
+  onExchanged = async () => {};
+  /**
+   * Answers a posted message. `post` saves it at once, as the room service does, and returns the
+   * answer. Delay it, or never answer, to test a slow or lost answer.
+   */
+  onMessage = post => post();
+  /** Messages that agents posted, and the events that they confirmed as received. */
+  posted = [];
+  acknowledged = [];
+  /** Files that agents uploaded. */
+  files = [];
+  /** Runs before a confirmation is accepted, with the agent. Delay it to test a slow one. */
+  onAcknowledge = async () => {};
+  /** How many of the next confirmations fail. */
+  failAcknowledge = 0;
+  /** Ids of messages that cannot be read now, as when the service is overloaded. */
+  unreadable = new Set();
+  /** Ids of messages that were deleted, so that nobody can read them. */
+  gone = new Set();
+  #texts = new Map();
+  #authors = new Map();
+  #operations = new Map();
+  #agents = new Map();
+  #invitations = new Map();
+  #events = [];
+
+  constructor({ origin = 'https://room.invalid', pollMs = 20, heartbeatSessionHangs = false } = {}) {
+    Object.assign(this, { origin, pollMs, heartbeatSessionHangs });
+  }
+
+  invite() {
+    const token = secret();
+    this.#invitations.set(token, true);
+    return `${this.origin}/#/agent-invite/${token}`;
+  }
+
+  /**
+   * Posts a message as another participant and returns its id. As in the room service, every agent gets
+   * the event, also the author. `resource` can be `attachment`, for a file.
+   */
+  post(kind = 'postMessage', text = 'Hello', { author = { id: 'person-1', name: 'Person' }, resource = 'message' } = {}) {
+    const seq = this.#events.length + 1, id = randomUUID();
+    this.#texts.set(id, text);
+    this.#authors.set(id, author);
+    this.#events.push({ seq, event_id: randomUUID(), kind, resource: { kind: resource, id }, at: new Date().toISOString() });
+    return id;
+  }
+
+  /** The number of the last event. */
+  get lastSeq() { return this.#events.length; }
+
+  /** Holds back reads of messages. `asked` resolves at the first one, `release` answers them. */
+  holdReads() {
+    const asked = Promise.withResolvers(), released = Promise.withResolvers();
+    this.onRead = async () => { asked.resolve(); await released.promise; };
+    return { asked: asked.promise, release: () => { this.onRead = async () => {}; released.resolve(); } };
+  }
+  onRead = async () => {};
+
+  /** Whether an invitation link can still be used. */
+  unused(link) { return this.#invitations.has(link.split('/').at(-1)); }
+
+  /** Polls by agent display name since a time, for example `{ 'agent-a': 3 }`. */
+  polls(since = 0) {
+    const counts = {};
+    for (const request of this.requests) if (request.route === '/events' && request.at >= since) counts[request.agent] = (counts[request.agent] ?? 0) + 1;
+    return counts;
+  }
+
+  async handle({ method, url, headers, body, signal }) {
+    if (this.offline) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+    const { pathname, searchParams } = new URL(url, this.origin);
+    const route = pathname.replace('/api/v1/agent', '');
+    if (route === '/exchange') {
+      const { token, display_name } = JSON.parse(body);
+      if (!this.#invitations.delete(token)) return this.#error(403, 'invalid_invitation');
+      const credential = secret();
+      this.#agents.set(credential, display_name);
+      this.requests.push({ at: Date.now(), method, route, agent: display_name });
+      await this.onExchanged();
+      return this.#data({ credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 20 * 864e5).toISOString(), room_id: 'room-1', room_name: 'Fake room', agent_id: randomUUID(), membership_id: randomUUID(), display_name }, 201);
+    }
+    const held = String(headers.authorization ?? '').replace('Bearer ', ''), agent = this.#agents.get(held);
+    if (!agent) { this.refused++; return this.#error(401, 'unauthenticated'); }
+    const after = Number(searchParams.get('after') ?? 0);
+    const waitMs = Number(searchParams.get('wait_ms'));
+    this.requests.push({ at: Date.now(), method, route, agent, ...(route === '/events' ? { after, waitMs } : {}) });
+    if (route === '/session') {
+      if (this.heartbeatSessionHangs) await delay(60000, undefined, { signal, ref: false });
+      const current_id = this.#events.findLast(event => event.kind === 'roomHeartbeatNotice')?.resource.id ?? null;
+      return this.#data({ room: { id: 'room-1', title: 'Fake room', status: 'in_progress', discussion: 'open', heartbeat: { current_id } } });
+    }
+    if (route === '/events') {
+      await delay(Math.min(waitMs, this.pollMs), undefined, { signal });
+      const events = this.#events.filter(event => event.seq > after);
+      return this.#data({ events, cursor: events.at(-1)?.seq ?? after, has_more: false });
+    }
+    if (route === '/credentials/rotate' && method === 'POST') {
+      return this.#data(await this.onRenewal(() => {
+        const credential = secret();
+        this.#agents.delete(held);
+        this.#agents.set(credential, agent);
+        return { credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 30 * 864e5).toISOString() };
+      }, agent));
+    }
+    if (route === '/ack' && method === 'POST') {
+      const { event_ids } = JSON.parse(body);
+      await this.onAcknowledge(agent);
+      if (this.failAcknowledge > 0) { this.failAcknowledge--; return this.#error(503, 'central_unavailable'); }
+      if (event_ids.some(id => !this.#events.some(event => event.event_id === id))) return this.#error(404, 'not_found');
+      this.acknowledged.push(...event_ids.map(id => ({ agent, message: this.#events.find(event => event.event_id === id).resource.id })));
+      return this.#data({ acknowledged: event_ids });
+    }
+    if (route === '/messages' && method === 'POST') {
+      const { text, idempotency_key } = JSON.parse(body), key = `${agent}/${idempotency_key}`;
+      // As in the room service, a repeated key returns the first result and posts nothing.
+      return this.#data(await this.onMessage(() => {
+        if (!this.#operations.has(key)) {
+          const id = randomUUID();
+          this.posted.push({ agent, text, id });
+          this.#operations.set(key, { command_id: randomUUID(), state: 'completed', result: { status: 'committed', data: { id } } });
+        }
+        return this.#operations.get(key);
+      }, agent));
+    }
+    if (route === '/files' && method === 'POST') {
+      const id = randomUUID();
+      this.files.push({ agent, name: decodeURIComponent(headers['x-file-name']), mime: headers['content-type'], bytes: Buffer.from(body) });
+      return this.#data({ id }, 201);
+    }
+    const message = /^\/(?:messages|files)\/(.+)$/.exec(route)?.[1];
+    if (message) await this.onRead();
+    if (this.unreadable.has(message)) return this.#error(503, 'central_unavailable');
+    if (this.gone.has(message)) return this.#error(404, 'not_found');
+    if (message && this.#texts.has(message)) return this.#data({ id: message, author: this.#authors.get(message), text: this.#texts.get(message), at: new Date().toISOString() });
+    return this.#error(404, 'not_found');
+  }
+
+  #data(data, status = 200) { return { status, body: JSON.stringify({ data, request_id: 'fake' }) }; }
+  #error(status, code) { return { status, body: JSON.stringify({ error: { code, message: code, request_id: 'fake' } }) }; }
+
+  fetchFn = async (url, init) => {
+    init.signal?.throwIfAborted();
+    const answer = this.handle({ method: init.method, url: String(url), headers: init.headers, body: init.body, signal: init.signal });
+    // As with a real fetch, the caller stops waiting on abort while the server carries on.
+    const aborted = new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
+    const { status, body } = await Promise.race([answer, aborted]);
+    return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+  };
+
+  async listen({ key, cert }) {
+    this.server = createServer({ key, cert }, async (request, response) => {
+      const gone = new AbortController();
+      response.once('close', () => gone.abort());
+      try {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { status, body } = await this.handle({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks), signal: gone.signal });
+        response.writeHead(status, { 'content-type': 'application/json' }).end(body);
+      } catch { response.destroy(); }
+    });
+    await new Promise((resolve, reject) => this.server.once('error', reject).listen(0, '127.0.0.1', resolve));
+    this.origin = `https://localhost:${this.server.address().port}`;
+  }
+
+  close() { this.server?.closeAllConnections(); this.server?.close(); }
+}
