@@ -10,6 +10,7 @@
     "test": "node --test",
     "vendor-connector": "node scripts/vendor-connector.mjs",
     "check:daemon": "node scripts/daemon-check.mjs",
+    "check:files": "node scripts/files-check.mjs",
     "check:handover": "node scripts/handover-check.mjs",
     "check:rooms": "node scripts/rooms-check.mjs",
     "check:wakes": "node scripts/wake-check.mjs",

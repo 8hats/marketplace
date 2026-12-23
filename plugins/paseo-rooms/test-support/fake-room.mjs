@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -164,9 +164,12 @@ export class FakeRoom {
     }
     if (route === '/files' && method === 'POST') {
       const id = randomUUID();
-      this.files.push({ agent, name: decodeURIComponent(headers['x-file-name']), mime: headers['content-type'], bytes: Buffer.from(body) });
+      this.files.push({ id, agent, name: decodeURIComponent(headers['x-file-name']), mime: headers['content-type'], bytes: Buffer.from(body) });
       return this.#data({ id }, 201);
     }
+    const file = this.files.find(item => route === `/files/${item.id}`);
+    if (file && searchParams.has('content')) return { status: 200, body: file.bytes };
+    if (file) return this.#data({ id: file.id, author: { id: 'agent', name: file.agent }, attachment: { filename: file.name, mime: file.mime, size: file.bytes.length, hash: createHash('sha256').update(file.bytes).digest('hex') } });
     const message = /^\/(?:messages|files)\/(.+)$/.exec(route)?.[1];
     if (message) await this.onRead();
     if (this.unreadable.has(message)) return this.#error(503, 'central_unavailable');

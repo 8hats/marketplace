@@ -168,7 +168,7 @@ does not support MCP servers opens without it.
   then answered by the new plugin process. After that the tool returns `plugin_unavailable`.
 - Agents get the connector's tools except `wait_for_room_event`, which would keep a model waiting,
   and `enter_room`, a second way into a room.
-- `ac_send_file` with `path` sends only what the agent itself may read; see "Sending a file by path".
+- An agent of any provider sends a file from disk and saves one to disk with a command; see "Files on disk".
 - An agent sees and can open only the connection in `bindings.json`, also if its seat folder holds
   another credential. Any other id returns `connection_not_bound`. An agent cannot use an invitation
   link (`use_rooms_connect`): the owner does that with the `rooms` command.
@@ -177,11 +177,40 @@ does not support MCP servers opens without it.
   not the token. The token prevents mix-ups between agents. It does not protect against other programs
   of the same user, which can read the file.
 
-### Sending a file by path
+### Files on disk
 
-The plugin opens no file for an agent: it refuses `path` (`path_not_supported`). The shim replaces the
-path with the file's bytes. It does not open the path itself either, because providers start MCP servers
-outside the agent's sandbox.
+An agent may send exactly the files that its own command line can read. So it sends and saves files with a command
+that it runs in its own shell, the same for every provider:
+
+```sh
+node <shim> <grant.json> send <file> ['<other arguments of ac_send_file, as JSON>']
+node <shim> <grant.json> save <wire id> <new file>
+```
+
+The command is the shim itself. The agent finds it with the real paths in the descriptions of `ac_send_file` and
+`ac_files`, in the answer that refuses a `path`, and as `save_command` in the answers of `ac_files`. It prints one
+line of JSON with the size and the sha256, or with `error`, and then its exit code is 1.
+
+The instructions of the server also name the command, but Codex shows its model only their first 250 characters or so,
+and Codex and Claude Code show the description of a tool only when the model looks for it. So the instructions begin
+with where to look.
+
+- The command opens the file with the rights of the agent's shell, passes the bytes to the plugin and makes the
+  same tool call as `ac_send_file` or `ac_files`. The plugin opens no path for an agent.
+- An agent with full access can therefore send every file of the user. That is the owner's choice of access, not of
+  this plugin.
+- `send` takes a regular file of at most 2 MiB. `save` writes only a new file: it replaces none and follows no link, and
+  the file has its name only when it is complete.
+- If the agent does not get the printed line, the same command again returns the first answer and sends nothing twice;
+  see "Lost answers". A killed `save` can leave a hidden `.paseo-rooms-….part` file.
+- **A sandbox** that closes the way to `plugin.sock` stops the command at once (`sandbox_blocks_plugin`), and nothing
+  is sent or saved. The answer says what is left: for a small file `data_base64`, on Codex `ac_send_file` with
+  `path`, and otherwise the owner. A sandbox that hides the plugin's folder gives `unknown_agent`.
+- A provider that asks before it runs commands asks for this one too.
+
+`ac_send_file` with `path` works only where the provider tells what the agent may read. Otherwise it returns
+`path_not_supported` with the command. The shim must not open the path itself, because providers start MCP servers
+outside the agent's sandbox. The plugin refuses `path` too.
 
 - **Codex** adds the agent's current sandbox to each call. The shim reads the file with a small program
   inside that sandbox (`codex sandbox`), with only `PATH` in its environment. A forbidden or missing
@@ -190,11 +219,9 @@ outside the agent's sandbox.
   allowed folder to a forbidden file can be sent, as the agent's own shell can read it.
 - The shim believes this only for an agent that Paseo opened with the provider `codex`, and runs only
   the program that started the shim itself. It finds that program in `/proc`, so on macOS `path` returns
-  `sandbox_unavailable`.
-- **Other providers**, Claude Code among them, do not report their sandbox. `path` then returns
-  `path_not_supported`, and the agent has to pass `data_base64` and `filename`.
+  `sandbox_unavailable`, with the command.
 
-The path must be absolute, and the file a regular one of at most 2 MiB.
+The `path` must be absolute.
 
 ### History
 
@@ -217,7 +244,7 @@ new: the agent gets everything, and the log says `found no join event`.
   point, and a call without a starting point returns it. An id that the room does not know is refused as
   `unknown_message`. Neither brings back what the agent has already received; that is what `ac_read` is for.
   A seat with 5000 unread events takes in no new ones, so what is always skipped has to be read some day.
-- A file from the history opens with `ac_files` and its id in `open_wire_id`.
+- A file from the history opens with `ac_files` and its id in `open_wire_id`, or is saved with the command (see "Files on disk").
 - The same happens once to a connection made by a build that still loaded the history: what is older than the join
   is dropped from the unread messages, the files and the repeats, and what came after it and is still unread is
   announced again. The log says `starts after its join`.
@@ -367,6 +394,7 @@ repository, build it there and run `npm run vendor-connector`. A build of anothe
 ```sh
 npm test
 PASEO_BIN=/path/to/paseo npm run check:daemon
+PASEO_BIN=/path/to/paseo npm run check:files
 PASEO_BIN=/path/to/paseo npm run check:handover
 PASEO_BIN=/path/to/paseo npm run check:rooms
 PASEO_BIN=/path/to/paseo npm run check:wakes
@@ -375,7 +403,9 @@ PASEO_BIN=/path/to/paseo npm run check:release
 
 All but `npm test` start a throwaway daemon with its own home, port and storage and a fake room on
 localhost, and delete them at the end. `check:daemon` checks restarts, kills, interrupted renewals and
-an open shim. `check:handover` cancels turns and kills the plugin and the daemon after a message was
+an open shim. `check:files` has real Claude, Codex and OpenCode agents, with a stand-in for the model and no login, send
+and save a file of 2 MiB with the command, and checks that agents in a sandbox get the refusal that says what to do
+instead. It runs on Linux and needs those three programs in the `PATH`. Antigravity needs a login, so it is not part of this. `check:handover` cancels turns and kills the plugin and the daemon after a message was
 read, and checks that one reminder brings it again. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
 searches the process list, the logs and every file for the links. `check:wakes` counts the wakes of a busy
 agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
