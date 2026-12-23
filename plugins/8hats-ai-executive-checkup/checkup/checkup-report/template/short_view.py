@@ -261,6 +261,11 @@ def detail_link(a, cls):
     return f'<a class="{cls}" href="{href}">{html.escape(a["label"])} →</a>'
 
 
+def return_day(window):
+    """14 days after the run. The window ends the day before the run, so the next one starts right after this one."""
+    return window[1] + timedelta(days=REPEAT_DAYS + 1) if window else None
+
+
 def reminder(cls, text, on):
     return (f'<button class="{cls}" type="button" data-ics="{html.escape(text)}" data-on="{on.isoformat() if on else ""}" hidden>'
             f'Add a {REPEAT_DAYS}-day reminder</button>')
@@ -277,7 +282,7 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html, compared):
     """(extra class, left column, picture)."""
     ev, chats = fx['done_evidence'], a.get('chats')
     title = f'<h1 id="finding">{headline(case, ev, chats)}</h1>'
-    on = window[1] + timedelta(days=REPEAT_DAYS) if window else None
+    on = return_day(window)
     if case == 'limited':
         setup = dict(a['setup'])
         tools = setup.get('AI harnesses') or setup.get('AI harnesses include') or setup.get('AI interface')
@@ -431,7 +436,7 @@ def fix(case):
 def comeback(case, fx, window):
     if case == 'limited':
         return ''
-    on = window[1] + timedelta(days=REPEAT_DAYS) if window else None
+    on = return_day(window)
     title = f'Come back on {day(on)}' if on else f'Come back in {REPEAT_DAYS} days to see your progress'
     if case in ('gap', 'clean'):
         m, n = fx['done_evidence']['messages'], fx['done_evidence']['without_evidence']

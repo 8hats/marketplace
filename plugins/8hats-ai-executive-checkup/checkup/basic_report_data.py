@@ -576,7 +576,7 @@ def _provider_time(pkg):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = '87a1cbf7222cdc77dcedf1c7fd1d5f52d95cf596'
+KIT_SHA = '7cf0a38811e024aee5c8811cb95bc94c3fef443a'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
