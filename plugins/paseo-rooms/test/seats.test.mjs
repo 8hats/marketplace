@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import path from 'node:path';
 import { test } from 'node:test';
 import { importConnector, installConnector } from '../server/connector.mjs';
-import { CONNECTOR } from '../server/connector/pin.mjs';
 import { Rooms } from '../server/rooms.mjs';
 import { Seats } from '../server/seats.mjs';
 import { Bindings, seatDirectory } from '../server/storage.mjs';
@@ -191,10 +190,6 @@ test('the connector gets the whole storage as a place that it sends nothing from
   const { root, room, ids } = await setup(t), connector = await importConnector(installConnector(root, connectorSource)), given = [];
   class ConnectionStore extends connector.ConnectionStore {
     constructor(directory, options) {
-      // As the connector does from version 2.3.1. Version 2.3.0 takes anything.
-      const { legacyRoots, protectedRoots = [], ...unknown } = options;
-      assert.deepEqual(unknown, {});
-      assert.ok(Array.isArray(protectedRoots) && protectedRoots.every(folder => typeof folder === 'string' && path.isAbsolute(folder)));
       super(directory, options);
       given.push([directory, options]);
     }
@@ -214,7 +209,7 @@ test('the connector gets the whole storage as a place that it sends nothing from
   assert.deepEqual(given, [[seatDirectory(root, id), { protectedRoots: [root] }]]);
 });
 
-test('the connector itself refuses the record of another seat', { skip: CONNECTOR.version === '2.3.0' && 'needs a connector that knows protectedRoots' }, async t => {
+test('the connector itself refuses the record of another seat', async t => {
   const { root, room, ids } = await setup(t), connector = await importConnector(installConnector(root, connectorSource));
   const seats = new Seats({ root, connector, fetchFn: room.fetchFn }), seat = seats.open('agent-a', ids['agent-a']);
   try {

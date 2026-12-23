@@ -2,8 +2,8 @@ import { failure } from './failure.mjs';
 
 // The connector renews a credential in three steps: mark the saved record, ask the server, save the
 // new credential. The server revokes the old credential and returns the new one in a single step, and
-// returns it only once. If the process dies before the new one is saved, it is lost. The connector
-// cannot cancel, repeat or check a renewal, so a marked record never opens again by itself.
+// returns it only once. If the process dies before the new one is saved, it is lost. After a renewal
+// without an answer the connector asks whether the old credential still works, and if so, tries again.
 
 export const isRenewal = url => new URL(url).pathname.endsWith('/credentials/rotate');
 // Match CentralClient.renewCredential in the pinned connector.
@@ -78,7 +78,8 @@ export function restoreWatchedSeat(client, connectionId, prepare = async () => {
  * Settles a renewal that an earlier process started and did not confirm, by asking the server whether
  * the saved credential still works. If it does, the renewal did not take effect: remove the mark. If
  * the server refuses it, the new credential is lost and only a new invitation helps. Any other answer
- * proves nothing, so the mark stays and the seat is tried again later.
+ * proves nothing, so the mark stays and the seat is tried again later. The connector would make the same check, but
+ * only once the seat is open. Without the mark it does not repeat it.
  */
 async function settleRenewal(client, row) {
   try { await client.request('/session', { origin: row.origin, credential: row.credential }); }

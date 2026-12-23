@@ -186,6 +186,15 @@ test('an unconfirmed renewal is settled once the room can be reached', async t =
   await allPoll(room, agents);
 });
 
+test('an unconfirmed renewal is checked once, by the plugin or by the connector', async t => {
+  const { root, room, record, change } = await setupRenewal(t);
+  change({ rotation_pending: true });
+  start(t, root, room);
+  await until(() => renewals(room) === 1 && record().rotation_pending === false, 'a saved renewal');
+  await allPoll(room, agents);
+  assert.equal(room.requests.filter(request => request.agent === seat && request.route === '/session').length, 1);
+});
+
 test('a renewal that took effect but whose answer was lost is reported once and not tried again', async t => {
   const { root, room, file, change } = await setupRenewal(t), held = holdRenewal(room);
   const first = start(t, root, room);
@@ -210,16 +219,6 @@ test('a renewal that took effect but whose answer was lost is reported once and 
 test('while renewals fail and polls work, the pause before the next renewal grows, and the seat keeps polling without a rush', async t => {
   const { root, room, record } = await setupRenewal(t), old = record().credential;
   room.pollMs = 25000;
-  // Connector 2.3.0 gives up after one failed renewal, later ones take back the mark and try again. This makes both do that.
-  const { CentralClient } = await importConnector(installConnector(root, connectorSource)), renew = CentralClient.prototype.renewCredential;
-  t.mock.method(CentralClient.prototype, 'renewCredential', async function () {
-    try { await renew.call(this); }
-    catch (error) {
-      if (error.code !== 'credential_rotation_uncertain') throw error;
-      await this.update(row => { row.rotation_pending = false; });
-      throw Object.assign(new Error('central_unavailable'), { code: 'central_unavailable' });
-    }
-  });
   room.onRenewal = () => { throw new TypeError('fetch failed'); };
   start(t, root, room);
   const times = () => room.requests.filter(request => request.route === '/credentials/rotate').map(request => request.at);

@@ -331,10 +331,10 @@ in one step and returns the new one once, so an answer that is never saved costs
   still works. If it does, the seat opens and renews again.
 - If it does not, the log says that the seat needs a new invitation. This happens when the renewal took
   effect but its answer did not arrive before the process ended. The plugin cannot prevent it.
-- If a renewal fails while the plugin runs, the connector decides whether the seat goes on. Version 2.3.0 stops polling
-  until the next start, which makes the same check. If the connector goes on, the plugin waits before the next renewal:
-  one second at first, then twice as long each time, at most five minutes, and shorter again just before the
-  credential expires. The seat polls meanwhile.
+- If a renewal fails while the plugin runs, the connector makes the same check at once. If the old credential
+  still works, the seat goes on, and the plugin waits before the next renewal: one second at first, then twice
+  as long each time, at most five minutes, and shorter again just before the credential expires. The seat polls
+  meanwhile.
 
 ## Incident files
 
