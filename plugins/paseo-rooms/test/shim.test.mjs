@@ -399,7 +399,7 @@ test('nothing is answered or carried out when the open connection is not the bou
   const bindings = new Bindings(root);
   bindings.add(agentId, { connection_id: bound, room_id: 'room-1', room_name: 'Fake room' });
   const done = [], answers = [], result = { structuredContent: { sent: true } };
-  const seat = { agentId, connectionId: bound, ready: Promise.resolve(), runtime: {}, calls: Promise.resolve(), client: { row: { connection_id: bound }, confirm: async () => {} }, handlers: new Map([['ac_message', async args => { done.push(args.text); return result; }]]) };
+  const seat = { agentId, connectionId: bound, ready: Promise.resolve(), runtime: {}, calls: Promise.resolve(), client: { row: { connection_id: bound }, confirm: async () => {}, confirmReads: () => {} }, handlers: new Map([['ac_message', async args => { done.push(args.text); return result; }]]) };
   const calls = new Calls({ root, bindings, seats: { list: () => [seat], stopping: false }, tools: [{ name: 'ac_message' }] });
   const call = (text, received) => calls.run(agentId, { id: text, name: 'ac_message', arguments: { text } }, { gone: () => false, deliver: async answer => { answers.push(answer); return received; } });
   await call('lost', false);
