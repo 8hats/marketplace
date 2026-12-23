@@ -105,7 +105,7 @@ export class Calls {
       // A plugin that stopped late may have finished this call while the seat waited for its lease.
       saved = key && replies.find(key);
     }
-    let result, events = [], given = null, kept = Boolean(saved);
+    let result, events = [], reads = [], given = null, kept = Boolean(saved);
     // This needs no open seat. After a disconnect and a restart, for example, the seat does not open.
     if (saved) result = saved.id === id ? saved.result : withNotice(saved);
     else {
@@ -116,7 +116,7 @@ export class Calls {
         await this.handover.settled(seat.agentId);
       }
       let isAfter = null;
-      ({ result, events } = await runTool(name, async () => {
+      ({ result, events, reads } = await runTool(name, async () => {
         const handler = seat.handlers.get(name);
         // The shim refuses files from the storage. A copy elsewhere, or bytes that the agent wrote out, end here.
         if (name === 'ac_send_file' && typeof args.data_base64 === 'string' && this.seats.holdsCredential(Buffer.from(args.data_base64, 'base64'))) {
@@ -143,6 +143,7 @@ export class Calls {
     try { if (kept) { if (received) replies.remove(key); else replies.removeOthers(key); } } catch (error) { report('could not remove a saved answer', error); }
     // One attempt for each call. What fails here is repeated with a later call.
     try { if (received) await seat.client?.confirm(events); } catch (error) { report('could not confirm messages', error); }
+    if (received) seat.client?.confirmReads(reads);
     if (received && ['ac_messages', 'ac_files'].includes(name)) this.onRead(seat.agentId);
   }
 }

@@ -2,20 +2,22 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { FakePaseo, openRequest, start } from '../test-support/plugin.mjs';
-import { ShimClient } from '../test-support/shim.mjs';
-import { readRecord, saveSeat, scratch, stopBeforeRemoval, until } from '../test-support/storage.mjs';
+import { loseAnswer, ShimClient } from '../test-support/shim.mjs';
+import { saveSeat, scratch, stopBeforeRemoval, until } from '../test-support/storage.mjs';
 
 // The room writes an event for each command of an agent, also for each page of the history that it reads.
 const a = 'agent-a', texts = answer => answer.messages.map(message => message.text);
+const read = shim => shim.call('ac_read', { kind: 'history' });
 const annotate = async shim => {
   const answer = await shim.call('ac_history_annotate', { event_id: 'event-1', text: 'note', reason: 'reason', evidence: [] });
   assert.equal(answer.status, 'committed', JSON.stringify(answer));
 };
 
 async function open(t, prepare = () => {}) {
-  const root = scratch(t), room = new FakeRoom({ joinEvents: true }), id = await saveSeat({ root, room, agentId: a });
+  const root = scratch(t), room = new FakeRoom({ joinEvents: true });
+  await saveSeat({ root, room, agentId: a });
   prepare(room);
-  const context = { root, room, id, staged: () => readRecord(root, a, id).staged };
+  const context = { room };
   context.launch = async () => {
     const plugin = start(t, root, room), paseo = new FakePaseo(plugin, { [a]: {}, other: {} });
     await until(() => plugin.lines.some(line => line.startsWith('started')), 'the start');
@@ -26,12 +28,37 @@ async function open(t, prepare = () => {}) {
     stopBeforeRemoval(t, () => shim.close());
     await shim.open();
     await paseo.startTurn(a);
-    return Object.assign(context, { plugin, paseo, shim });
+    return Object.assign(context, { plugin, paseo, shim, settings: mcpServers['paseo-rooms'] });
   };
+  /** The number of unread events in the connector's memory. The file on disk can be ahead of it for a moment. */
+  context.unread = async () => (await context.shim.call('get_watch_status')).data.pending_events;
   /** Whether the plugin has asked for what comes after the newest event, so that it has saved all of them. */
   context.polled = () => until(() => room.requests.findLast(request => request.agent === a && request.route === '/events')?.after === room.lastSeq, 'the poll');
   return context.launch();
 }
+
+test('a page of the history that the agent read does not count as unread', async t => {
+  const { room, shim, unread, polled } = await open(t);
+  for (let page = 0; page < 3; page++) assert.equal((await read(shim)).status, 'ok');
+  await polled();
+  await until(async () => await unread() === 0, 'the confirmation');
+  assert.equal(room.acknowledged.length, 3);
+  const answer = await shim.call('ac_messages');
+  assert.deepEqual([answer.messages, answer.command_results, answer.remaining], [[], [], 0]);
+});
+
+test('the result of a command that changed something stays unread until the agent gets it', async t => {
+  const { room, shim, unread, polled } = await open(t);
+  await annotate(shim);
+  await read(shim);
+  await polled();
+  await until(async () => await unread() === 1, 'the confirmation of the read');
+  const answer = await shim.call('ac_messages');
+  assert.deepEqual(answer.command_results.map(item => item.result.status), ['committed']);
+  assert.equal(answer.remaining, 0);
+  await until(async () => await unread() === 0, 'the confirmation');
+  assert.equal(room.acknowledged.length, 2);
+});
 
 test('a new message comes before the results of commands that waited longer', async t => {
   const { room, shim, polled } = await open(t);
@@ -92,4 +119,46 @@ test('a message that cannot be read now does not hold up the results of commands
   await polled();
   const answer = await shim.call('ac_messages');
   assert.deepEqual([answer.messages, answer.command_results.length, answer.deferred_event_ids?.length, answer.remaining], [[], 1, 1, 1]);
+});
+
+test('a page whose answer was lost stays unread until the agent gets it, also after a restart', async t => {
+  const context = await open(t), { room, shim, settings, unread, polled, plugin } = context;
+  const lost = await loseAnswer(settings, { name: 'ac_read', arguments: { kind: 'history' } });
+  assert.equal(lost.result.structuredContent.status, 'ok');
+  await polled();
+  // A page that arrives does not take the lost one with it.
+  await read(shim);
+  await polled();
+  await until(async () => await unread() === 1, 'the confirmation of the page that arrived');
+  await shim.close();
+  await plugin.cleanup();
+  await context.launch();
+  assert.equal(await unread(), 1);
+  const answer = await context.shim.call('ac_messages');
+  assert.deepEqual(answer.command_results.map(item => item.result), [lost.result.structuredContent]);
+  await until(async () => await unread() === 0, 'the confirmation');
+  assert.equal(room.acknowledged.length, 2);
+});
+
+test('a page that the room had not ready for the answer stays unread', async t => {
+  const { room, shim, unread, polled } = await open(t);
+  room.commandsPending = true;
+  assert.equal((await read(shim)).status, 'pending');
+  room.commandsPending = false;
+  await read(shim);
+  await polled();
+  await until(async () => await unread() === 1, 'the confirmation of the other page');
+  assert.deepEqual((await shim.call('ac_messages')).command_results.map(item => item.result.status), ['ok']);
+});
+
+test('a confirmation of a page that failed is repeated with the next page', async t => {
+  const { room, shim, unread, polled } = await open(t);
+  room.failAcknowledge = 1;
+  await read(shim);
+  await polled();
+  await until(() => room.failAcknowledge === 0, 'the failed confirmation');
+  assert.equal(await unread(), 1);
+  await read(shim);
+  await polled();
+  await until(async () => await unread() === 0, 'both confirmations');
 });

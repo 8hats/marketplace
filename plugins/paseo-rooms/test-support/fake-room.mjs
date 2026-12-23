@@ -43,8 +43,8 @@ export class FakeRoom {
   #authors = new Map();
   /** The length of what a command returns. */
   commandSize = 10;
-  /** Whether the results of commands cannot be read now. */
-  failCommandReads = false;
+  /** Whether commands answer before their result is ready, so that only the event leads to it. */
+  commandsPending = false;
   #operations = new Map();
   #commands = new Map();
   #agents = new Map();
@@ -168,10 +168,9 @@ export class FakeRoom {
       const answer = { command_id: id, state: 'completed', result: { status: command === 'consumer.ac.read' ? 'ok' : 'committed', data: { input, text: 'x'.repeat(this.commandSize) } } };
       this.#commands.set(id, { agent, answer });
       this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'commandResult', resource: { kind: 'command', id }, at: new Date().toISOString(), only: agent });
-      return this.#data(answer);
+      return this.#data(this.commandsPending ? { command_id: id, state: 'pending', result: { status: 'pending', request_wire_id: id } } : answer);
     }
     if (route.startsWith('/commands/') && method === 'GET') {
-      if (this.failCommandReads) return this.#error(503, 'central_unavailable');
       const command = this.#commands.get(route.split('/').at(-1));
       return command?.agent === agent ? this.#data(command.answer) : this.#error(404, 'not_found');
     }

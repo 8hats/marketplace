@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile } from './files.mjs';
 import { skipHistory } from './history.mjs';
-import { confirmOnReceipt, inToolCall } from './receipts.mjs';
+import { confirmOnReceipt, confirmReads, inToolCall } from './receipts.mjs';
 import { isRenewal, renewOnlyAfterPoll, restoreWatchedSeat } from './renewal.mjs';
 import { seatDirectory } from './storage.mjs';
 
@@ -166,6 +166,7 @@ export class Seats {
     });
     checkLease(`${client.store.file(seat.connectionId)}.lease`);
     renewOnlyAfterPoll(client);
+    confirmReads(client);
     confirmOnReceipt(client);
     // createRuntime restores "the only watched connection" or AC_COWORK_CONNECTION_ID. Name ours.
     restoreWatchedSeat(client, seat.connectionId, () => skipHistory(client, seat.connectionId, {

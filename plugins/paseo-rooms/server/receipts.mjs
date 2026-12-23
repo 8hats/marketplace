@@ -11,15 +11,15 @@ const current = new AsyncLocalStorage();
 export const inToolCall = () => current.getStore()?.running === true;
 
 /**
- * Runs a tool. Resolves with its result and the events to confirm once the agent has it. The connector
- * may fail after it has handed over the events. The agent then gets an error instead of the messages,
- * so there is nothing to confirm.
+ * Runs a tool. Resolves with its result, the events to confirm once the agent has it, and the ids of the
+ * commands whose whole result it is, if they only read. The connector may fail after it has handed over the
+ * events. The agent then gets an error instead of the messages, so there is nothing to confirm.
  */
 export async function runTool(name, run) {
-  const call = { running: true, held: name === 'ac_messages' ? [] : null };
+  const call = { running: true, held: name === 'ac_messages' ? [] : null, reads: [] };
   try {
     const result = await current.run(call, run);
-    return { result, events: result.isError ? [] : call.held ?? [] };
+    return { result, events: result.isError ? [] : call.held ?? [], reads: result.isError ? [] : call.reads };
   } finally { call.running = false; }
 }
 
@@ -40,5 +40,43 @@ export function confirmOnReceipt(client) {
     // The room accepts at most 100 in one request.
     for (let offset = 0; offset < open.length; offset += 100) await acknowledge(open.slice(offset, offset + 100));
     received.clear();
+  };
+}
+
+/**
+ * The room writes an event for each command of the agent, also when it only read something. Adds
+ * `client.confirmReads(ids)` for the commands whose result the agent has got as the tool's answer: their events are
+ * confirmed, also those that come later, and do not count as unread. All others stay until `ac_messages` returns
+ * them: after a lost answer, a result that was not ready, or a restart in between, and what a command changed.
+ * Call this before `confirmOnReceipt`: these confirmations have nothing to do with what a tool call holds back.
+ */
+export function confirmReads(client) {
+  const wake = client.wake.bind(client), acknowledge = client.acknowledge.bind(client), mutation = client.mutation.bind(client);
+  const received = new Set();
+  client.mutation = async (route, options) => {
+    const value = await mutation(route, options);
+    // The room says `committed` for a change and `pending` while the result is not there.
+    if (route === '/commands' && value?.result?.status === 'ok') current.getStore()?.reads.push(value.command_id);
+    return value;
+  };
+  let confirmed = Promise.resolve();
+  const confirm = async () => {
+    const open = (client.row?.staged ?? []).filter(event => event.resource.kind === 'command' && received.has(event.resource.id));
+    // The room accepts at most 100 in one request.
+    for (let offset = 0; offset < open.length; offset += 100) {
+      const events = open.slice(offset, offset + 100);
+      await acknowledge(events);
+      for (const event of events) received.delete(event.resource.id);
+    }
+  };
+  // One after another, and not as a part of the tool call that may be running. What fails is repeated with the next.
+  const start = () => { confirmed = current.exit(() => confirmed.then(confirm).catch(() => {})); };
+  client.confirmReads = ids => {
+    for (const id of ids) received.add(id);
+    if (ids.length > 0) start();
+  };
+  client.wake = event => {
+    if (received.has(event.resource?.id)) start();
+    wake(event);
   };
 }
