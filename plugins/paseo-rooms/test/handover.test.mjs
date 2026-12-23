@@ -113,8 +113,8 @@ for (const [what, finish] of [
     await paseo.startTurn(a);
     await arrive(context, 'two');
     const answer = await read(context);
-    assert.deepEqual(seen(answer), ['repeat: one', 'two']);
-    assert.deepEqual([answer.messages[0].wire_id, answer.messages[0].body, answer.messages[0].from], [id, 'one', { id: 'person-1', name: 'Person' }]);
+    assert.deepEqual(seen(answer), ['two', 'repeat: one']);
+    assert.deepEqual([answer.messages[1].wire_id, answer.messages[1].body, answer.messages[1].from], [id, 'one', { id: 'person-1', name: 'Person' }]);
     paseo.record(a, answer);
     await paseo.endTurn(a);
     await handedOver(context);
@@ -338,8 +338,8 @@ test('the limit of a call counts repeats too, and wire_ids selects them', async 
   await arrive(context, 'three');
   assert.deepEqual(seen(await shim.call('ac_messages', { wire_ids: [two] })), ['repeat: two']);
   const answer = await shim.call('ac_messages', { limit: 1 });
-  assert.deepEqual([seen(answer), answer.remaining], [['repeat: one'], 1]);
-  assert.deepEqual(seen(await read(context)), ['three']);
+  assert.deepEqual([seen(answer), answer.remaining], [['three'], 1]);
+  assert.deepEqual(seen(await shim.call('ac_messages')), ['repeat: one']);
   // Asked for by its id, it comes again also in the same turn.
   assert.deepEqual(seen(await shim.call('ac_messages', { wire_ids: [one] })), ['repeat: one']);
 });

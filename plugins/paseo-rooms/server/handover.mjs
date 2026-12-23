@@ -155,12 +155,13 @@ export class Handover {
    * Makes the answer for the agent out of the connector's: adds messages to repeat, limits the size and
    * saves the ids.
    * @param events what the connector read for this answer, in its order.
+   * @param isAfter tells whether a message comes after the starting point of the call, if it has one (see start.mjs).
    * @returns the result, the events to confirm once the agent has it, and `delivered`, which must be called
    * with whether it arrived. What was cut is not confirmed, so the room's copy stays unread. If the ids cannot
    * be saved, the agent does not get the messages: it would get them again with every call, and nothing would
    * say that they are repeats.
    */
-  async prepare(seat, args, result, events) {
+  async prepare(seat, args, result, events, isAfter = null) {
     const { agentId, connectionId, client } = seat, agent = this.#agent(agentId), { given: inThisTurn, turn } = agent;
     let items = [], readable = true;
     try { items = this.#load(agentId, connectionId); } catch (error) { readable = false; this.#report(agentId, connectionId, 'could not read the list of given messages', error); }
@@ -180,16 +181,31 @@ export class Handover {
       return true;
     };
 
-    // What the connector still has, it returns itself.
+    // The connector returns one entry for each event, in order: commands in a list of their own.
+    const lists = { message: messages.values(), command: commands.values() };
+    let cut = 0;
+    for (const event of events) {
+      const list = event.resource.kind === 'command' ? 'command' : 'message', value = lists[list].next().value, { id } = event.resource;
+      const own = value.from !== undefined && value.from.id === client.row?.agent_id, kept = event.resource.kind === 'message' && !own;
+      const entry = { list, event, value: kept && known.has(id) ? { ...value, repeat: true } : value };
+      if (kept) Object.assign(entry, { id, seq: event.seq, at: event.at, sha256: typeof value.text === 'string' ? hash(value.text) : null, unavailable: value.message_kind === 'unavailable' ? value.code : undefined });
+      if (!take(entry)) cut++;
+    }
+
+    // After the news: each turn starts these over, so in front they would keep new messages from an agent for
+    // as long as its turns prove nothing. What the connector still has, it returns itself.
     const staged = new Set(events.concat(client.row?.staged ?? []).map(event => event.resource.id));
-    const { due, retries } = this.#due(agent, items.filter(item => !staged.has(item.id)), args.wire_ids);
+    const open = this.#due(agent, items.filter(item => !staged.has(item.id)), args.wire_ids), isOlder = item => isAfter?.(item) === false;
+    const due = open.due.filter(item => !isOlder(item)), retries = open.retries.filter(item => !isOlder(item));
     const tried = new Map();
-    let waiting = due.length;
+    let waiting = due.length, skipped = open.due.length - due.length;
     await runTool('repeat', async () => {
       for (const item of [...due, ...retries]) {
         if (full || this.#stopped || seat.signal?.aborted) break;
         try {
           const message = await client.request(`/messages/${encodeURIComponent(item.id)}`);
+          // An earlier version did not save the time of a message.
+          if (isOlder({ ...item, at: message.at })) { if (due.includes(item)) { waiting--; skipped++; } continue; }
           if (take({ id: item.id, sha256: hash(message.text), value: { ...project(message), repeat: true } }) && due.includes(item)) waiting--;
         } catch (error) {
           // Anything else, for example an overloaded service, passes. A later call tries again.
@@ -201,21 +217,10 @@ export class Handover {
       return {};
     });
 
-    // The connector returns one entry for each event, in order: commands in a list of their own.
-    const lists = { message: messages.values(), command: commands.values() };
-    let cut = 0;
-    for (const event of events) {
-      const list = event.resource.kind === 'command' ? 'command' : 'message', value = lists[list].next().value, { id } = event.resource;
-      const own = value.from !== undefined && value.from.id === client.row?.agent_id, kept = event.resource.kind === 'message' && !own;
-      const entry = { list, event, value: kept && known.has(id) ? { ...value, repeat: true } : value };
-      if (kept) Object.assign(entry, { id, seq: event.seq, sha256: typeof value.text === 'string' ? hash(value.text) : null, unavailable: value.message_kind === 'unavailable' ? value.code : undefined });
-      if (!take(entry)) cut++;
-    }
-
     // Saved before the agent or the room hears of it: the plugin may end at any moment after.
     const now = new Date().toISOString(), given = taken.filter(entry => entry.id);
-    for (const { id, seq, sha256, unavailable } of given) {
-      if (!known.has(id)) known.set(id, { id, sha256: null, unproven: 0, since: now, seq });
+    for (const { id, seq, at, sha256, unavailable } of given) {
+      if (!known.has(id)) known.set(id, { id, sha256: null, unproven: 0, since: now, seq, at });
       const item = known.get(id);
       if (unavailable) Object.assign(item, { unavailable, tried: now });
       else { item.sha256 = sha256; delete item.unavailable; delete item.tried; }
@@ -228,7 +233,7 @@ export class Handover {
     const passed = saved ? taken : taken.filter(entry => !entry.id), heldBack = taken.length - passed.length;
     const valuesOf = isCommand => passed.filter(entry => (entry.list === 'command') === isCommand).map(entry => entry.value);
     const note = heldBack > 0 ? HELD_BACK : [full ? AGAIN : '', repeats ? REPEATED : ''].filter(Boolean).join(' ');
-    const data = { ...rest, messages: valuesOf(false), command_results: valuesOf(true), remaining: (rest.remaining ?? 0) + cut + waiting + heldBack, ...(note ? { note } : {}) };
+    const data = { ...rest, messages: valuesOf(false), command_results: valuesOf(true), remaining: (rest.remaining ?? 0) + cut + waiting + heldBack, ...(isAfter ? { skipped: (rest.skipped ?? 0) + skipped } : {}), ...(note ? { note } : {}) };
     const delivery = Promise.withResolvers();
     agent.delivery = delivery.promise;
     return {
@@ -290,9 +295,22 @@ export class Handover {
     };
   }
 
+  /** Every message in the list, as `{ id, seq }`. None if it cannot be read, which `problems` reports. */
+  given(agentId, connectionId) {
+    try { return this.#load(agentId, connectionId).map(({ id, seq }) => ({ id, seq })); } catch { return []; }
+  }
+
   /** Messages that were given but not proven, and that a later call repeats: `{ id, seq, since }`. Throws if the list cannot be read. */
   repeating(agentId, connectionId) {
     return this.#load(agentId, connectionId).filter(item => !item.unavailable && !isUnconfirmed(item)).map(({ id, seq = 0, since }) => ({ id, seq, since }));
+  }
+
+  /** Forgets the messages up to an event: they are from before the agent joined the room. */
+  dropHistory(agentId, connectionId, seq) {
+    if (!this.#load(agentId, connectionId).some(item => item.seq <= seq)) return;
+    const saved = this.#change(agentId, connectionId, list => { for (const [id, item] of list) if (item.seq <= seq) list.delete(id); });
+    // The history is dropped only once, so the caller must try again.
+    if (!saved) throw failure('list_not_saved', 'The list of given messages could not be saved.');
   }
 
   /** Gives the messages of a list from before the reminders a place in the order of events, so that they get theirs. */

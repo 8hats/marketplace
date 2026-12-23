@@ -48,9 +48,9 @@ test('an open shim keeps working across plugin reloads', async t => {
     await current.cleanup();
     current = start(t, root, room);
     await arrive(room, text);
-    given.push(text);
     // No completed turn proves that the agent has the earlier ones, so the next plugin process repeats them.
-    assert.deepEqual(texts(await shim.call('ac_messages')), given);
+    assert.deepEqual(texts(await shim.call('ac_messages')), [text, ...given]);
+    given.push(text);
     assert.equal((await shim.call('ac_message', { text })).sent, true);
   }
   assert.deepEqual(room.posted.map(message => message.text), ['two', 'three']);

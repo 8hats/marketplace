@@ -10,10 +10,10 @@ import { changeRecord, connectorSource, expiresSoon, leases, readRecord, recordF
 const seat = 'agent-a', others = ['agent-b', 'agent-c'];
 const renewals = room => room.requests.filter(request => request.route === '/credentials/rotate').length;
 
-/** Three saved seats; the credential of one is inside its last 24 hours. */
+/** Three saved seats; the credential of one is inside its last 24 hours, so this one was opened before. */
 async function setupRenewal(t) {
   const { root, room, ids } = await setup(t);
-  changeRecord(root, seat, ids[seat], expiresSoon());
+  changeRecord(root, seat, ids[seat], { ...expiresSoon(), history_end: 0 });
   room.requests.length = 0;
   return { root, room, record: () => readRecord(root, seat, ids[seat]), file: recordFile(root, seat, ids[seat]), change: change => changeRecord(root, seat, ids[seat], change) };
 }

@@ -155,12 +155,12 @@ try {
   assert.deepEqual(room.posted.map(message => message.text), sent, 'each message once and in order');
   await arrive('after reload');
   // `agent-a` is no agent of this daemon, so no turn proves what it read. Each new process repeats it.
-  assert.deepEqual(await texts(), ['Hello', 'before', 'after reload']);
+  assert.deepEqual(await texts(), ['after reload', 'Hello', 'before']);
   step({ step: 'shim calls during a plugin reload', stopMs: reloadMs, calls: sent.length, refused: 0, postedOnce: true });
 
   await paseo('daemon', 'restart');
   await arrive('after restart');
-  assert.deepEqual(await texts(), ['Hello', 'before', 'after reload', 'after restart']);
+  assert.deepEqual(await texts(), ['after restart', 'Hello', 'before', 'after reload']);
   step({ step: 'shim call after a daemon restart' });
 
   const lostMessage = await arrive('answer lost');
@@ -168,7 +168,7 @@ try {
   await killAndReload();
   const confirmed = () => room.acknowledged.filter(item => item.agent === 'agent-a' && item.message === lostMessage).length;
   assert.equal(confirmed(), 0);
-  assert.deepEqual(await texts(), ['Hello', 'before', 'after reload', 'after restart', 'answer lost']);
+  assert.deepEqual(await texts(), ['answer lost', 'Hello', 'before', 'after reload', 'after restart']);
   await until(() => confirmed() === 1, 'the confirmation');
   step({ step: 'messages with a lost answer, then plugin killed and reloaded', returnedByNextCall: true });
 

@@ -19,7 +19,7 @@ export function renewOnlyAfterPoll(client) {
   // might expire while an idle room waits for events, so request the current page immediately.
   const request = client.request.bind(client);
   client.request = (route, options) => {
-    if (route.startsWith('/events?') && Date.parse(client.row.expires_at) - Date.now() <= renewalWindowMs) {
+    if (route.startsWith('/events?') && Date.parse(client.row?.expires_at) - Date.now() <= renewalWindowMs) {
       route = route.replace(/\bwait_ms=\d+/, 'wait_ms=0');
     }
     return request(route, options);
@@ -34,8 +34,9 @@ export function renewOnlyAfterPoll(client) {
  * Restore selects only watched rows. Recheck under the connector's lease in case a disconnect
  * won the race, and keep that same lease through settlement and binding. A normal explicit
  * connect can enable watching again, so only intercept acquisition during restore.
+ * @param prepare may change the saved record, before the connector loads it.
  */
-export function restoreWatchedSeat(client, connectionId) {
+export function restoreWatchedSeat(client, connectionId, prepare = async () => {}) {
   const { store } = client;
   const restore = client.restore.bind(client), acquire = store.acquire.bind(store);
   client.restore = async () => {
@@ -45,6 +46,7 @@ export function restoreWatchedSeat(client, connectionId) {
         const row = await store.load(id);
         if (row.watch_enabled !== true) throw failure('connection_not_watched', 'Watching is disabled for this connection.');
         if (row.rotation_pending) await settleRenewal(client, row);
+        await prepare();
       } catch (error) {
         await store.release(id);
         throw error;

@@ -39,7 +39,9 @@ plugin writes the link to no file and no log.
   agent is idle. A running turn is not interrupted: the agent is reopened when no turn follows. The
   same holds for work that the agent runs in the background, as far as its provider reports it.
 - Paseo cannot check and reopen in one step. A turn that starts in the moment between is interrupted.
-- A closed agent is not started. It gets its tools when it opens.
+- Open a closed agent before you connect it, for example with any message. Paseo 0.21.4 reports a closed agent as one
+  without MCP support, so `connect` refuses it (`tools_not_supported`) and does not use the link.
+- A new connection starts with what comes after the agent joined; see "History".
 
 **status** shows each connected agent, whether its connection works, its unread events, how many wakes it
 got, and what the agent still waits for before it has its tools. It also shows what keeps messages from reaching
@@ -194,6 +196,29 @@ outside the agent's sandbox.
 
 The path must be absolute, and the file a regular one of at most 2 MiB.
 
+### History
+
+What was in the room before the agent joined counts as delivered: `ac_messages` and `ac_files` do not list
+it, and it wakes nobody. The room writes an event when it accepts the invitation link. The plugin looks for that event
+once, before it opens the connection for the first time, and starts right after it. If the room cannot be reached or
+the plugin ends meanwhile, nothing changes and it looks again. If a room has no such event, nothing tells what is
+new: the agent gets everything, and the log says `found no join event`.
+
+- The agent reads the history with `ac_read` (`kind: "history"`): the oldest first, 20 entries per call, further
+  with `next_cursor` as `cursor`. The connector cannot start at the newest entry or at a date. When something new
+  appears in the room between two calls, the room refuses the cursor (`Invalid or stale cursor`), and the
+  agent has to start again.
+- `ac_messages` can start later than the oldest unread message: with `after_wire_id`, the last message that the agent
+  has seen, or with `since`, an ISO time with a time zone. It returns the unread ones after that point, the oldest first, then the repeats after it.
+  What is older stays unread and is not confirmed: `skipped` counts it, `remaining` counts only what comes after the
+  point, and a call without a starting point returns it. An id that the room does not know is refused as
+  `unknown_message`. Neither brings back what the agent has already received; that is what `ac_read` is for.
+  A seat with 5000 unread events takes in no new ones, so what is always skipped has to be read some day.
+- A file from the history opens with `ac_files` and its id in `open_wire_id`.
+- The same happens once to a connection made by a build that still loaded the history: what is older than the join
+  is dropped from the unread messages, the files and the repeats, and what came after it and is still unread is
+  announced again. The log says `starts after its join`.
+
 ### Handover
 
 A message that the agent received can still be lost: its turn is cancelled, its provider ends, or Paseo
@@ -202,8 +227,8 @@ agent gets it and before the room hears that it was received. The id is removed 
 and the timeline of that very turn shows the message's text in an answer of `ac_messages`. Files, command
 results and the agent's own messages are not tracked.
 
-- In a later turn, or after a restart of the plugin, `ac_messages` first returns the messages that are still
-  listed, read from the room again and marked `"repeat": true`. They may have been seen before, so the agent
+- In a later turn, or after a restart of the plugin, `ac_messages` returns the messages that are still
+  listed after the new ones, read from the room again and marked `"repeat": true`. They may have been seen before, so the agent
   must not act on them twice; the answer's `note` says so. If no such turn comes by itself, the reminder starts one
   (see "Wakes").
 - After three completed turns that had the message and did not prove it, it is not repeated any more. It stays
@@ -345,10 +370,11 @@ PASEO_BIN=/path/to/paseo npm run check:wakes
 PASEO_BIN=/path/to/paseo npm run check:release
 ```
 
-The last four start a throwaway daemon with its own home, port and storage and a fake room on
+All but `npm test` start a throwaway daemon with its own home, port and storage and a fake room on
 localhost, and delete them at the end. `check:daemon` checks restarts, kills, interrupted renewals and
 an open shim. `check:handover` cancels turns and kills the plugin and the daemon after a message was
 read, and checks that one reminder brings it again. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
 searches the process list, the logs and every file for the links. `check:wakes` counts the wakes of a busy
 agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
-of the daemon. All need `node` 22.18 or newer; the last four also need `openssl`.
+of the daemon. `check:release` builds a release bundle, installs it as `INSTALL.md` says, rolls it back and installs it
+again. All need `node` 22.18 or newer; those with a daemon also need `openssl`.

@@ -94,7 +94,7 @@ export function createPlugin({ connectorSource, shimSource, commandSource, env =
     if (health.instance !== null) faults = new LocalFaults({ root: health.root, instance: health.instance, tickSeconds: health.tickSeconds, log });
     const started = importConnector(filename).then(async connector => {
       if (stopping) return;
-      seats = new Seats({ root, connector, log, ...seatOptions, onEvent: item => { wakes.hint(item); return seatOptions.onEvent?.(item); } });
+      seats = new Seats({ root, connector, log, ...seatOptions, onHistory: ({ agentId, connectionId, seq }) => { handover.dropHistory(agentId, connectionId, seq); wakes.dropHistory(agentId, connectionId, seq); }, onEvent: item => { wakes.hint(item); return seatOptions.onEvent?.(item); } });
       rooms.seats = seats;
       wakes.start(seats);
       const opened = seats.list().length;

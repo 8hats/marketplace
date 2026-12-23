@@ -45,9 +45,12 @@ export class FakeRoom {
   #agents = new Map();
   #invitations = new Map();
   #events = [];
+  /** Every event of the room, also those that only one agent may see. */
+  get events() { return this.#events; }
 
-  constructor({ origin = 'https://room.invalid', pollMs = 20, heartbeatSessionHangs = false } = {}) {
-    Object.assign(this, { origin, pollMs, heartbeatSessionHangs });
+  /** @param joinEvents whether an agent's join is an event, as in the room service. Off, events count from the first post. */
+  constructor({ origin = 'https://room.invalid', pollMs = 20, heartbeatSessionHangs = false, joinEvents = false } = {}) {
+    Object.assign(this, { origin, pollMs, heartbeatSessionHangs, joinEvents });
   }
 
   invite() {
@@ -96,11 +99,13 @@ export class FakeRoom {
     if (route === '/exchange') {
       const { token, display_name } = JSON.parse(body);
       if (!this.#invitations.delete(token)) return this.#error(403, 'invalid_invitation');
-      const credential = secret();
+      const credential = secret(), membership_id = randomUUID();
       this.#agents.set(credential, display_name);
+      // As in the room service, joining is an event too, which only the agent and its owner get.
+      if (this.joinEvents) this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: membership_id }, at: new Date().toISOString(), only: display_name });
       this.requests.push({ at: Date.now(), method, route, agent: display_name });
       await this.onExchanged();
-      return this.#data({ credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 20 * 864e5).toISOString(), room_id: 'room-1', room_name: 'Fake room', agent_id: randomUUID(), membership_id: randomUUID(), display_name }, 201);
+      return this.#data({ credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 20 * 864e5).toISOString(), room_id: 'room-1', room_name: 'Fake room', agent_id: randomUUID(), membership_id, display_name }, 201);
     }
     const held = String(headers.authorization ?? '').replace('Bearer ', ''), agent = this.#agents.get(held);
     if (!agent) { this.refused++; return this.#error(401, 'unauthenticated'); }
@@ -114,8 +119,8 @@ export class FakeRoom {
     }
     if (route === '/events') {
       await delay(Math.min(waitMs, this.pollMs), undefined, { signal });
-      const events = this.#events.filter(event => event.seq > after);
-      return this.#data({ events, cursor: events.at(-1)?.seq ?? after, has_more: false });
+      const page = this.#events.filter(event => event.seq > after).slice(0, Number(searchParams.get('limit') ?? 50)), cursor = page.at(-1)?.seq ?? after;
+      return this.#data({ events: page.filter(event => !event.only || event.only === agent).map(({ only, ...event }) => event), cursor, has_more: cursor < this.lastSeq });
     }
     if (route === '/credentials/rotate' && method === 'POST') {
       return this.#data(await this.onRenewal(() => {
@@ -145,6 +150,11 @@ export class FakeRoom {
         return this.#operations.get(key);
       }, agent));
     }
+    if (route === '/files' && method === 'GET') {
+      // As in the room service: the oldest first, at most 100.
+      const all = this.#events.filter(event => event.resource.kind === 'attachment'), files = all.filter(event => event.seq > after).slice(0, 100), cursor = files.at(-1)?.seq ?? after;
+      return this.#data({ files: files.map(({ resource: { id } }) => ({ id, author: this.#authors.get(id), attachment: { filename: this.#texts.get(id), mime: 'text/plain', size: 1, hash: 'x' } })), cursor, has_more: cursor < (all.at(-1)?.seq ?? 0) });
+    }
     if (route === '/files' && method === 'POST') {
       const id = randomUUID();
       this.files.push({ agent, name: decodeURIComponent(headers['x-file-name']), mime: headers['content-type'], bytes: Buffer.from(body) });
@@ -154,7 +164,7 @@ export class FakeRoom {
     if (message) await this.onRead();
     if (this.unreadable.has(message)) return this.#error(503, 'central_unavailable');
     if (this.gone.has(message)) return this.#error(404, 'not_found');
-    if (message && this.#texts.has(message)) return this.#data({ id: message, author: this.#authors.get(message), text: this.#texts.get(message), at: new Date().toISOString() });
+    if (message && this.#texts.has(message)) return this.#data({ id: message, author: this.#authors.get(message), text: this.#texts.get(message), at: this.#events.find(event => event.resource.id === message).at });
     return this.#error(404, 'not_found');
   }
 

@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile } from './files.mjs';
+import { skipHistory } from './history.mjs';
 import { confirmOnReceipt, inToolCall } from './receipts.mjs';
 import { isRenewal, renewOnlyAfterPoll, restoreWatchedSeat } from './renewal.mjs';
 import { seatDirectory } from './storage.mjs';
@@ -54,11 +55,12 @@ export class Seats {
 
   /**
    * @param onEvent receives `{ agentId, connectionId, event }` for each connector hint.
+   * @param onHistory receives `{ agentId, connectionId, seq }` when events up to `seq` count as delivered.
    * @param retryMs first and longest pause between attempts to open a seat.
    * @param stopMs longest wait for requests in flight when stopping. Paseo sends SIGTERM after 2000.
    */
-  constructor({ root, connector, onEvent = () => {}, log = () => {}, fetchFn = fetch, retryMs = [1000, 60000], stopMs = 1500 }) {
-    Object.assign(this, { root, connector, onEvent, log, fetchFn, retryMs, stopMs });
+  constructor({ root, connector, onEvent = () => {}, onHistory = () => {}, log = () => {}, fetchFn = fetch, retryMs = [1000, 60000], stopMs = 1500 }) {
+    Object.assign(this, { root, connector, onEvent, onHistory, log, fetchFn, retryMs, stopMs });
   }
 
   /** Opens a saved connection. Returns at once; the seat keeps trying until it opens or stops. */
@@ -163,7 +165,10 @@ export class Seats {
     renewOnlyAfterPoll(client);
     confirmOnReceipt(client);
     // createRuntime restores "the only watched connection" or AC_COWORK_CONNECTION_ID. Name ours.
-    restoreWatchedSeat(client, seat.connectionId);
+    restoreWatchedSeat(client, seat.connectionId, () => skipHistory(client, seat.connectionId, {
+      onHistory: seq => this.onHistory({ agentId: seat.agentId, connectionId: seat.connectionId, seq }),
+      log: text => this.#report(seat, text),
+    }));
     const runtime = await createRuntime({
       client,
       injectedServer: {
