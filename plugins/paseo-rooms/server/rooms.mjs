@@ -140,7 +140,7 @@ export class Rooms {
       this.bindings.checkWritable();
       checkAgentDirectory(directory, { create: true });
     } catch (error) { throw failure(codeOf(error), 'The plugin cannot write to its storage folder. The link was not used.'); }
-    const client = new CentralClient({ store: new ConnectionStore(directory), origin: null, fetchFn: this.seats.fetchFn });
+    const client = new CentralClient({ store: new ConnectionStore(directory, { protectedRoots: [this.root] }), origin: null, fetchFn: this.seats.fetchFn });
     try { return await client.connect({ invite, as_agent: name }); }
     catch (error) { throw explain(error, name); }
     finally { await client.disconnect({ preserveWatch: true }).catch(error => this.log(`agent=${agentId} could not release a new connection code=${codeOf(error)}`)); }

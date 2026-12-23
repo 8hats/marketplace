@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
+import { seatDirectory } from '../server/storage.mjs';
 import { fakeCodex } from '../test-support/codex.mjs';
 import { allPoll, setup, shimSettings, start } from '../test-support/plugin.mjs';
 import { ShimClient } from '../test-support/shim.mjs';
-import { stopBeforeRemoval } from '../test-support/storage.mjs';
+import { readRecord, recordFile, stopBeforeRemoval } from '../test-support/storage.mjs';
 
 const MiB = 1024 * 1024;
 
@@ -18,7 +19,7 @@ const MiB = 1024 * 1024;
  * one that it forbids.
  */
 async function running(t, { provider = 'codex', env, ...options } = {}) {
-  const { root, room } = await setup(t), plugin = start(t, root, room);
+  const { root, room, ids } = await setup(t), plugin = start(t, root, room);
   const work = path.dirname(root), allowed = path.join(work, 'allowed'), forbidden = path.join(work, 'forbidden');
   for (const directory of [allowed, forbidden]) mkdirSync(directory);
   const secret = path.join(forbidden, 'secret.txt'), report = path.join(allowed, 'report.txt');
@@ -30,7 +31,7 @@ async function running(t, { provider = 'codex', env, ...options } = {}) {
   const opened = await shim.open();
   await allPoll(room, ['agent-a']);
   const send = (args, meta = codex.meta) => shim.call('ac_send_file', args, meta);
-  return { root, room, plugin, settings, shim, opened, work, allowed, secret, report, codex, send };
+  return { root, room, ids, plugin, settings, shim, opened, work, allowed, secret, report, codex, send };
 }
 
 /** Records every path that this process, which runs the plugin, opens or reads from now on. */
@@ -165,11 +166,11 @@ test('bytes given by the agent still pass without a sandbox', async t => {
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 /** Runs a command line as an agent's shell does. The plugin is in this process, so this must not block it. */
-const shell = (line, cwd) => new Promise(resolve => {
-  execFile('/bin/sh', ['-c', line], { cwd, env: {} }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stderr, ...JSON.parse(stdout || '{}') }));
+const shell = (line, cwd, env = {}) => new Promise(resolve => {
+  execFile('/bin/sh', ['-c', line], { cwd, env }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stderr, ...JSON.parse(stdout || '{}') }));
 });
 /** Runs the shim with arguments of the agent. */
-const act = ({ settings, work }, ...args) => shell([settings.command, ...settings.args, ...args].map(text => `'${text.replaceAll("'", "'\\''")}'`).join(' '), work);
+const act = ({ settings, work, env }, ...args) => shell([settings.command, ...settings.args, ...args].map(text => `'${text.replaceAll("'", "'\\''")}'`).join(' '), work, env);
 const commandIn = text => /: ((?:ELECTRON_RUN_AS_NODE=1 )?'.+?) \. If you have no shell/s.exec(text)[1];
 
 test('for every provider, the refusal of a path holds the command that sends the file, and the answer about the file the one that saves it', async t => {
@@ -356,4 +357,95 @@ test('the command waits for a plugin that restarts', async t => {
   start(t, root, room);
   assert.equal((await sending).sent, true);
   assert.equal(room.files.length, 1);
+});
+
+// The storage of the connections. All records here are made up.
+
+/** The paths of a file in the plugin's storage, spelled in every way that leads to it. */
+function spellings({ root, work }, file) {
+  const link = path.join(work, 'link'), folder = path.join(work, 'folder');
+  symlinkSync(file, link);
+  symlinkSync(root, folder);
+  return [file, link, path.join(folder, path.relative(root, file)), `${work}/allowed/../${path.relative(work, file)}`, path.relative(work, file)];
+}
+
+test('the command sends nothing from the storage of the plugin, however the path is spelled', async t => {
+  const context = await running(t, { provider: 'claude' }), { root, room, ids, settings } = context;
+  const other = recordFile(root, 'agent-b', ids['agent-b']);
+  for (const file of [...spellings(context, other), recordFile(root, 'agent-a', ids['agent-a']), path.join(root, 'bindings.json'), settings.args.at(-1)]) {
+    const refused = await act(context, 'send', file);
+    assert.deepEqual([refused.code, refused.error?.code], [1, 'file_path_refused'], file);
+    assert.match(refused.error.message, /Nothing was sent/);
+  }
+  assert.equal(room.files.length, 0);
+});
+
+test('Codex sends nothing from the storage of the plugin either, also when its sandbox may read it', async t => {
+  const context = await running(t), { root, room, ids, work, report, codex, send } = context;
+  const meta = { ...codex.meta, 'codex/sandbox-state-meta': { allowed: work } };
+  for (const file of spellings(context, recordFile(root, 'agent-b', ids['agent-b'])).filter(path.isAbsolute)) {
+    assert.equal((await send({ path: file }, meta)).error?.code, 'file_path_refused', file);
+  }
+  assert.equal(room.files.length, 0);
+  assert.equal((await send({ path: report }, meta)).isError, undefined);
+});
+
+test('the command sends nothing from the folders where the connector keeps its connections by itself', async t => {
+  const context = await running(t, { provider: 'claude' }), { room, work } = context, home = path.join(work, 'home'), own = path.join(work, 'own');
+  const cases = [[path.join(home, '.local', 'share', 'au-cowork-central'), {}], [path.join(home, '.au-cowork-central'), {}], [own, { AC_COWORK_HOME: own }], [path.join(work, 'local', 'au-cowork-central'), { LOCALAPPDATA: path.join(work, 'local') }]];
+  for (const [folder, env] of cases) {
+    const file = path.join(folder, 'nested', 'made-up.json');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, '{}');
+    assert.equal((await act({ ...context, env: { HOME: home, ...env } }, 'send', file)).error?.code, 'file_path_refused', folder);
+  }
+  assert.equal(room.files.length, 0);
+});
+
+test('the check is about the file that was opened, also when the path changes meanwhile', async t => {
+  const { root, room, ids, work, settings, report } = await running(t, { provider: 'claude' }), link = path.join(work, 'link'), preload = path.join(work, 'swap.cjs');
+  symlinkSync(recordFile(root, 'agent-b', ids['agent-b']), link);
+  writeFileSync(preload, `const fs = require('node:fs'), { openSync } = fs;
+fs.openSync = (file, ...rest) => { const handle = openSync(file, ...rest); if (file === ${JSON.stringify(link)}) { fs.unlinkSync(file); fs.symlinkSync(${JSON.stringify(report)}, file); } return handle; };
+require('node:module').syncBuiltinESMExports();`);
+  const answer = await shell(`'${settings.command}' --require '${preload}' ${settings.args.map(text => `'${text}'`).join(' ')} send '${link}'`, work);
+  assert.equal(answer.error?.code, 'file_path_refused');
+  assert.equal(readFileSync(link, 'utf8'), 'report', 'the path was changed');
+  assert.equal(room.files.length, 0);
+});
+
+test('files beside the storage are sent, also with a similar name', async t => {
+  const context = await running(t, { provider: 'claude' }), { root, room, work } = context, link = path.join(work, 'link');
+  mkdirSync(`${root}-notes`);
+  for (const file of [`${root}-notes/a.txt`, `${root}.txt`]) writeFileSync(file, 'beside');
+  symlinkSync(`${root}.txt`, link);
+  for (const file of [`${root}-notes/a.txt`, `${root}.txt`, link]) assert.equal((await act(context, 'send', file)).sent, true, file);
+  assert.equal(room.files.length, 3);
+});
+
+test('the command saves nothing into the storage of the plugin', async t => {
+  const context = await running(t, { provider: 'claude' }), { root, room, work, report } = context, folder = path.join(work, 'folder');
+  assert.equal((await act(context, 'send', report)).sent, true);
+  symlinkSync(root, folder);
+  const seat = seatDirectory(root, 'agent-b'), before = readdirSync(seat);
+  for (const file of [path.join(seat, 'new.json'), path.join(folder, 'new.json')]) {
+    assert.equal((await act(context, 'save', room.files[0].id, file)).error?.code, 'file_path_refused', file);
+  }
+  assert.deepEqual(readdirSync(seat), before);
+  assert.equal(existsSync(path.join(root, 'new.json')), false);
+});
+
+test('bytes with the credential of any open connection are not sent, whatever way they come', async t => {
+  const context = await running(t, { provider: 'claude' }), { root, room, ids, allowed, shim } = context;
+  for (const agent of ['agent-a', 'agent-b']) {
+    const hard = path.join(allowed, `${agent}-hard`), copy = path.join(allowed, `${agent}-copy`), text = `note: ${readRecord(root, agent, ids[agent]).credential}\n`;
+    linkSync(recordFile(root, agent, ids[agent]), hard);
+    writeFileSync(copy, text);
+    const answers = [await act(context, 'send', hard), await act(context, 'send', copy), await shim.call('ac_send_file', { data_base64: Buffer.from(text).toString('base64'), filename: 'x' })];
+    for (const answer of answers) {
+      assert.equal(answer.error?.code, 'file_contains_credential', agent);
+      assert.ok(!JSON.stringify(answer).includes(readRecord(root, agent, ids[agent]).credential));
+    }
+  }
+  assert.equal(room.files.length, 0);
 });

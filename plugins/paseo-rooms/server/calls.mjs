@@ -118,6 +118,10 @@ export class Calls {
       let isAfter = null;
       ({ result, events } = await runTool(name, async () => {
         const handler = seat.handlers.get(name);
+        // The shim refuses files from the storage. A copy elsewhere, or bytes that the agent wrote out, end here.
+        if (name === 'ac_send_file' && typeof args.data_base64 === 'string' && this.seats.holdsCredential(Buffer.from(args.data_base64, 'base64'))) {
+          throw failure('file_contains_credential', 'The file was not sent: it contains the private credential of a room connection. Do not send it in another form.');
+        }
         if (name === 'ac_read') return readInOrder(seat.client, handler, args);
         if (name === 'ac_messages') isAfter = await startOf(seat.client, args, this.handover.given(seat.agentId, seat.connectionId));
         return isAfter ? readAfter(seat.client, handler, args, isAfter) : handler(args, {});

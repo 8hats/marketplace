@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { seatDirectory } from '../server/storage.mjs';
+import { importConnector, installConnector } from '../server/connector.mjs';
+import { CONNECTOR } from '../server/connector/pin.mjs';
+import { Rooms } from '../server/rooms.mjs';
+import { Seats } from '../server/seats.mjs';
+import { Bindings, seatDirectory } from '../server/storage.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { agents, allPoll, setup, start } from '../test-support/plugin.mjs';
-import { leases, scratch, until } from '../test-support/storage.mjs';
+import { connectorSource, leases, recordFile, scratch, until } from '../test-support/storage.mjs';
 
 test('every saved seat polls after each start, and stopping releases every lease', async t => {
   const { root, room } = await setup(t);
@@ -179,4 +183,36 @@ test('no log line contains a credential or a link', async t => {
   await cleanup();
   assert.ok(lines.length > 0);
   for (const line of lines) assert.ok(!line.includes(credential) && !line.includes('https://'));
+});
+
+// The plugin passes no path of an agent to the connector. These are for the case that one gets there: the connector
+// protects the folder of its own store, and must know that the other seats lie beside it.
+test('the connector gets the whole storage as a place that it sends nothing from', async t => {
+  const { root, room, ids } = await setup(t), connector = await importConnector(installConnector(root, connectorSource)), given = [];
+  class ConnectionStore extends connector.ConnectionStore {
+    constructor(directory, options) { super(directory, options); given.push([directory, options]); }
+  }
+  const seats = new Seats({ root, connector: { ...connector, ConnectionStore }, fetchFn: room.fetchFn });
+  await seats.open('agent-a', ids['agent-a']).ready;
+  await seats.stop();
+  assert.deepEqual(given, [[seatDirectory(root, 'agent-a'), { protectedRoots: [root] }]]);
+
+  given.length = 0;
+  const id = '11111111-2222-4333-8444-555555555555', rooms = new Rooms({ root, token: 'token', bindings: new Bindings(root) });
+  rooms.use({ agents: { ref: () => ({ refresh: async () => ({ agent: { id } }) }) } });
+  rooms.seats = { connector: { ConnectionStore, CentralClient: class { async connect() { throw new Error('no link here'); } async disconnect() {} } }, fetchFn: room.fetchFn };
+  await assert.rejects(rooms.run({ token: 'token', command: 'connect', agent: id, invite: 'x' }));
+  assert.deepEqual(given, [[seatDirectory(root, id), { protectedRoots: [root] }]]);
+});
+
+test('the connector itself refuses the record of another seat', { skip: CONNECTOR.version === '2.3.0' && 'needs a connector that knows protectedRoots' }, async t => {
+  const { root, room, ids } = await setup(t), connector = await importConnector(installConnector(root, connectorSource));
+  const seats = new Seats({ root, connector, fetchFn: room.fetchFn }), seat = seats.open('agent-a', ids['agent-a']);
+  try {
+    await seat.ready;
+    const answer = await seat.handlers.get('ac_send_file')({ path: recordFile(root, 'agent-b', ids['agent-b']) }, {});
+    assert.equal(answer.isError, true);
+    assert.match(JSON.stringify(answer), /file_path_refused/);
+    assert.equal(room.files.length, 0);
+  } finally { await seats.stop(); }
 });

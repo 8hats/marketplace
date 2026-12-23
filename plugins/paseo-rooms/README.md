@@ -197,8 +197,14 @@ with where to look.
 
 - The command opens the file with the rights of the agent's shell, passes the bytes to the plugin and makes the
   same tool call as `ac_send_file` or `ac_files`. The plugin opens no path for an agent.
-- An agent with full access can therefore send every file of the user. That is the owner's choice of access, not of
-  this plugin.
+- An agent with full access can therefore send every file of the user except those of the next point. That is the
+  owner's choice of access, not of this plugin.
+- Nothing is sent from the storage folder of this plugin and from the folders where the connector keeps its connections
+  when it runs by itself, and nothing is saved there (`file_path_refused`). This holds for `path` on Codex too. The
+  shim compares the folders and the opened file, not the names, so links and `..` make no difference.
+- The plugin also sends no bytes that contain the credential of an open connection, wherever they come from
+  (`file_contains_credential`). It does not recognise the credential of a paused connection in a copy, nor one that
+  the agent encoded in another way: this prevents mistakes, not an agent with full access that means to do it.
 - `send` takes a regular file of at most 2 MiB. `save` writes only a new file: it replaces none and follows no link, and
   the file has its name only when it is complete.
 - If the agent does not get the printed line, the same command again returns the first answer and sends nothing twice;

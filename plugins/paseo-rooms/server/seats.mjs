@@ -26,7 +26,7 @@ function checkLease(filename) {
  * hold another credential, for example when `rooms connect` used a link but could not save the binding.
  * The connector would list it, and connect to it by id or room name.
  */
-function boundStore(ConnectionStore, directory, connectionId) {
+function boundStore(ConnectionStore, root, agentId, connectionId) {
   return new class extends ConnectionStore {
     // The connector finds every record and lease through this method.
     file(id) {
@@ -36,7 +36,8 @@ function boundStore(ConnectionStore, directory, connectionId) {
     async list() {
       try { return [await this.load(connectionId)]; } catch (error) { if (error.code === 'connection_not_found') return []; throw error; }
     }
-  }(directory);
+    // The other seats lie beside this one, and the connector must send nothing from there either.
+  }(seatDirectory(root, agentId), { protectedRoots: [root] });
 }
 
 /**
@@ -80,6 +81,8 @@ export class Seats {
   }
 
   list() { return [...this.#seats.values()]; }
+  /** Whether the bytes hold the credential of an open connection, for example in a copy of its record. */
+  holdsCredential(bytes) { return this.list().some(seat => seat.client?.row && bytes.includes(seat.client.row.credential)); }
   get stopping() { return this.#stopping.signal.aborted; }
 
   /** Ends one seat and releases its lease. A tool call in progress is finished first. */
@@ -152,7 +155,7 @@ export class Seats {
     const { CentralClient, ConnectionStore, createRuntime } = this.connector;
     const handlers = new Map();
     const client = new CentralClient({
-      store: boundStore(ConnectionStore, seatDirectory(this.root, seat.agentId), seat.connectionId),
+      store: boundStore(ConnectionStore, this.root, seat.agentId, seat.connectionId),
       // null, not undefined: the saved connection names its own server, never AC_COWORK_URL.
       origin: null,
       fetchFn: (url, init) => this.#fetch(seat, url, init),

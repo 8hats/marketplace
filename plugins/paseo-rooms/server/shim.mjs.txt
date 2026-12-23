@@ -13,6 +13,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs, { readFileSync, realpathSync } from 'node:fs';
 import net from 'node:net';
+import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -83,13 +84,46 @@ const maxFileBytes = 2 * 1024 * 1024;
 const sandboxState = 'codex/sandbox-state-meta', sandboxLauncher = 'codex/sandbox-launcher';
 
 /**
- * Reads a regular file of at most `max` bytes, or tells why not. It opens the file before it looks at it,
- * so both are the same file, and does not wait for the other end of a pipe. Its source also runs in the
- * sandbox of Codex, so it must use nothing from this file.
+ * The folders with the credentials of room connections: the storage of the plugin, where the socket is, and
+ * those where the connector keeps its connections when it runs by itself. No file leaves or enters them here.
  */
-function readBounded(fs, file, max) {
-  const handle = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+function privateFolders() {
+  const { AC_COWORK_HOME: own, LOCALAPPDATA: local } = process.env, homes = [homedir()];
+  // An agent may run with another HOME.
+  try { homes.push(userInfo().homedir); } catch { /* This user has no entry in the system. */ }
+  return [path.dirname(readGrant().socket), ...(own ? [own] : []), ...(local ? [path.join(local, 'au-cowork-central')] : []),
+    ...homes.flatMap(home => [['.local', 'share', 'au-cowork-central'], ['.au-cowork-central'], ['AppData', 'Local', 'au-cowork-central']].map(parts => path.join(home, ...parts)))];
+}
+
+/**
+ * Whether a folder, given by its real path, is one of `folders` or lies in one. It compares the folders and not
+ * their names, so links and other spellings make no difference. Its source also runs in the sandbox of Codex, as
+ * that of `readBounded`, so both must use nothing else from this file.
+ */
+function isInside(fs, path, folder, folders) {
+  const idOf = name => {
+    // What cannot be looked at is not there or holds nothing that could be opened.
+    try { const { dev, ino } = fs.statSync(name, { bigint: true }); return `${dev}/${ino}`; } catch { return null; }
+  };
+  const ids = folders.map(idOf).filter(Boolean);
+  for (let at = folder; ; at = path.dirname(at)) {
+    if (folders.includes(at) || ids.includes(idOf(at))) return true;
+    if (at === path.dirname(at)) return false;
+  }
+}
+
+/**
+ * Reads a regular file of at most `max` bytes outside `folders`, or tells why not. It opens the file before it
+ * looks at it, so both are the same file, and does not wait for the other end of a pipe.
+ */
+function readBounded(fs, path, file, max, folders) {
+  const flags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, handle = fs.openSync(file, flags);
   if (!fs.fstatSync(handle).isFile()) return { error: 'not_a_file' };
+  // The path may lead elsewhere by now, so it counts only when it still names the opened file. Both sides are
+  // open files, because Windows may describe a path in another way.
+  const real = fs.realpathSync.native(file), named = fs.openSync(real, flags);
+  const [opened, now] = [handle, named].map(item => fs.fstatSync(item, { bigint: true }));
+  if (opened.dev !== now.dev || opened.ino !== now.ino || isInside(fs, path, path.dirname(real), folders)) return { error: 'file_path_refused' };
   const bytes = Buffer.alloc(max + 1);
   let size = 0;
   for (let count; size < bytes.length && (count = fs.readSync(handle, bytes, size, bytes.length - size, null)) > 0;) size += count;
@@ -101,11 +135,12 @@ function readBounded(fs, file, max) {
  * synchronously because Node's streams write nothing inside the sandbox of Codex.
  */
 const reader = `
-const fs = require('node:fs'), [file, max] = [process.argv[1], Number(process.argv[2])];
+const fs = require('node:fs'), path = require('node:path'), [file, max, folders] = [process.argv[1], Number(process.argv[2]), JSON.parse(process.argv[3])];
+${isInside}
 const write = bytes => { for (let at = 0; at < bytes.length;) at += fs.writeSync(1, bytes, at); };
 const answer = value => write(Buffer.from(JSON.stringify(value) + '\\n'));
 try {
-  const { error, bytes } = (${readBounded})(fs, file, max);
+  const { error, bytes } = (${readBounded})(fs, path, file, max, folders);
   if (error) answer({ error });
   else { answer({ size: bytes.length }); write(bytes); }
 } catch (error) { answer({ error: error.code }); }
@@ -115,6 +150,7 @@ try {
 function notRead(reason) {
   if (reason === 'file_too_large') return refusal(reason, 'The file is larger than 2 MiB, the most that the room takes. Nothing was sent.');
   if (reason === 'not_a_file') return refusal(reason, 'The path is not a regular file. Nothing was sent.');
+  if (reason === 'file_path_refused') return refusal(reason, 'The file is in the private storage of the room connections, or its path changed while it was opened. Nothing was sent. Never send or copy files from there.');
   return refusal('file_not_readable', `You cannot read this file (${reason}). Nothing was sent. Check the path. If you are not allowed to read it, ask its owner; do not look for a way around.`);
 }
 
@@ -148,8 +184,8 @@ async function readForAgent({ path: file, ...rest }, meta, signal) {
   // The agent may read the environment of the reader in /proc, so it holds nothing but this.
   const env = Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
   // The exit code says little; without a complete answer the file counts as not read.
-  const output = await new Promise(resolve => {
-    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', process.execPath, '-e', reader, file, String(maxFileBytes)];
+  const folders = privateFolders(), output = await new Promise(resolve => {
+    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', process.execPath, '-e', reader, file, String(maxFileBytes), JSON.stringify(folders)];
     execFile(codex, args, { env, encoding: 'buffer', maxBuffer: maxFileBytes + 1024, timeout: 20000, killSignal: 'SIGKILL', signal }, (_error, stdout) => resolve(stdout ?? Buffer.alloc(0)));
   });
   signal.throwIfAborted();
@@ -257,13 +293,16 @@ const actions = {
     if (!file || rest.length > 0 || options === null || typeof options !== 'object' || Array.isArray(options)) throw usage();
     if (['path', 'data_base64'].some(name => Object.hasOwn(options, name))) throw refusal('invalid_request', 'The file is the first argument. Pass neither path nor data_base64.');
     let read;
-    try { read = readBounded(fs, file, maxFileBytes); } catch (error) { throw notRead(error.code); }
+    try { read = readBounded(fs, path, file, maxFileBytes, privateFolders()); } catch (error) { throw notRead(error.code); }
     if (read.error) throw notRead(read.error);
     const answer = await callTool('ac_send_file', { filename: path.basename(path.resolve(file)), ...options, data_base64: read.bytes.toString('base64') });
     return { sent: true, ...summary(file, read.bytes), answer };
   },
   async save(wireId, file, ...rest) {
     if (!wireId || !file || rest.length > 0) throw usage();
+    let folder = null;
+    try { folder = realpathSync.native(path.dirname(path.resolve(file))); } catch { /* Writing the file tells why. */ }
+    if (folder && isInside(fs, path, folder, privateFolders())) throw refusal('file_path_refused', 'This folder is the private storage of the room connections. Nothing was saved. Choose another folder.');
     const { file: { attachment }, data_base64 } = await callTool('ac_files', { open_wire_id: wireId }), bytes = Buffer.from(data_base64, 'base64');
     // Under its own name the file appears only when it is complete, also if this program is killed.
     const part = path.join(path.dirname(file), `.paseo-rooms-${randomUUID()}.part`);
