@@ -190,11 +190,20 @@ test('no log line contains a credential or a link', async t => {
 test('the connector gets the whole storage as a place that it sends nothing from', async t => {
   const { root, room, ids } = await setup(t), connector = await importConnector(installConnector(root, connectorSource)), given = [];
   class ConnectionStore extends connector.ConnectionStore {
-    constructor(directory, options) { super(directory, options); given.push([directory, options]); }
+    constructor(directory, options) {
+      // As the connector does from version 2.3.1. Version 2.3.0 takes anything.
+      const { legacyRoots, protectedRoots = [], ...unknown } = options;
+      assert.deepEqual(unknown, {});
+      assert.ok(Array.isArray(protectedRoots) && protectedRoots.every(folder => typeof folder === 'string' && path.isAbsolute(folder)));
+      super(directory, options);
+      given.push([directory, options]);
+    }
   }
   const seats = new Seats({ root, connector: { ...connector, ConnectionStore }, fetchFn: room.fetchFn });
-  await seats.open('agent-a', ids['agent-a']).ready;
-  await seats.stop();
+  // A seat that the connector refuses tries again without end.
+  seats.open('agent-a', ids['agent-a']);
+  try { await until(() => given.length > 0, 'a store that the connector accepts'); }
+  finally { await seats.stop(); }
   assert.deepEqual(given, [[seatDirectory(root, 'agent-a'), { protectedRoots: [root] }]]);
 
   given.length = 0;
