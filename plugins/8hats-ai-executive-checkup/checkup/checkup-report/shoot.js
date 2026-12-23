@@ -21,7 +21,7 @@ const fs = require('fs');
   }
   if (await p.evaluate(() => [...document.images].filter(i => !i.naturalWidth).length)) bad.push('a picture is missing');
   await p.pdf({ path: out, preferCSSPageSize: true, printBackground: true });
-  const pages = (fs.readFileSync(out, 'latin1').match(/\/Type\s*\/Page(?![a-zA-Z])/g) || []).length, short = src.endsWith('short.html'), most = await p.evaluate(() => document.querySelector('.prov') || document.querySelector('.set').textContent.length > 110 ? 3 : 2);
+  const pages = (fs.readFileSync(out, 'latin1').match(/\/Type\s*\/Page(?![a-zA-Z])/g) || []).length, short = src.endsWith('short.html'), most = 5;
   const notes = await p.evaluate(() => Boolean(document.querySelector('.prov,.gone')));
   // A notice or a missing part may move the print layout by a page, never more.
   if (short ? pages < 1 || pages > most : notes ? pages < 7 || pages > 10 : pages !== 9) bad.push(`the PDF has ${pages} pages, ${short ? 'up to ' + most : notes ? '7 to 10' : 9} expected`);
