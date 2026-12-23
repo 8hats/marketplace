@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { importConnector, installConnector } from '../server/connector.mjs';
+import { renewOnlyAfterPoll } from '../server/renewal.mjs';
 import { Seats } from '../server/seats.mjs';
 import { agents, allPoll, setup, start } from '../test-support/plugin.mjs';
 import { changeRecord, connectorSource, expiresSoon, leases, readRecord, recordFile, until } from '../test-support/storage.mjs';
@@ -204,4 +205,54 @@ test('a renewal that took effect but whose answer was lost is reported once and 
   assert.equal(lines.filter(line => line.includes(seat)).length, 1);
   assert.deepEqual(Object.keys(leases(root, agents)), others);
   assert.equal(readFileSync(file, 'utf8'), left, 'the record is kept');
+});
+
+test('while renewals fail and polls work, the pause before the next renewal grows, and the seat keeps polling without a rush', async t => {
+  const { root, room, record } = await setupRenewal(t), old = record().credential;
+  room.pollMs = 25000;
+  // Connector 2.3.0 gives up after one failed renewal, later ones take back the mark and try again. This makes both do that.
+  const { CentralClient } = await importConnector(installConnector(root, connectorSource)), renew = CentralClient.prototype.renewCredential;
+  t.mock.method(CentralClient.prototype, 'renewCredential', async function () {
+    try { await renew.call(this); }
+    catch (error) {
+      if (error.code !== 'credential_rotation_uncertain') throw error;
+      await this.update(row => { row.rotation_pending = false; });
+      throw Object.assign(new Error('central_unavailable'), { code: 'central_unavailable' });
+    }
+  });
+  room.onRenewal = () => { throw new TypeError('fetch failed'); };
+  start(t, root, room);
+  const times = () => room.requests.filter(request => request.route === '/credentials/rotate').map(request => request.at);
+  await until(() => times().length === 4, 'four attempts', 15000);
+  const [first, second, third, fourth] = times(), polls = room.requests.filter(r => r.agent === seat && r.route === '/events').length;
+  assert.ok(second - first >= 990 && third - second >= 1990 && fourth - third >= 3990, `the attempts came after ${[second - first, third - second, fourth - third]} ms`);
+  assert.ok(polls <= 12, `${polls} polls in ${fourth - first} ms`);
+
+  room.onRenewal = renewed => renewed();
+  await until(() => record().credential !== old && record().rotation_pending === false, 'a saved renewal', 15000);
+  await until(() => room.requests.filter(r => r.agent === seat).at(-1).waitMs === 25000, 'a long poll');
+  assert.equal(room.refused, 0);
+});
+
+test('failed renewals are at most five minutes apart, and go on until shortly before the credential expires', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:00Z') });
+  const attempts = [], expires = Date.now() + 864e5, error = Object.assign(new Error('central_unavailable'), { code: 'central_unavailable' });
+  const client = {
+    row: { expires_at: new Date(expires).toISOString() }, monitorState: 'running', lastSuccessAt: 'before',
+    request: async route => route,
+    renewCredential: async () => { attempts.push(Date.now()); throw error; },
+  };
+  renewOnlyAfterPoll(client);
+  while (Date.now() < expires) {
+    const before = attempts.length;
+    await client.renewCredential().catch(caught => { assert.equal(caught, error); });
+    const waitMs = Number(/wait_ms=(\d+)$/.exec(await client.request('/events?after=0&limit=100&wait_ms=25000'))[1]);
+    assert.ok(waitMs <= 25000 && (waitMs > 0 || attempts.length === before), `waits ${waitMs}`);
+    t.mock.timers.tick(Math.max(waitMs, 1));
+  }
+  const pauses = attempts.slice(1).map((at, index) => at - attempts[index]);
+  assert.deepEqual(pauses.slice(0, 10), [1, 2, 4, 8, 16, 32, 64, 128, 256, 300].map(seconds => seconds * 1000));
+  assert.equal(Math.max(...pauses), 300000);
+  assert.equal(Math.min(...pauses), 1000);
+  assert.ok(expires - attempts.at(-1) <= 2000, `the last attempt was ${expires - attempts.at(-1)} ms before the end`);
 });

@@ -8,25 +8,42 @@ import { failure } from './failure.mjs';
 export const isRenewal = url => new URL(url).pathname.endsWith('/credentials/rotate');
 // Match CentralClient.renewCredential in the pinned connector.
 const renewalWindowMs = 24 * 60 * 60 * 1000;
+// First and longest pause after a failed renewal.
+const [firstPauseMs, longestPauseMs] = [1000, 5 * 60 * 1000];
 
 /**
  * Lets a renewal start only right after a successful poll. The renewal then most likely takes one
  * round trip, and a start without a network marks nothing. A seat whose inbox is full does not poll,
  * so it may renew without one; otherwise its credential would expire.
+ *
+ * The connector tries a failed renewal again, but it forgets the failure after each successful poll. So the
+ * growing pause between renewals is kept here. Meanwhile the seat polls as usual.
  */
 export function renewOnlyAfterPoll(client) {
+  let failures = 0, nextAt = 0;
   // At startup and on reconnect the first successful poll proves reachability. A due credential
-  // might expire while an idle room waits for events, so request the current page immediately.
+  // might expire while an idle room waits for events, so request the current page immediately, or
+  // after a failed renewal wait no longer than until the next one.
   const request = client.request.bind(client);
   client.request = (route, options) => {
     if (route.startsWith('/events?') && Date.parse(client.row?.expires_at) - Date.now() <= renewalWindowMs) {
-      route = route.replace(/\bwait_ms=\d+/, 'wait_ms=0');
+      const untilNext = Math.max(0, nextAt - Date.now());
+      route = route.replace(/\bwait_ms=(\d+)/, (_, waitMs) => `wait_ms=${Math.min(waitMs, untilNext)}`);
     }
     return request(route, options);
   };
   const renew = client.renewCredential.bind(client);
   client.renewCredential = async () => {
-    if (client.monitorState === 'backpressure' || (client.monitorState === 'running' && client.lastSuccessAt !== null)) await renew();
+    if (Date.now() < nextAt || (client.monitorState !== 'backpressure' && (client.monitorState !== 'running' || client.lastSuccessAt === null))) return;
+    try {
+      await renew();
+      [failures, nextAt] = [0, 0];
+    } catch (error) {
+      // Close to the end of the credential the pauses get shorter again, so that the last chances are used.
+      const left = Date.parse(client.row?.expires_at) - Date.now();
+      nextAt = Date.now() + Math.max(firstPauseMs, Math.round(Math.min(longestPauseMs, firstPauseMs * 2 ** failures++, left / 2)));
+      throw error;
+    }
   };
 }
 
