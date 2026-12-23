@@ -1,6 +1,6 @@
 {
   "name": "8hats-ai-executive-checkup",
-  "version": "7.26.2",
+  "version": "7.26.3",
   "description": "Audit how you use AI agents on your computer with a local HTML report and optional summary upload to your 8Hats account.",
   "author": {
     "name": "8Hats Lab",
@@ -23,7 +23,7 @@
   "interface": {
     "displayName": "8Hats AI Executive Checkup",
     "shortDescription": "Local AI agent usage checkup",
-    "longDescription": "Audit how you work with AI agents over the preceding 14 full days in a local desktop or CLI session (Codex, the ChatGPT desktop app in a local thread, or Claude Code). After verifying its bundled Python 3.9+ standard-library scripts and bundled local assets (zero remote asset fetches), the plugin shows discovered agent history folders and waits for your confirmation before reading anything. Your own AI session's model labels short excerpts under your existing plan (with a scan-only fallback if unavailable) to produce an illustrated local HTML report in English (regardless of history language) without requiring sign-in, showing three readings (Power · Busiest minute, Usage · AI activity, Output · AI reports) plus one rule to try this week. Sharing is optional: after the local report opens, you can preview the exact summary file (counts and setup metadata only; no chat text, prompts, or file contents) and explicitly approve uploading it as a private report in your 8Hats account. Uploading does not enroll you in a leaderboard or public listing by default.",
+    "longDescription": "Audit how you work with AI agents over the preceding 14 full days in a local desktop or CLI session (Codex, the ChatGPT desktop app in a local thread, or Claude Code). After verifying its bundled Python 3.9+ standard-library scripts and bundled local assets (zero remote asset fetches), the plugin shows discovered agent history folders and waits for your confirmation before reading anything. Your own AI session's model labels short excerpts under your existing plan (with a scan-only fallback if unavailable) to produce an illustrated local HTML report in English (regardless of history language) without requiring sign-in, showing how often AI said “done” without evidence of a check when your history allows it, three readings (Power · Busiest minute, Usage · AI activity, Output · AI reports) and one free improvement to try. Sharing is optional: after the local report opens, you can preview the exact summary file (counts and setup metadata only; no chat text, prompts, or file contents) and explicitly approve uploading it as a private report in your 8Hats account. Uploading does not enroll you in a leaderboard or public listing by default.",
     "developerName": "8Hats Lab",
     "category": "Productivity",
     "capabilities": [

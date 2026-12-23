@@ -574,9 +574,43 @@ def valid_quality_changes(rows):
     return True
 
 
+def short_page_block(v):
+    """Optional figures only the Short page reads: the finding, the locked questions and the window dates.
+    Each part is a value or null. A part left null is not shown."""
+    from datetime import date
+    where = 'short_page_v1'
+    keys(v, ['window_dates', 'done_evidence', 'stepped_in', 'requests', 'providers'], where)
+    w, e, s, r, p = (v[k] for k in ('window_dates', 'done_evidence', 'stepped_in', 'requests', 'providers'))
+    if w is not None:
+        keys(w, ['start', 'end'], where + '.window_dates')
+        try:
+            start, end = (date.fromisoformat(w[k]) for k in ('start', 'end'))
+        except (TypeError, ValueError):
+            raise BadInput(f'{where}.window_dates: two dates are expected')
+        need(w == {'start': start.isoformat(), 'end': end.isoformat()} and 2000 <= start.year <= 2098 and 0 <= (end - start).days <= 31,
+             f'{where}.window_dates: a window of at most 32 days is expected')
+    if e is not None:
+        counts(e, ['messages', 'without_evidence'], where + '.done_evidence')
+        need(e['without_evidence'] <= e['messages'], f'{where}.done_evidence: without_evidence cannot be larger than messages')
+    if s is not None:
+        counts(s, ['tasks', 'stepped', 'after_done'], where + '.stepped_in')
+        need(s['after_done'] <= s['stepped'] <= s['tasks'], f'{where}.stepped_in: after_done, stepped and tasks contradict each other')
+    if r is not None:
+        keys(r, ['starts', 'long', 'median_minutes'], where + '.requests')
+        need(is_count(r['starts']) and is_count(r['long']) and r['long'] <= r['starts']
+             and type(r['median_minutes']) in (int, float) and 0 <= r['median_minutes'] <= 20160, f'{where}.requests: wrong values')
+    if p is not None:
+        need(isinstance(p, dict) and set(p) <= set(MAKERS + ['Other', 'Unidentified']) and all(map(is_count, p.values())),
+             f'{where}.providers: minutes by provider name')
+    return v
+
+
 def parse(x):
     need(isinstance(x, dict), 'an object is expected')
     fields = x.copy()
+    page_figures = fields.pop('short_page_v1', None)
+    if page_figures is not None:
+        short_page_block(page_figures)
     changes = fields.pop('quality_changes_v1', None)
     v = fields.pop('agent_activity_v2', None)
     all_tasks_present = 'all_tasks_v1' in fields
@@ -587,6 +621,8 @@ def parse(x):
         if block is not None:
             telemetry[key] = check(block)
     a = parse_charts(fields)
+    if page_figures is not None:
+        a['short_page_v1'] = page_figures
     if valid_quality_changes(changes):
         a["quality_changes_v1"] = changes
     # The approved driver, reference and social labels use incompatible units.

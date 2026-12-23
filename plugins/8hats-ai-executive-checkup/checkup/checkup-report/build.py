@@ -67,13 +67,19 @@ def site_script(m, files):
     return f"const IMG={js({n: files[n]['src'] for n in need})},CARD={js(m['card'])};{read('card.js')}{read('reports.js')}initReport(document)"
 
 
-def page(title, body, card, head='', script=''):
+# Each page has its own style and behaviour: (styles, scripts, the call after them). The Short page adds to the shared script.
+KINDS = dict(detailed=(['reports.css'], ['card.js', 'reports.js'], 'initReport(document)'),
+             short=(['short.css'], ['card.js', 'reports.js', 'short.js'], 'initReport(document);initShort(document)'))
+
+
+def page(title, body, card, head='', script='', kind='detailed'):
     """One self-contained file: font, styles, script and only the pictures this page uses."""
     names = sorted(set(re.findall(r'data-i="([^"]+)"', body)) - {'card'} | {'logo'} | ({card['picture']} if card else set()))
     js = lambda o: json.dumps(o, ensure_ascii=False).replace('<', '\\u003c')
+    styles, scripts, start = KINDS[kind]
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>{head}'
-            f"<style>@font-face{{font-family:Mulish;src:url({b64(HERE + '/template/assets/Mulish.ttf')});font-weight:200 1000}}{read('reports.css')}</style></head><body>{body}"
-            f"<script>const IMG={js({n: b64(asset(n)) for n in names})},CARD={js(card)};{read('card.js')}{read('reports.js')}initReport(document)</script>{script}</body></html>")
+            f"<style>@font-face{{font-family:Mulish;src:url({b64(HERE + '/template/assets/Mulish.ttf')});font-weight:200 1000}}{''.join(map(read, styles))}</style></head><body>{body}"
+            f"<script>const IMG={js({n: b64(asset(n)) for n in names})},CARD={js(card)};{''.join(map(read, scripts))}{start}</script>{script}</body></html>")
 
 
 def local_art(body):
@@ -93,8 +99,9 @@ def local_art(body):
     return with_pictures(body, files), '<style>' + ''.join(styles) + '</style>'
 
 
-def short_page(x, slot='', head='', script='', *, local_profile=False, task_summary=None, findings_html=''):
+def short_page(x, slot='', head='', script='', *, local_profile=False, task_summary=None, **parts):
     """For a package that embeds the kit: x is the input as a dict. slot, head and script are the package's own trusted HTML.
+    parts may hold tool (the assistant's name) and the trusted HTML findings_html, about_html and status_html.
     Returns the page and the parsed figures. Raises data.BadInput. Never pass reader text or names in the slots unescaped."""
     import data
     if open(LOCK).read() != lock_text():
@@ -107,6 +114,8 @@ def short_page(x, slot='', head='', script='', *, local_profile=False, task_summ
         scope = dict(tested=x['setup']['status'] == 'tested', complete=not partial)
         agents = a.get('agent_activity_v2', {}).get('activity')
         a['driver'] = short_driver(dict(partial=int(partial), **x['activity']), scope, agents)
+    if local_profile and a.get('read') is not None and a['read'] < a['eligible']:
+        a['claims'] = None       # counted in a sample of the messages: not a figure for a card or a post
     if task_summary:
         business, total, claims, drift = task_summary
         if all(type(n) is int and n >= 0 for n in (business, total, claims)) and 0 < business <= total and type(drift) is bool:
@@ -114,8 +123,8 @@ def short_page(x, slot='', head='', script='', *, local_profile=False, task_summ
             # Preserve the approved local legacy estimate only when no new sibling was supplied.
             if 'all_tasks_v1' not in x:
                 a.pop('all_tasks_v1', None)
-    body, styles = local_art(render.short(a, slot, local=True, findings_html=findings_html))
-    return page('8Hats AI Executive Checkup · short', body, render.local_card(a) or render.card(a), head + styles, script), a
+    body, styles = local_art(render.short(a, slot, local=True, **parts))
+    return page('8Hats AI Executive Checkup · short', body, render.local_card(a) or render.card(a), head + styles, script, kind='short'), a
 
 
 def shoot(*args):
@@ -144,7 +153,7 @@ def main():
     m, tmp = markup(a), tempfile.mkdtemp(prefix='checkup-report-')
     try:
         for n in ('short',) if a['only_short'] else ('short', 'detailed'):
-            open(f'{tmp}/{n}.html', 'w', encoding='utf-8').write(page(f'8Hats AI Executive Checkup · {n}', m[n], m['card']))
+            open(f'{tmp}/{n}.html', 'w', encoding='utf-8').write(page(f'8Hats AI Executive Checkup · {n}', m[n], m['card'], kind=n))
             if not html_only:
                 shoot(f'{tmp}/{n}.html', f'{tmp}/{n}.pdf', *([tmp + '/8Hats-Share.png'] if n == 'short' and m['card'] else []))
         if m['post']:

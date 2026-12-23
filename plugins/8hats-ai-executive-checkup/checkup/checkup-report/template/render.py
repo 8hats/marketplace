@@ -305,31 +305,30 @@ def retention(a, active, tasks):
 def local_card(a):
     """Use the same units as activity_deck. Never include paths, journal text or account links."""
     from driver import per_day
+    from short_view import business_done, readings
     d = a.get('driver')
     v = a.get('agent_activity_v2') or {}
     activity = v.get('activity')
     if not d or not activity or not activity['occupied_minutes'] or a['ex'] or a.get('untested'):
         return None
+    # The same rule as Share: a figure only from a complete reading. With none, there is no card.
+    power, usage, _ = readings(a)[0]
     value, unit = per_day(activity['agent_minutes'])
-    numbers = [[f(activity['peak_agents']), pl(activity['peak_agents'], 'AI agent'), 'at peak'],
-               [value, 'agent-minutes' if unit.endswith('minutes') else 'agent-hours', 'per day']]
-    partial = a['partial'] or v['activity_coverage'] == 'partial'
-    jobs = v.get('jobs')
+    numbers = []
+    if power['value'] is not None:
+        numbers.append([f(activity['peak_agents']), pl(activity['peak_agents'], 'AI agent'), 'at peak'])
+    if usage['value'] is not None:
+        numbers.append([value, 'agent-minutes' if unit.endswith('minutes') else 'agent-hours', 'per day'])
     tasks = a.get('all_tasks_v1', ALL_TASKS_ABSENT)
-    if tasks is not ALL_TASKS_ABSENT:
-        if tasks is not None:
-            n = tasks['claimed_tasks']
-            partial = partial or tasks['coverage'] == 'partial'
-            if n or tasks['coverage'] == 'complete':
-                numbers.append([f(n), pl(n, 'task'), 'AI marked done'])
-    elif jobs:
-        n = jobs['unique_business_jobs_claimed']
-        if n or v['jobs_coverage'] == 'complete':
-            numbers.append([f(n), pl(n, 'business job'), 'AI marked done'])
-            partial = partial or v['jobs_coverage'] == 'partial'
-    elif a.get('task_summary'):
-        numbers.append([f(a['task_summary'][0]), pl(a['task_summary'][0], 'business task'), 'estimated'])
-    return dict(title=d['title'], picture='r-'+d['key'], sample=False, partial=partial, numbers=numbers)
+    if tasks is ALL_TASKS_ABSENT:
+        done = business_done(a)
+        if done:
+            numbers.append([f(done[0]), pl(done[0], 'business job'), 'AI marked done'])
+    elif tasks is not None and tasks['coverage'] == 'complete' and not a['partial']:      # all types of work, never labelled business
+        numbers.append([f(tasks['claimed_tasks']), pl(tasks['claimed_tasks'], 'task'), 'AI marked done'])
+    if not numbers:
+        return None
+    return dict(title=d['title'], picture='r-'+d['key'], sample=False, partial=v['activity_coverage'] == 'partial', numbers=numbers)
 
 
 CARD_BUTTON = '<button type="button" class="btn share-open" data-card-open aria-haspopup="dialog" hidden>Share</button>'
@@ -424,23 +423,6 @@ def quality_short(r):
                 effort='' if r['effort_known'] else '<span class="qc-q">Reasoning effort: unknown</span>')
 
 
-def quality_latest(a, href):
-    """Short report: the latest change in one compact card."""
-    rows = quality_changes(a)
-    if not rows:
-        return ''
-    r = rows[0]
-    s = quality_short(r)
-    more = f'See all {len(rows)} changes' if len(rows) > 1 else 'See dates and method'
-    # Only a paired local HTML file has a guaranteed changes anchor.
-    if href != 'detailed.html#changes':
-        more = html.escape(a['label'])
-    return (f'<section class="qc-s" data-quality-change><div class="w"><div class="paper"><div><p class="kick">Latest change in your AI setup</p>'
-            f'<h3>{s["name"]}</h3><p class="mu">First observed {s["seen"]}</p><p class="qc-p"><span>{s["kind"]}</span>{s["effort"]}</p></div>'
-            f'<div class="qc-n"><p class="qc-r"><strong>{s["rates"]}</strong><b class="qc-pp {r["way"]}">{s["pp"]}</b></p>{s["sides"]}</div>'
-            f'<p class="nt">Share of comparable tasks you returned or took over. Timing alone does not prove cause. <a href="{href}">{more} →</a></p></div></div></section>')
-
-
 def quality_section(a):
     """Detailed report: every change with its dates, comparable task counts and the caveat."""
     rows = quality_changes(a)
@@ -464,41 +446,10 @@ def quality_section(a):
             f'and periods of neighbouring changes can overlap. No significance test was run. To confirm, repeat a few tasks under the same conditions.</p></div></section>')
 
 
-def short(a,slot='',local=False,*,findings_html=''):
-    link=html.escape(a['href']);to=lambda part:link+part if link=='detailed.html' or link[0]=='/' and '#' not in link else link
-    profile = a.get('au_rework_profile')
-    cause = top_rework_cause(profile)
-    streams = len((a.get('au_work_slices') or {}).get('slices', []))
-    outcomes = a.get('au_task_outcomes')
-    active = bool(outcomes and outcomes['assigned_sessions'] > 0)
-    tasks = len(outcomes['tasks']) if active else 0
-    tip_index = cause[2] if cause else 5
-    d=a['driver'];tip=TIPS[tip_index]
-    if active:
-        task_text = f'{f(tasks)} tracked {pl(tasks, "task")}' if tasks else 'tracked tasks'
-        mask, title, description = '•• / •• / ••', 'Task outcomes', f'Shipped · edited by hand · dropped across your {task_text} — see which tasks stall.'
-    else:
-        stream_text = f'{f(streams)} {pl(streams, "work stream")}' if streams else 'work streams'
-        mask, title, description = '••', 'Work streams', f'Which of your {stream_text} burned the most rework?'
-    caveat = '<p class="nt">Based on the available history.</p>' if a.get('partial') else ''
-    image = local_card(a) if local else None
-    panel = share_preview(image) if image else ''
-    header = H(a['ex'],'Short',a['share'],local)
-    if image:
-        header = header.replace('<div class="hb">', '<div class="hb">'+CARD_BUTTON)
-    more = 'Open the detailed report' if local else 'See your driving style in the detailed report'
-    drv=f'''<section class="drv" id="driver"><div class="w two side"><div><p class="kick">What kind of AI driver are you?</p><h2 class="xl">{d['title']}</h2><p class="big">{d['teaser']}</p>{caveat}<a href="{to('#driver')}">{more} →</a></div>{im('r-'+d['key'],ALT['r-'+d['key']],'shot')}</div></section>''' if d else ''
-    if image:
-        drv = drv.replace('</a></div>', '</a><div class="tr">'+CARD_BUTTON+'</div></div>')
-    evidence = task_evidence(a, active, tasks)
-    task_evidence_present = bool(evidence)
-    if local:
-        evidence = findings_html + evidence
-        if drv:
-            drv = '<details class="w driver-link"><summary>Discover your AI driver style</summary>' + drv + '</details>'
-    return header+'<main id="summary">'+lead(a,0)+deck(a,deck_insight(streams,profile,cause))+evidence+(quality_latest(a,to('#changes')) if local else '')+(drv if local else '')+f'''<section class="tease"><div class="w"><div class="two"><div><p class="kick">Detailed report</p><h2>See what happened after you asked</h2><a class="btn" href="{link}">{a['label']} →</a></div>{im('r-cover','A race car under a white cloth; the crew is about to pull it off while the driver peeks under the edge','melt')}</div>
-<div class="locks"><div><span class="lk">{LOCK}<span aria-hidden="true">••{'' if a['claims'] is None else ' / '+f(a['claims'])}</span></span><h3>Unverified “done”</h3><p>How many “done” messages came without supporting evidence?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">•• %</span></span><h3>Rework &amp; 6 causes</h3><p>Why did AI get sent back, and how deep were the fix loops?</p></div><div><span class="lk">{LOCK}<span aria-hidden="true">{mask}</span></span><h3>{title}</h3><p>{description}</p></div></div></div></section>
-{slot}<section class="one"><div class="w"><div class="onep">{im(f'p-{tip_index}','','prop')}<div><p class="kick">One prompt to try now</p><h2>{tip[1]}</h2><p class="q" id="tip{tip_index}">{tip[2]}</p><div class="tr"><button class="btn" data-prompt="tip{tip_index}">Copy prompt</button><span class="prompt-copy-status" role="status" aria-live="polite"></span><a href="{to('#prompts')}">Explore the prompts in your free detailed report →</a></div><p class="nt">Try one change and check the result.</p></div></div></div></section>'''+('' if task_evidence_present else retention(a,active,tasks))+('' if local else drv)+panel+invite(a)+FOOT(('Share only the card and post you previewed. ' if a['share'] else '')+'Your detailed report stays private.')+'</main>'+dialogs(a)
+def short(a,slot='',local=False,**parts):
+    """The Short report lives in short_view.py; parts are its options: findings_html, tool, about_html, status_html."""
+    import short_view
+    return short_view.short(a,slot,local,**parts)
 PAGES=9 # printed pages of the complete detailed report; shoot.js checks the same number. The output section continues the page of the work section
 PH=lambda a,n,t=None:f'<div class="ph">8Hats AI Executive Checkup<span>{t or ("Sample · Illustrative data" if a["ex"] else "Detailed report")} · {n+1} / {PAGES}</span></div>'
 def sec(a,id,n,title,sub,pic,alt,h,p,body):
@@ -612,8 +563,8 @@ def covers(a):
     R.append(('Tasks AI could not interpret',nm if a['unread'] is None else f(a['unread'])))
     cov='<dl class="cov">'+''.join(f'<div><dt>{t}</dt><dd>{v}</dd></div>' for t,v in R)+'</dl>'+mini('Business results count only the messages read. Nothing is scaled up. AI labels can miss context, especially when you develop an idea over several drafts.')
     return f'''<section class="det" id="covers">{PH(a,8)}<div class="w hd"><h2 class="xl">What this report covers</h2></div><div class="w">{paper('What was read',cov,'full')}{paper('What the words mean','<dl class="defs">'+''.join(f'<div><dt>{t}</dt><dd>{d}</dd></div>' for t,d in WORDS)+'</dl>','full')}<a class="up" href="#summary">Back to overview ↑</a></div></section>'''
-# The approved offer. A site with its own catalog passes other HTML for these two parts: render.detailed(a, dict(price=..., guarantee=...))
-OFFER=dict(price='<strong>$149 <small>/ month</small></strong><a class="btn inv2" target="_blank" rel="noreferrer" href="https://app.8hats.ai/checkout/pit-crew">Subscribe to Pit Crew →</a>',guarantee='<a target="_blank" rel="noreferrer" href="https://8hats.ai/legal/refunds.html#money-back">Money-back guarantee</a> · Cancel anytime')
+# The approved offer, without a price: it is shown on the page this opens (owner 23.12.2026). A site with its own catalog passes other HTML for these two parts: render.detailed(a, dict(price=..., guarantee=...))
+OFFER=dict(price='<a class="btn inv2" target="_blank" rel="noreferrer" href="https://app.8hats.ai/checkout/pit-crew">See Pit Crew →</a>',guarantee='<a target="_blank" rel="noreferrer" href="https://8hats.ai/legal/refunds.html#money-back">Money-back guarantee</a> · Cancel anytime')
 def detailed(a,offer=None):
     if offer is not None and set(offer)!=set(OFFER): raise ValueError('offer needs exactly price and guarantee')
     offer=offer or OFFER

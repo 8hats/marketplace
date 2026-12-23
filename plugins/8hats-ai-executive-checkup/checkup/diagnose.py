@@ -764,6 +764,9 @@ def valid_label(o):
     return (o['proof'] == 'n/a') == (not o['claims_done']) and (not o.get('style_only') or o['kind'] == 'sent_back')
 
 
+CODEX_NO_TOOLS = ('--disable', 'apps', '--disable', 'plugins')
+
+
 def run_cli(tool, prompt, model, workdir, allow_claude_config=False):
     workdir = Path(workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
@@ -787,10 +790,14 @@ def run_cli(tool, prompt, model, workdir, allow_claude_config=False):
         # --ignore-user-config only on request: it would drop a person's own provider routing (review 14.11, P2), but a
         # shared host whose Codex config starts MCP servers needs it for internal runs (8Hats developer notes, «Former mode»).
         iso = ['--ignore-user-config'] if os.environ.get('DIAGNOSE_CODEX_ISOLATED') == '1' else []
-        cmd = ['codex', 'exec', *iso, '--ephemeral', '-c', 'mcp_servers={}', '-s', 'read-only', '--skip-git-repo-check',
+        # Apps and plugins of the person's Codex account are tools too; mcp_servers={} does not switch them off. A Codex that
+        # does not know these switches exits with an error, so the text is never read with the tools connected.
+        cmd = ['codex', 'exec', *iso, *CODEX_NO_TOOLS, '--ephemeral', '-c', 'mcp_servers={}', '-s', 'read-only', '--skip-git-repo-check',
                '-C', str(workdir), '-o', str(outf)] + (['-m', model] if model else []) + ['-']
         r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=900, cwd=workdir)
         if r.returncode != 0:
+            if any(s in (r.stderr or '').lower() for s in ('unknown feature', "unexpected argument '--disable'")):
+                raise ClassifierError('this Codex version cannot switch off connected apps and plugins; update Codex and run Checkup again')
             raise ClassifierError(f'codex exited {r.returncode}')
         try:
             return outf.read_text()
