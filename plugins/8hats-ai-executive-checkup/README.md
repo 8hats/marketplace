@@ -30,7 +30,7 @@ After your local report opens, your agent offers a summary file for you to previ
 
 After a successful upload, open the link to your saved Detailed Report in **Reports**. Uploaded reports stay private to your account by default; saving a report does not enroll you in a leaderboard or promise a rank.
 
-Visit the [8Hats AI Executive Benchmark](https://app.8hats.ai/benchmark) to see how many people have joined. Rankings start at 10 verified participants. Your standing depends on eligibility and your choice to participate.
+Visit the [8Hats AI Executive Benchmark](https://app.8hats.ai/benchmark?utm_source=github&utm_medium=organic_social&utm_campaign=marketplace_funnels&utm_content=checkup_readme_benchmark) to see how many people have joined. Rankings start at 10 verified participants. Your standing depends on eligibility and your choice to participate.
 
 ## What the Checkup reads, runs and sends
 
@@ -52,7 +52,7 @@ Visit the [8Hats AI Executive Benchmark](https://app.8hats.ai/benchmark) to see 
 
 ## Your data
 
-The numbers are counted on your computer. Your own AI agent reads short excerpts in your usual session, under the terms you already have with your provider. 8Hats Lab receives results only if you say yes, after you see the exact file. Saved reports are private to your account by default. You can delete saved reports in **Reports** or manage your connected computer, withdraw any public listing, and delete your account in **Settings**. See the [privacy policy](https://8hats.ai/privacy).
+The numbers are counted on your computer. Your own AI agent reads short excerpts in your usual session, under the terms you already have with your provider. 8Hats Lab receives results only if you say yes, after you see the exact file. Saved reports are private to your account by default. You can delete saved reports in **Reports** or manage your connected computer, withdraw any public listing, and delete your account in **Settings**. See the [privacy policy](https://8hats.ai/privacy?utm_source=github&utm_medium=organic_social&utm_campaign=marketplace_funnels&utm_content=checkup_readme_privacy).
 
 ## Licence and contact
 
