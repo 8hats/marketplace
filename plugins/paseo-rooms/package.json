@@ -17,5 +17,5 @@
     "check:release": "node scripts/release-check.mjs",
     "package:release": "node scripts/package-release.mjs"
   },
-  "license": "SEE LICENSE IN LICENSE"
+  "license": "MIT"
 }

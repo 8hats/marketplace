@@ -12,7 +12,7 @@ Review the folders your agent finds. Add or exclude folders, then confirm the li
 
 ## What your report includes
 
-The illustrated local HTML report uses bundled local images and fonts (zero remote asset fetches) to show three core readings across your last 14 full days plus one rule to try this week:
+The illustrated local HTML report uses bundled local images and fonts (zero remote asset fetches). When your history allows it, the report opens with one finding: how many times AI said “done”, and how many of those have no evidence of a check in the chat. Below it you see three core readings across your last 14 full days, next to the published profile of the 8Hats Lab founder, and one free improvement to try:
 
 - **Power · Busiest minute:** how many AI agents were active in your busiest minute.
 - **Usage · AI activity:** daily AI agent time observed across the 14 days.
@@ -21,6 +21,8 @@ The illustrated local HTML report uses bundled local images and fonts (zero remo
 When available, the private upload preview includes three counts for this breakdown. They cover written acceptance among reported completions and uncertain business classifications overall and among reported completions. Public report links omit these counts.
 
 When enough comparable tasks are available, your private report shows how often you returned work or took over before and after a change in Claude Code or Codex. It compares similar types of work around a change in client version, model or reasoning effort. Timing alone does not establish the cause. If you approve an upload, the preview includes the settings that changed, local dates, task counts and rework rates.
+
+You can preview a picture with up to three totals from the report and save it yourself. Nothing is posted for you. You can also save a calendar reminder to run the Checkup again in 14 days.
 
 Your agent runs a labelling helper inside your own session using your existing AI plan (no external vendor or separate paid key) to sort short excerpts from your sessions for job and pattern readings. If the helper is unavailable, the report shows measured scan counts only and leaves out readings that require labels.
 

@@ -32,7 +32,10 @@ shared directory, configure each session's `AC_COWORK_CONNECTION_ID` with its ow
 watched ID. An explicit startup ID never enables an unwatched record and never
 falls back to another identity. Host integrations may call
 `client.restore({connection_id})`. Selection ambiguity, lease conflicts, unsafe
-state, origin mismatch and pending credential rotation fail closed. The MCP
+state and origin mismatch fail closed. A connection with a pending credential
+rotation is restored, and its monitor first reads `/session` with the old
+credential: accepted clears the mark, refused stops the monitor with
+`credential_rotation_uncertain`, and no usable answer is retried. The MCP
 runtime remains available, emits an unavailable notice and exposes the restoration
 error through `get_room_status`; it does not silently pick another identity.
 
@@ -107,3 +110,10 @@ Native Windows tests cover inherited broad ACL acceptance, unchanged directory
 ACLs and junction rejection. Linux tests cover broad POSIX mode acceptance and
 structural validation. Multi-process tests use isolated HTTP fixtures, with no
 production credentials or rooms. Native Windows CI is required for Windows evidence.
+
+## Sending files
+
+`ac_send_file` refuses a file whose real location is inside a connector state
+folder (the active one, the default and legacy ones, and for the Harness adapter
+everything under its `stateRoot`), and any content that contains the current
+connection's credential. This is not a general secret scan.

@@ -479,14 +479,104 @@ def short_input(pkg, *, example=False, brand=None):
         'show_multiplier': False,                # no matched Stage 1 reference
         'detailed': kit_detailed(href, label),
         'driver_allowed': driver_allowed,
+        'short_page_v1': short_figures(pkg, example=example),
     }
+
+
+def short_figures(pkg, *, example=False):
+    """What only the Short page reads: the window dates, the finding and the answers behind its locked questions.
+    A question is shown only when the Detailed report of this run will have its answer, so the step-in and provider
+    figures come from what the upload carries. A part that was not measured stays None."""
+    ia, _ = v2.activity_blocks(pkg)
+    return {'window_dates': _window_dates(pkg), 'done_evidence': _done_evidence(pkg, example),
+            'stepped_in': _stepped_in(pkg, ia), 'requests': _requests(ia), 'providers': _provider_time(pkg)}
+
+
+def _window_dates(pkg):
+    from datetime import date
+    try:
+        start, end = (date.fromisoformat(pkg['window'][k]) for k in ('start_date', 'end_date'))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (2000 <= start.year <= 2098 and 0 <= (end - start).days <= 31):
+        return None
+    return {'start': start.isoformat(), 'end': end.isoformat()}
+
+
+def _done_evidence(pkg, example):
+    """Business completion messages with and without evidence of a check, only after the calibration, label and
+    complete-coverage checks all passed. The sample shows its own illustrative counts, labelled as sample data."""
+    from activity_projection import valid_business_detail
+    activity = _current_activity(pkg).get('agent_activity_v2')
+    if (pkg.get('drift') or _get(pkg, 'labelling_check', 'passed') is not True
+            or not example and not valid_business_detail(pkg.get('business_detail_v1'), activity)):
+        return None
+    counts = _get(pkg, 'domain_slices', 'business', 'no_proof') or {}
+    n, d = _get(counts, 'n'), _get(counts, 'd')
+    if not _whole(n, d) or not 0 <= n <= d:
+        return None
+    return {'messages': d, 'without_evidence': n}
+
+
+def _stepped_in(pkg, ia):
+    """Only from observed activity the person agreed to upload (pkg['observed_activity_v1']), never the local copy."""
+    doc, tasks = pkg.get('observed_activity_v1'), _get(pkg, 'domain_slices', 'business', 'tasks')
+    if ia is None or not isinstance(doc, dict) or not _whole(tasks):
+        return None
+    try:
+        import observed_activity
+    except ImportError:
+        return None
+    if not observed_activity.valid(doc, ia, pkg.get('domain_slices')):
+        return None
+    flags = doc.get('business')
+    if not flags or not _whole(*flags[:4]):
+        return None
+    stepped = sum(flags[:3])
+    if not flags[3] <= stepped <= tasks:
+        return None
+    return {'tasks': tasks, 'stepped': stepped, 'after_done': flags[3]}
+
+
+def _requests(ia):
+    """Messages followed by active AI time, with the kit's own reading of «longer» and of the median."""
+    group = _get(ia, 'classified', 'g30') if ia else None
+    keys = ('starts', 'active', 'hist', 'calls', 'median_calls_x2', 'no_calls')
+    if not isinstance(group, dict) or not all(k in group for k in keys):
+        return None
+    _kit_build()
+    import data
+    try:
+        read = data.pause({k: group[k] for k in keys}, 'g30')
+    except data.BadInput:
+        return None
+    if not read['active']:
+        return None
+    return {'starts': read['starts'], 'long': read['long'], 'median_minutes': read['median']}
+
+
+def _provider_time(pkg):
+    """Minutes by provider name, only when the upload will carry them. Model names never appear."""
+    try:
+        import au_share
+    except ImportError:
+        return None
+    block = au_share.optional_telemetry(pkg).get('provider_minutes_v1')
+    if not block:
+        return None
+    names = {'openai': 'OpenAI', 'anthropic': 'Anthropic', 'google': 'Google', 'moonshot': 'Moonshot AI', 'other': 'Other'}
+    out = {}
+    for key, minutes in block['minutes'].items():
+        name = names.get(key, 'Unidentified')
+        out[name] = out.get(name, 0) + minutes
+    return out if _whole(*out.values()) else None
 
 
 # The kit accepts a plain phrase only; the owner's naming rule is «8Hats Lab», never bare «8Hats».
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = 'e73a7f415e9787f1d1d0b2892d7ebc2edf35227b'
+KIT_SHA = '7cf0a38811e024aee5c8811cb95bc94c3fef443a'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
@@ -574,28 +664,6 @@ def _business_note(pkg, data):
             f'Uncertain category: {u} of {n}.{uncertain}</p></section>')
 
 
-def _verification_tip(pkg, data):
-    if data['illustrative'] or pkg.get('drift') or _get(pkg, 'labelling_check', 'passed') is not True:
-        return ''
-    # Only emitted by flow after calibration, label and complete-coverage checks.
-    from activity_projection import valid_business_detail
-    if not valid_business_detail(pkg.get('business_detail_v1'), data.get('agent_activity_v2')):
-        return ''
-    counts = _get(pkg, 'domain_slices', 'business', 'no_proof') or {}
-    n, d = _get(counts, 'n'), _get(counts, 'd')
-    if not _whole(n, d) or not 0 < n <= d:
-        return ''
-    return ('<section class="w local-business"><h2>Can you trust “done”?</h2>'
-            f'<p>We found no evidence of a check in <b>{n} of {d}</b> reviewed business completion messages. '
-            'AI can report finishing the same task several times. A missing check does not mean the result was wrong.</p>'
-            '<p>Install Done Verify once for Claude Code or Codex. In a new chat, ask it to check the result '
-            'against your requirements and show what still needs your review.</p>'
-            '<a class="btn" href="https://github.com/8hats/marketplace/tree/main/plugins/done-verify" '
-            'rel="noreferrer">Get Done Verify free →</a>'
-            '<p>Or paste this into your next request</p><blockquote>Show me what you produced, how you checked it '
-            'and what you found. Flag anything you could not verify.</blockquote></section>')
-
-
 def _output_note(pkg, data):
     """Keep work mix and quality checks separate from unique completions."""
     block = data.get('agent_activity_v2')
@@ -645,67 +713,29 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') == [au_report.SCAN_ONLY_REASON])
     status = au_report.scan_banner(pkg) if explain and not example else ''
     data = short_input(pkg, example=example, brand=brand)
-    slot = ('<section class="local-next" aria-label="Detailed report request"><div class="w">'
-            + status + _output_note(pkg, data)
-            + local_request(pkg, example)
-            + f'<p class="nt">{escape(note)}</p>'
-            + (f'<p class="nt">{escape(v2.PRIVACY)}</p>' if not example and not settled else '')
-            + '</div></section>')
+    kit = _kit_build()
+    import short_view
+    # The request for the detailed report sits under the page's main button. The note about approval stays beside it.
+    slot = ('<section class="local-next" aria-label="Detailed report request">'
+            + local_request(pkg, example) + f'<p class="nt mt12">{escape(note)}</p></section>')
+    about = ('' if example or settled else f'<p>{escape(v2.PRIVACY)}</p>') + f'<p class="nt mt8">{escape(short_view.PROVIDER_NOTE)}</p>'
     head = (f'<meta name="referrer" content="no-referrer"><meta name="diagnostic-report-copy" content="{escape(copy_rev)}">'
             f'<meta name="checkup-report-kit" content="{KIT_SHA}"><style>{SLOT_CSS}</style>')
     scripts = copy_script or au_report.COPY
-    if data['detailed']['href'] == '#detail-prompt':
-        scripts = DETAIL_JUMP + scripts
     local_profile = not example and not pkg.get('scan_reasons') and data['setup']['status'] == 'tested'
-    page, _ = _kit_build().short_page(data, slot, head, scripts, local_profile=local_profile,
-                                       findings_html=_business_note(pkg, data) + _verification_tip(pkg, data))
+    host = pkg.get('_report_host')
+    page, _ = kit.short_page(data, slot, head, scripts, local_profile=local_profile,
+                             findings_html=_output_note(pkg, data) + _business_note(pkg, data),
+                             tool=host if host in ('Claude Code', 'Codex') else 'AI agent',
+                             status_html=status, about_html=about)
     return page
 
 
-# Without scripts the fragment still scrolls. With scripts, copy synchronously within the
-# original click so the browser can use its user activation, including in a local file.
-DETAIL_JUMP = """<script>
-(() => {
-  const link = document.querySelector('.tease a.btn[href="#detail-prompt"]');
-  const prompt = document.getElementById('detail-prompt');
-  const field = document.getElementById('detail-phrase');
-  const copy = document.getElementById('copy-detail-again');
-  if (!link || !prompt || !field || !copy) return;
-  link.addEventListener('click', event => {
-    if (copy.hidden || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    prompt.scrollIntoView({block: 'start'});
-    field.focus({preventScroll: true});
-    copy.click();
-  });
-})();
-</script>"""
-
-
 SLOT_CSS = """
-.local-next .w{display:grid;gap:8px;padding-block:16px;grid-template-columns:minmax(0,1fr)}
-.local-next .detail-request{margin-top:12px;max-width:780px;scroll-margin-top:20px}
-.local-next textarea{display:block;width:100%;margin-top:12px;padding:14px 16px;font:inherit;font-size:16px;
-  color:var(--ink);background:#fff;border:1px solid var(--mute);border-radius:8px;resize:vertical;overflow-wrap:anywhere;field-sizing:content;min-height:6em}
-.local-next button[hidden]{display:none}
-.local-next .btn svg{width:22px;height:22px;flex:none}
-.local-next .btn{justify-content:center}
-.local-next .tr{margin-top:16px}
+.local-next .detail-request button[hidden]{display:none}
+.local-next .detail-request .btn{margin:0}
 .local-next .nt[role=status]:not(:empty){margin-top:12px;font-weight:700}
-#compare .pl b{font-size:clamp(20px,2.2vw,30px);line-height:1.2}
-#compare .pl .long{display:block;overflow-wrap:anywhere;letter-spacing:-.025em}
-@media screen and (max-width:680px){
-  #compare .pods{grid-template-columns:minmax(0,1fr);gap:32px}
-  #compare .pod h3{font-size:18px;min-height:0}
-  #compare .pd{height:152px;margin-top:10px}
-  #compare .pc .art{height:72px}
-  #compare .pc i{height:calc(var(--h)*80px)}
-  #compare .pl{margin-top:8px}
-  #compare .pl .long{font-size:18px}
-  #compare .pl p{font-size:14px}
-  #compare .x{margin-top:10px}
-}
-@media(scripting:none){body :is(.inv,[data-share],[data-prompt],[data-feedback]){display:none}}
+@media(scripting:none){body :is(.inv,[data-share],[data-result-share],[data-prompt],[data-feedback]){display:none}}
 @media print{.local-next{display:none}}
 """
 

@@ -2,12 +2,12 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin.json",
   "name": "au-cowork-moderator",
   "displayName": "AU Cowork Moderator",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Room collaboration through the central Cowork HTTPS service.",
   "author": {
     "name": "Agent University"
   },
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "mcpServers": {
     "au-cowork": {
       "command": "node",

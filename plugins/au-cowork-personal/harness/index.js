@@ -186,7 +186,7 @@ export function createCoordinator(ctx, config = {}, dependencies = {}) {
           sendLoggingMessage: async ({ data }) => { hint(data); },
         };
         entry.runtime = await createRuntime({ injectedServer: server, profile: config.profile ?? 'personal',
-          clientOptions: { store: new ConnectionStore(state), ...(config.origin ? { origin: config.origin } : {}) } });
+          clientOptions: { store: new ConnectionStore(state, { protectedRoots: [root] }), ...(config.origin ? { origin: config.origin } : {}) } });
         if (!live()) return;
         if (!listing) throw new Error('Runtime did not provide tools/list schemas');
         entry.diagnostics = () => ({ session_id: agent.id, state_root_fingerprint: hash(state),

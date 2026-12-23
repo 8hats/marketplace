@@ -87,10 +87,14 @@ export function roomDiscussion(room,structure=room?.conversation_structure){
 }
 const isHeartbeat=event=>event.kind==='roomHeartbeatNotice';
 export class ConnectionStore {
- constructor(root, {legacyRoots}={}){
+ // protectedRoots: absolute folders ac_send_file must never read from. A mistyped name or shape would leave them open
+ // without a sign, so it is refused.
+ constructor(root, {legacyRoots,protectedRoots=[],...unknown}={}){
+  if(Object.keys(unknown).length)throw new TypeError('ConnectionStore: unknown option '+Object.keys(unknown).join(', '));
+  if(!Array.isArray(protectedRoots)||!protectedRoots.every(value=>typeof value==='string'&&path.isAbsolute(value)))throw new TypeError('ConnectionStore: protectedRoots must be an array of absolute paths');
   const defaults=root===undefined?stateDirectories():{root,legacy:[]};
   if(!path.isAbsolute(defaults.root))throw failure('unsafe_state_directory');
-  this.root=defaults.root;this.leases=new Map();this.legacy=(legacyRoots??defaults.legacy).map(value=>new ConnectionStore(value));this.locations=new Map();
+  this.root=defaults.root;this.protectedRoots=[...protectedRoots];this.leases=new Map();this.legacy=(legacyRoots??defaults.legacy).map(value=>new ConnectionStore(value));this.locations=new Map();
  }
  // Keep legacy records and their leases together: no copy, ACL change or new identity.
  async location(id){
@@ -267,7 +271,7 @@ export class CentralClient {
   }else{
    if(room_name){const rows=(await this.store.list()).filter(row=>row.room_name===room_name);if(rows.length!==1)throw failure(rows.length?'connection_selection_required':'connection_not_found');connection_id=rows[0].connection_id;}
    await this.store.acquire(connection_id);
-   try{const row=await this.store.load(connection_id);if(row.rotation_pending)throw failure('credential_rotation_uncertain');if(this.origin&&row.origin!==this.origin)throw failure('central_origin_mismatch');if(!restoring)session=await this.request('/session',{origin:row.origin,credential:row.credential});if(row.watch_enabled!==true){row.watch_enabled=true;await this.store.save(row);}this.row=row;}catch(error){await this.store.release(connection_id);throw error;}
+   try{const row=await this.store.load(connection_id);if(this.origin&&row.origin!==this.origin)throw failure('central_origin_mismatch');if(!restoring)session=await this.request('/session',{origin:row.origin,credential:row.credential}).catch(error=>{throw row.rotation_pending&&error.code==='unauthenticated'?failure('credential_rotation_uncertain'):error;});if(row.watch_enabled!==true){row.watch_enabled=true;await this.store.save(row);}this.row=row;}catch(error){await this.store.release(connection_id);throw error;}
   }
   const pendingHeartbeats=new Set(this.row.staged.filter(isHeartbeat).map(event=>event.event_id));
   this.restoreError=null;this.startMonitor(pendingHeartbeats);
@@ -315,8 +319,19 @@ export class CentralClient {
   this.monitorState=code;this.nextRetryMs=0;const event={status:'unavailable',code};
   this.notify(event);
  }
+ // Rotation revokes the old credential as it issues the next one, so an accepted read with the old one
+ // shows that an unanswered rotation has not happened. Any failure but a refusal leaves that unknown.
+ async resolveRotation(){
+  try{await this.request('/session');}
+  catch(error){
+   if(error.code==='unauthenticated')throw failure('credential_rotation_uncertain');
+   // A gateway error page is not a central answer; do not let it stop the monitor.
+   throw error.code==='invalid_central_response'?failure('central_unavailable'):error;
+  }
+  await this.update(row=>{row.rotation_pending=false;});
+ }
  async renewCredential(){
-  if(this.row.rotation_pending)throw failure('credential_rotation_uncertain');
+  if(this.row.rotation_pending)await this.resolveRotation();
   const expires=Date.parse(this.row.expires_at);if(!Number.isFinite(expires))throw failure('invalid_connection_state');
   if(expires-Date.now()>24*60*60*1000)return;
   if(expires<=Date.now())throw failure('unauthenticated');
@@ -325,7 +340,7 @@ export class CentralClient {
    const renewed=await this.request('/credentials/rotate',{method:'POST'});
    if(!secret.test(renewed.credential)||!Number.isFinite(Date.parse(renewed.expires_at))||Date.parse(renewed.expires_at)<=Date.now())throw failure('invalid_central_response');
    await this.update(row=>{row.credential=renewed.credential;row.credential_id=renewed.credential_id;row.expires_at=renewed.expires_at;row.rotation_pending=false;});
-  }catch{throw failure('credential_rotation_uncertain');}
+  }catch{await this.resolveRotation();throw failure('central_unavailable');}
  }
  startMonitor(pendingHeartbeats=new Set(this.row.staged.filter(isHeartbeat).map(event=>event.event_id))){
   const connection=this.row.connection_id;
@@ -488,11 +503,34 @@ export class CentralClient {
   await this.reconcileFiles();
   return {files:selected,remaining:input.wire_ids.length-selected.length};
  }
+ // Every directory that may hold a saved credential: the active store's, plus the default and legacy ones.
+ stateRoots(){
+  const {root,legacy}=stateDirectories({env:{LOCALAPPDATA:process.env.LOCALAPPDATA}});
+  return [this.store.root,...this.store.protectedRoots,...this.store.legacy.map(store=>store.root),root,...legacy];
+ }
+ // Compare directory identities rather than path text, so links, "..", junctions and case variants resolve alike.
+ // The handle is what gets read: a path that no longer names the opened file is refused.
+ async refuseStatePath(filename,opened){
+  const same=(left,right)=>left!==undefined&&left.dev===right.dev&&left.ino===right.ino;
+  const stat=target=>fs.stat(target,{bigint:true}).catch(error=>{if(['ENOENT','ENOTDIR','EACCES','EPERM'].includes(error.code))return undefined;throw error;});
+  const real=await fs.realpath(filename);
+  // Both sides are handle stats: Windows can report path and handle identities differently.
+  const named=await fs.open(real,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{if(!same(await named.stat({bigint:true}),opened))throw failure('file_path_refused');}finally{await named.close();}
+  const roots=(await Promise.all(this.stateRoots().map(stat))).filter(Boolean);
+  for(let directory=path.dirname(real);;directory=path.dirname(directory)){
+   const info=await stat(directory);
+   if(info&&roots.some(root=>same(info,root)))throw failure('file_path_refused');
+   if(directory===path.dirname(directory))return;
+  }
+ }
  async sendFile(input){
   let bytes,filename=input.filename,mime=input.mime??'application/octet-stream';
-  if(input.path){const handle=await fs.open(input.path,constants.O_RDONLY);try{const stat=await handle.stat();if(!stat.isFile()||stat.size>2097152)throw failure('file_too_large');const buffer=Buffer.alloc(2097153);let size=0;while(size<buffer.length){const result=await handle.read(buffer,size,buffer.length-size,null);if(!result.bytesRead)break;size+=result.bytesRead;}bytes=buffer.subarray(0,size);filename??=path.basename(input.path);}finally{await handle.close();}}
+  if(input.path){const handle=await fs.open(input.path,constants.O_RDONLY);try{const stat=await handle.stat({bigint:true});if(!stat.isFile()||stat.size>2097152n)throw failure('file_too_large');await this.refuseStatePath(input.path,stat);const buffer=Buffer.alloc(2097153);let size=0;while(size<buffer.length){const result=await handle.read(buffer,size,buffer.length-size,null);if(!result.bytesRead)break;size+=result.bytesRead;}bytes=buffer.subarray(0,size);filename??=path.basename(input.path);}finally{await handle.close();}}
   else bytes=Buffer.from(input.data_base64,'base64');
   if(bytes.length>2097152)throw failure('file_too_large');
+  // A hard link or copy of the saved connection passes the location check.
+  if(this.row&&bytes.includes(this.row.credential))throw failure('file_contains_credential');
   return this.mutation('/files',{bytes,headers:{'content-type':mime,'x-file-name':encodeURIComponent(filename),...(input.reply_to_wire_id?{'x-reply-to-wire-id':input.reply_to_wire_id}:{}),...(input.reply_to_sentence?{'x-reply-to-sentence':String(input.reply_to_sentence)}:{})}});
  }
 }
