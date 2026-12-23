@@ -5,6 +5,8 @@ import { failure } from './failure.mjs';
 
 /** The page size of the history that starts at the oldest entry. */
 const PAGE = 20;
+/** The connector's own limit. */
+const MAX_CURSOR = 8000;
 const ORDERS = ['oldest', 'newest'];
 
 /** The tool as agents see it: with the argument, which the connector does not have. */
@@ -25,7 +27,7 @@ export function checkOrder({ order, kind, cursor, ...more }) {
   if (!ORDERS.includes(order) || kind !== 'history' || more.id !== undefined) throw failure('invalid_request', 'order must be "oldest" or "newest", with kind "history" and without id.');
   if (order === 'oldest') return;
   if (Object.keys(more).length > 0) throw failure('invalid_request', 'With order "newest" pass only kind and cursor.');
-  if (cursor !== undefined && (typeof cursor !== 'string' || cursor === '')) throw failure('invalid_request', 'cursor must be the next_cursor of the call before.');
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.trim() === '' || cursor.length > MAX_CURSOR)) throw failure('invalid_request', 'cursor must be the next_cursor of the call before.');
 }
 
 /** Runs `ac_read`, in the shape of the connector's own answer. */

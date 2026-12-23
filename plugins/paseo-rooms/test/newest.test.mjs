@@ -55,7 +55,7 @@ test('without order, and with the oldest first, the connector answers as before'
 test('a wrong order is refused before the room is asked', async t => {
   const { room, shim, sent } = await open(t, 3);
   const asked = () => room.requests.filter(request => request.route.startsWith('/messages')).length, before = asked();
-  for (const args of [history({ order: 'latest' }), { kind: 'members', order: 'newest' }, history({ order: 'newest', id: 'x' }), history({ order: 'newest', cursor: 5 }), history({ order: 'newest', limit: 5 })]) {
+  for (const args of [history({ order: 'latest' }), { kind: 'members', order: 'newest' }, history({ order: 'newest', id: 'x' }), history({ order: 'newest', cursor: 5 }), history({ order: 'newest', cursor: ' ' }), history({ order: 'newest', cursor: 'a'.repeat(8001) }), history({ order: 'newest', limit: 5 })]) {
     const answer = await shim.call('ac_read', args);
     assert.equal(answer.isError, true, JSON.stringify(args));
     assert.match(JSON.stringify(answer), /invalid_request/);
