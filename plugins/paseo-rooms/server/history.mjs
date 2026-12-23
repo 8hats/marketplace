@@ -21,8 +21,9 @@ export async function skipHistory(client, connectionId, { onHistory, log }) {
     let page;
     try { page = await client.request(`/events?after=${after}&limit=100&wait_ms=0`, { origin: row.origin, credential: row.credential }); }
     catch (error) {
-      // Revoked or expired. The connector meets the same answer, stops for good and reports it.
-      if (error.diagnostic?.reason === 'http_auth') return;
+      // Revoked, expired, or a room that is gone or closed. The connector meets the same answer, stops for good and
+      // reports it.
+      if (error.diagnostic?.reason === 'http_auth' || ['not_found', 'invalid_state'].includes(error.code)) return;
       throw error;
     }
     if (!Array.isArray(page?.events) || !Number.isSafeInteger(page.cursor) || typeof page.has_more !== 'boolean' || (page.has_more && page.cursor <= after)) throw failure('invalid_central_response', 'The room answered with something else than events.');

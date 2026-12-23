@@ -100,7 +100,7 @@ for (const [what, change] of [
   assert.equal(readRecord(root, a, id).history_end, 151);
 });
 
-for (const [status, code] of [[401, 'unauthenticated'], [403, 'forbidden']]) test(`a connection that the room refuses with ${status} before its first opening stops, as any other does`, async t => {
+for (const [status, code] of [[401, 'unauthenticated'], [403, 'forbidden'], [404, 'not_found'], [409, 'invalid_state']]) test(`a connection that the room refuses with ${status} before its first opening stops, as any other does`, async t => {
   const { root, room } = await joined(t, { old: 10 }), handle = room.handle.bind(room);
   room.handle = async request => (request.url.includes('/exchange') ? handle(request) : { status, body: JSON.stringify({ error: { code, message: code, request_id: 'fake' } }) });
   start(t, root, room);
