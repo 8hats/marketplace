@@ -14,6 +14,6 @@ Enable the plugin and ask Claude to use the executive-verify skill on a draft. F
 
 ## Further reading
 
-- [Checkup for Leaders](https://8hats.ai/articles/checkup-for-leaders)
-- [AI Work Diagnostic](https://8hats.ai/ai-work-diagnostic)
-- [Privacy Policy](https://8hats.ai/privacy)
+- [Checkup for Leaders](https://8hats.ai/articles/checkup-for-leaders?utm_source=github&utm_medium=organic_social&utm_campaign=marketplace_funnels&utm_content=executive_verify_article)
+- [AI Work Diagnostic](https://8hats.ai/ai-work-diagnostic?utm_source=github&utm_medium=organic_social&utm_campaign=marketplace_funnels&utm_content=executive_verify_diagnostic)
+- [Privacy Policy](https://8hats.ai/privacy?utm_source=github&utm_medium=organic_social&utm_campaign=marketplace_funnels&utm_content=executive_verify_privacy)

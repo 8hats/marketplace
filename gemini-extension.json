@@ -1,6 +1,7 @@
 {
   "name": "8hats-checkup",
-  "version": "1.0.1",
+  "version": "1.0.2",
+  "description": "Compare your saved 8Hats AI Executive Checkup runs and check benchmark status from Gemini CLI. Read-only; the Checkup runs separately.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {
     "8hats-checkup": {

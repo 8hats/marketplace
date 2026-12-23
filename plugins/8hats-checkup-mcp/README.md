@@ -16,5 +16,5 @@ Enable the plugin, sign in to your 8Hats account when prompted, and ask Claude t
 
 The plugin reads only aggregate summary counts and benchmark status. It never reads prompts, source code, or transcripts.
 
-- [Privacy Policy](https://8hats.ai/privacy)
-- [8Hats AI Executive Checkup](https://8hats.ai/checkup)
+- [Privacy Policy](https://8hats.ai/privacy?utm_source=github&utm_medium=organic_social&utm_campaign=marketplace_funnels&utm_content=checkup_mcp_privacy)
+- [8Hats AI Executive Checkup](https://8hats.ai/checkup?utm_source=github&utm_medium=organic_social&utm_campaign=marketplace_funnels&utm_content=checkup_mcp_checkup)

@@ -4,9 +4,9 @@
   "description": "Bind AI agent sessions to business tasks, record outcomes (shipped, edited_by_hand, dropped), and keep a local ~/.8hats/ task catalog with zero Base dependency.",
   "author": {
     "name": "8Hats Lab",
-    "url": "https://8hats.ai"
+    "url": "https://8hats.ai?utm_source=openai&utm_medium=plugin&utm_campaign=checkup&utm_content=author"
   },
-  "homepage": "https://8hats.ai/checkup",
+  "homepage": "https://8hats.ai/checkup?utm_source=openai&utm_medium=plugin&utm_campaign=checkup&utm_content=homepage",
   "repository": "https://github.com/8hats/marketplace",
   "license": "MIT",
   "skills": "./skills/",
