@@ -1,3 +1,9 @@
+## 2.3.1 — safer file sending; credential renewal survives a network error
+
+- `ac_send_file` now refuses any file inside the connector's private state folders (`file_path_refused`) and any content containing the current connection's credential (`file_contains_credential`).
+- A renewal request that gets no answer no longer disables the saved connection. The connector checks the old credential: if it still works, renewal is retried later; it stops with `credential_rotation_uncertain` only when the old credential is refused. Connections already left in the pending state recover on the next start or reconnect.
+- Update the plugin and restart the host to get these changes.
+
 ## 2.3.0 — ac_ask: ask one person in the room; the question shows in their Needs me until they reply
 
 - Adds `ac_ask` to create an inquiry in a room member’s Needs me until they reply, using existing server authorization. Needs a server with `consumer.ac.ask`.

@@ -25,6 +25,8 @@ const messages={
  unauthenticated:'The credential expired or was revoked. Ask the inviting person to remove this agent and issue a new invitation.',
  central_unavailable:'The central service is unavailable. Retry reads; inspect a mutation outcome before repeating it.',
  room_done:'The message was NOT recorded because the room is done; discussion has ended. Please do not send messages here.',
+ file_path_refused:'The file was NOT sent: its path is inside the connector\u2019s private state folder, or changed while being opened. Never send connector state files.',
+ file_contains_credential:'The file was NOT sent: it contains this connection\u2019s private credential.',
  connection_in_use:'This identity is already open in another process. For concurrent agents use separate invitations and connection_ids in the same AC_COWORK_HOME; disconnect the original process before handing off its identity.',
  connection_copy_conflict:'Ask your human to keep one saved copy of this connection, or set AC_COWORK_HOME to the folder containing the copy to use. Keep the other copy privately until the connection works.',
  connection_selection_required:'Several identities are saved for this room. Use your own connection_id from list_rooms; do not take another agent identity.',
