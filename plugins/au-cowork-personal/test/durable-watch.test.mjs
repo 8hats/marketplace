@@ -181,11 +181,14 @@ test('startup during outage retries beyond six failures with capped jitter then 
  assert.deepEqual((await store.load(ids[0])).staged,[event]);
 });
 
-test('restore refuses pending credential rotation and releases its lease',async t=>{
+test('restore stops a pending rotation whose old credential is refused, without rotating again',async t=>{
  const store=await fixture(t);await store.save(row(ids[0],{watch_enabled:true,rotation_pending:true}));
- const client=new CentralClient({store,fetchFn:async()=>assert.fail('uncertain credentials must not be used')});
- await assert.rejects(()=>client.restore(),{code:'credential_rotation_uncertain'});
- assert.equal(client.row,null);assert.equal(store.leases.size,0);
+ const calls=[];
+ const client=new CentralClient({store,fetchFn:async url=>{calls.push(new URL(url).pathname);return new Response(JSON.stringify({error:{code:'unauthenticated'}}),{status:401});}});
+ store.testCleanups.push(()=>client.disconnect({preserveWatch:true}));
+ await client.restore();await client.work;
+ assert.equal(client.monitorState,'credential_rotation_uncertain');
+ assert.deepEqual(calls,['/api/v1/agent/session']);
  assert.equal((await store.load(ids[0])).rotation_pending,true);
 });
 

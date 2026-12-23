@@ -51,6 +51,7 @@ test('credential renewal persists before use and a lost rotation response stops 
   const fetchFn=async(url,options)=>{
    if(url.endsWith('/exchange'))return json({...accepted,expires_at:new Date(Date.now()+60000).toISOString()});
    if(url.endsWith('/credentials/rotate')){rotations++;if(lost)throw Error('Response lost');return json({credential:'c'.repeat(43),credential_id:'renewed',expires_at:'2099-01-01T00:00:00.000Z'});}
+   if(lost&&url.endsWith('/session'))return rotations?new Response(JSON.stringify({error:{code:'unauthenticated'}}),{status:401}):json({});
    if(url.includes('/events')){assert.equal(options.headers.authorization,'Bearer '+'c'.repeat(43));polls++;await delay(100000,undefined,{signal:options.signal});}
    throw Error('unexpected endpoint');
   };
