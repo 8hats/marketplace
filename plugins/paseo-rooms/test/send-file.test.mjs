@@ -427,11 +427,12 @@ test('the command saves nothing into the storage of the plugin', async t => {
   const context = await running(t, { provider: 'claude' }), { root, room, work, report } = context, folder = path.join(work, 'folder');
   assert.equal((await act(context, 'send', report)).sent, true);
   symlinkSync(root, folder);
-  const seat = seatDirectory(root, 'agent-b'), before = readdirSync(seat);
+  // The connector itself saves its record in between, first under a name with .tmp.
+  const seat = seatDirectory(root, 'agent-b'), names = () => readdirSync(seat).filter(name => !name.endsWith('.tmp')), before = names();
   for (const file of [path.join(seat, 'new.json'), path.join(folder, 'new.json')]) {
     assert.equal((await act(context, 'save', room.files[0].id, file)).error?.code, 'file_path_refused', file);
   }
-  assert.deepEqual(readdirSync(seat), before);
+  assert.deepEqual(names(), before);
   assert.equal(existsSync(path.join(root, 'new.json')), false);
 });
 
