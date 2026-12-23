@@ -181,3 +181,37 @@ test('the result of a command that nobody can read any more does not hold up the
   assert.deepEqual([answer.command_results.map(item => item.request_wire_id), answer.remaining], [[room.events.at(-1).resource.id], 0]);
   await until(async () => await unread() === 0, 'the confirmation');
 });
+
+test('what cannot be given now does not hide a message that can', async t => {
+  await t.test('messages that cannot be read now', async t => {
+    const { room, shim, polled } = await open(t);
+    await annotate(shim);
+    for (const text of ['later 1', 'later 2']) room.unreadable.add(room.post('postMessage', text));
+    for (const text of ['one', 'two']) room.post('postMessage', text);
+    await polled();
+    const first = await shim.call('ac_messages', { limit: 1 });
+    assert.deepEqual([texts(first), first.command_results.length, first.deferred_event_ids?.length, first.remaining], [['one'], 0, 2, 4]);
+    // The room is not asked again so soon, and the ones that wait take no place.
+    const second = await shim.call('ac_messages', { limit: 1 });
+    assert.deepEqual([texts(second), second.command_results.length, second.remaining], [['two'], 0, 3]);
+  });
+  await t.test('heartbeats of which nobody knows whether they are current', async t => {
+    const { room, shim, polled } = await open(t);
+    room.failSession = true;
+    for (const text of ['heartbeat 1', 'heartbeat 2']) room.post('roomHeartbeatNotice', text);
+    room.post('postMessage', 'one');
+    await polled();
+    const answer = await shim.call('ac_messages', { limit: 2 });
+    assert.deepEqual([texts(answer), answer.remaining], [['one'], 2]);
+  });
+  await t.test('outdated heartbeats', async t => {
+    const { room, shim, polled } = await open(t);
+    room.failSession = true;
+    for (const text of ['heartbeat 1', 'heartbeat 2', 'heartbeat 3']) room.post('roomHeartbeatNotice', text);
+    room.post('postMessage', 'one');
+    await polled();
+    room.failSession = false;
+    const answer = await shim.call('ac_messages', { limit: 2 });
+    assert.deepEqual([texts(answer), answer.remaining], [['heartbeat 3', 'one'], 0]);
+  });
+});

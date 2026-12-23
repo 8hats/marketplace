@@ -30,8 +30,12 @@ export function confirmOnReceipt(client) {
     const held = current.getStore()?.held;
     if (held) held.push(...events); else await acknowledge(events);
   };
-  // This one drops outdated heartbeats, which the agent never sees.
-  client.pruneHeartbeats = session => current.exit(() => pruneHeartbeats(session));
+  // This one drops outdated heartbeats, which the agent never sees. `ac_messages` needs the answer more than once: the
+  // room is asked only the first time.
+  client.pruneHeartbeats = session => {
+    const call = current.getStore(), prune = () => current.exit(() => pruneHeartbeats(session));
+    return call?.held ? call.pruned ??= prune() : prune();
+  };
 
   const received = new Set();
   client.confirm = async (events = []) => {

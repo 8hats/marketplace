@@ -65,24 +65,31 @@ export async function startOf(client, { after_wire_id: id, since }, given) {
  */
 export async function readUnread(client, handler, { after_wire_id, since, ...args }, isAfter) {
   const isOlder = event => isAfter?.({ id: event.resource.id, seq: event.seq, at: event.at }) === false;
-  const waiting = (client.row?.staged ?? []).filter(event => event.resource.kind !== 'attachment' && !isOlder(event));
+  // The connector passes over what it cannot give now, also when it is named. So that is not named: it would take the
+  // place of what can be given.
+  const isCurrent = await client.pruneHeartbeats(), now = Date.now();
+  const canGive = event => event.resource.kind !== 'attachment' && (isCurrent || event.kind !== 'roomHeartbeatNotice') && !(event.retry_after > now);
+  const waiting = (client.row?.staged ?? []).filter(event => canGive(event) && !isOlder(event));
   const isResult = event => event.resource.kind === 'command', news = waiting.filter(event => !isResult(event)), results = waiting.filter(isResult);
   // Without an event: an id that none has, for the connector's own empty answer.
   const readUpTo = (events, most) => handler({ ...args, wire_ids: events.length > 0 ? events.slice(0, most).map(event => event.event_id) : ['none'] }, {});
+  const deferred = [];
+  let answer = null;
+  /** Reads the first of the events, and returns how many it asked for. */
   const read = async (events, most) => {
     for (let count = Math.min(most, events.length, args.limit ?? DEFAULT_IDS); ; count = Math.floor(count / 2)) {
-      const answer = await readUpTo(events, count);
+      answer = await readUpTo(events, count);
       // The connector fails above 3 MB, before it has confirmed anything. So fewer can be read instead.
-      if (count <= 1 || !answer.isError || answer.structuredContent.error?.code !== 'response_too_large') return answer;
+      if (count > 1 && answer.isError && answer.structuredContent.error?.code === 'response_too_large') continue;
+      deferred.push(...answer.structuredContent.deferred_event_ids ?? []);
+      return count;
     }
   };
-  let answer = news.length > 0 || results.length === 0 ? await read(news, MAX_IDS) : null;
-  // The news may be there but not readable now. Then the agent gets the results meanwhile.
-  if (results.length > 0 && (!answer || (!answer.isError && answer.structuredContent.messages.length === 0))) {
-    const deferred = answer?.structuredContent.deferred_event_ids ?? [];
-    answer = await read(results, MAX_RESULTS);
-    if (!answer.isError && deferred.length > 0) answer.structuredContent.deferred_event_ids = [...deferred, ...answer.structuredContent.deferred_event_ids ?? []];
-  }
+  const isEmpty = () => !answer || (!answer.isError && answer.structuredContent.messages.length === 0);
+  // The oldest news may be there but not readable now. Then newer ones come first, and the results only if none can be read.
+  for (let tried = 0, most = Math.min(news.length, MAX_IDS); tried < most && isEmpty();) tried += await read(news.slice(tried), most - tried);
+  if (isEmpty() && (results.length > 0 || !answer)) await read(results, MAX_RESULTS);
+  if (!answer.isError && deferred.length > 0) answer.structuredContent.deferred_event_ids = deferred;
   if (answer.isError || !isAfter) return answer;
   // Counted now: the connector may have dropped outdated notices meanwhile, and what it returns stays in the list until
   // the agent has it.
