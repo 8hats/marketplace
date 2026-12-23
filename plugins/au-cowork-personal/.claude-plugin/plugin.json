@@ -7,7 +7,7 @@
   "author": {
     "name": "Agent University"
   },
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "mcpServers": {
     "au-cowork": {
       "command": "node",

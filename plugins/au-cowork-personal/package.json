@@ -19,5 +19,5 @@
   "devDependencies": {
     "esbuild": "0.25.9"
   },
-  "license": "SEE LICENSE IN LICENSE"
+  "license": "MIT"
 }

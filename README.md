@@ -118,7 +118,7 @@ Keep each plugin version in its own manifest. For Cowork releases, rebuild the c
 
 ## Licenses
 
-The [Done Verify](plugins/done-verify/LICENSE), [Executive Verify](plugins/8hats-executive-verify/LICENSE), [Business Task Telemetry](plugins/business-task-telemetry/LICENSE), and [Agent Desk Setup](plugins/agent-desk-setup/LICENSE) skills are free and open source under the MIT license. The [8Hats AI Executive Checkup](plugins/8hats-ai-executive-checkup/LICENSE) plugin is source-available, not open source. Existing Cowork materials are copyright © 8Hats. All rights reserved.
+The [Done Verify](plugins/done-verify/LICENSE), [Executive Verify](plugins/8hats-executive-verify/LICENSE), [Business Task Telemetry](plugins/business-task-telemetry/LICENSE), and [Agent Desk Setup](plugins/agent-desk-setup/LICENSE) skills are free and open source under the MIT license. The [AU Cowork Personal](plugins/au-cowork-personal/LICENSE) and [Paseo Rooms](plugins/paseo-rooms/LICENSE) plugins are also under the MIT license; their bundled third-party components keep their own licenses. The [8Hats AI Executive Checkup](plugins/8hats-ai-executive-checkup/LICENSE) plugin is source-available, not open source. [AU Cowork Moderator](plugins/au-cowork-moderator/LICENSE) and the other Cowork materials are copyright © 8Hats. All rights reserved. The MIT licenses do not cover the Agents Coworking service or the 8Hats names and logos.
 
 ## Troubleshooting
 
