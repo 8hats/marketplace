@@ -1,0 +1,71 @@
+import { failure } from './failure.mjs';
+
+// The connector renews a credential in three steps: mark the saved record, ask the server, save the
+// new credential. The server revokes the old credential and returns the new one in a single step, and
+// returns it only once. If the process dies before the new one is saved, it is lost. The connector
+// cannot cancel, repeat or check a renewal, so a marked record never opens again by itself.
+
+export const isRenewal = url => new URL(url).pathname.endsWith('/credentials/rotate');
+// Match CentralClient.renewCredential in the pinned connector.
+const renewalWindowMs = 24 * 60 * 60 * 1000;
+
+/**
+ * Lets a renewal start only right after a successful poll. The renewal then most likely takes one
+ * round trip, and a start without a network marks nothing. A seat whose inbox is full does not poll,
+ * so it may renew without one; otherwise its credential would expire.
+ */
+export function renewOnlyAfterPoll(client) {
+  // At startup and on reconnect the first successful poll proves reachability. A due credential
+  // might expire while an idle room waits for events, so request the current page immediately.
+  const request = client.request.bind(client);
+  client.request = (route, options) => {
+    if (route.startsWith('/events?') && Date.parse(client.row.expires_at) - Date.now() <= renewalWindowMs) {
+      route = route.replace(/\bwait_ms=\d+/, 'wait_ms=0');
+    }
+    return request(route, options);
+  };
+  const renew = client.renewCredential.bind(client);
+  client.renewCredential = async () => {
+    if (client.monitorState === 'backpressure' || (client.monitorState === 'running' && client.lastSuccessAt !== null)) await renew();
+  };
+}
+
+/**
+ * Restore selects only watched rows. Recheck under the connector's lease in case a disconnect
+ * won the race, and keep that same lease through settlement and binding. A normal explicit
+ * connect can enable watching again, so only intercept acquisition during restore.
+ */
+export function restoreWatchedSeat(client, connectionId) {
+  const { store } = client;
+  const restore = client.restore.bind(client), acquire = store.acquire.bind(store);
+  client.restore = async () => {
+    store.acquire = async id => {
+      await acquire(id);
+      try {
+        const row = await store.load(id);
+        if (row.watch_enabled !== true) throw failure('connection_not_watched', 'Watching is disabled for this connection.');
+        if (row.rotation_pending) await settleRenewal(client, row);
+      } catch (error) {
+        await store.release(id);
+        throw error;
+      }
+    };
+    try { return await restore({ connection_id: connectionId }); }
+    finally { store.acquire = acquire; }
+  };
+}
+
+/**
+ * Settles a renewal that an earlier process started and did not confirm, by asking the server whether
+ * the saved credential still works. If it does, the renewal did not take effect: remove the mark. If
+ * the server refuses it, the new credential is lost and only a new invitation helps. Any other answer
+ * proves nothing, so the mark stays and the seat is tried again later.
+ */
+async function settleRenewal(client, row) {
+  try { await client.request('/session', { origin: row.origin, credential: row.credential }); }
+  catch (error) {
+    if (error.code !== 'unauthenticated') throw error;
+    throw failure('credential_rotation_uncertain', 'The credential was replaced or expired, and no new one was saved.', { final: true });
+  }
+  await client.store.save({ ...row, rotation_pending: false });
+}

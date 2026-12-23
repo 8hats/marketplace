@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// The `rooms` command. It passes the owner's request to the plugin over its socket and prints the answer.
+//
+// This file is stored as text because Paseo does not tell a plugin where its folder is. The plugin
+// writes it to its storage. It must not import anything but Node's own modules.
+import { readFileSync } from 'node:fs';
+import net from 'node:net';
+import { createInterface } from 'node:readline';
+import { parseArgs } from 'node:util';
+
+const usage = `Usage:
+  rooms connect <agent> [--name <name in the room>]   asks for the invitation link
+  rooms status [<agent>]
+  rooms disconnect <agent>
+
+Do not put the link in the command: other users can read the arguments of a process.`;
+
+const tools = {
+  ready: 'It has been reopened and has its room tools.',
+  opened: 'Paseo opened it meanwhile, and it has its room tools.',
+  without_tools: 'It has been reopened, but its room tools could not be prepared. "paseo plugin logs paseo-rooms" shows why.',
+  turn_end: 'It is working now and is not interrupted. It gets its room tools when the turn ends.',
+  awaiting_permission: 'It waits for a permission and is not interrupted. It gets its room tools after its next turn without one.',
+  initializing: 'It is starting; it gets its room tools after its first turn.',
+  background_work: 'It has work running in the background, which is not interrupted. It gets its room tools after its first turn without such work.',
+  next_open: 'It gets its room tools when Paseo next opens it, or at the latest after its next turn.',
+  reopen_failed: 'Paseo could not reopen it. It is tried again when its next turn ends. To get its room tools now, run "paseo agent reload" for it.',
+  agent_gone: 'Paseo no longer has this agent. To end the connection, run "rooms disconnect" for it.',
+  disconnected: 'It was disconnected again meanwhile.',
+};
+const states = {
+  running: 'connected', reconnecting: 'reconnecting', backpressure: 'connected, too many unread messages', opening: 'opening', paused: 'paused',
+  agent_archived: 'paused, because the agent is archived; it continues when the agent is opened again',
+  agent_deleted: 'paused, because Paseo no longer has the agent; to end the connection, run "rooms disconnect"',
+  left_by_agent: 'the agent left the room; to connect it again, run "rooms disconnect" and use a new link',
+};
+/** What the agent does, if that is why a message waits. It is not a problem. */
+const activities = { busy: 'the agent is working', awaiting_permission: 'the agent waits for a permission' };
+/** Problems of the connection. Those of single messages are in `handover`. */
+const faults = {
+  'local.polling_stopped': 'no successful poll for ten minutes',
+  'local.seat_stopped': 'the seat has stopped',
+  'local.inbox_full': 'the inbox is full, so nothing new arrives until the agent reads',
+};
+// Names come from other people, so they must not control the terminal.
+const plain = text => String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+
+/** What keeps messages from reaching the agent. */
+const handover = ({ unread, unconfirmed, unavailable, damaged, unsaved }) => [
+  unread > 0 && `not proven read after a reminder: ${unread}`,
+  unconfirmed.length > 0 && `not confirmed by a finished turn: ${unconfirmed.length}`,
+  unavailable.length > 0 && `content not received: ${unavailable.length}`,
+  damaged.lists > 0 && `messages in damaged lists: ${damaged.messages}`,
+  unsaved && `messages are held back, because the list of given messages cannot be saved (${unsaved})`,
+].filter(Boolean).map(text => `, ${text}`).join('');
+
+class Problem extends Error {}
+
+/** The first line of standard input. */
+async function readLink() {
+  if (process.stdin.isTTY) process.stderr.write('Paste the invitation link: ');
+  const lines = createInterface({ input: process.stdin });
+  for await (const line of lines) { lines.close(); if (line.trim()) return line.trim(); break; }
+  throw new Problem('No invitation link was given on standard input.');
+}
+
+/** Sends the request once. It is never repeated: a link works only once. */
+function ask(request) {
+  let owner;
+  try { owner = JSON.parse(readFileSync(new URL('owner.json', import.meta.url), 'utf8')); } catch { throw new Problem('The Paseo Rooms plugin has not started here yet.'); }
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let connected = false;
+    const socket = net.connect(owner.socket, () => {
+      connected = true;
+      socket.write(`${JSON.stringify({ op: 'rooms', token: owner.token, ...request })}\n`);
+    });
+    socket.on('data', chunk => chunks.push(chunk)).on('error', () => {}).on('close', () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch {
+        reject(new Problem(connected
+          ? `The plugin stopped before it answered.${request.command === 'status' ? '' : ' Check "rooms status" before you try again.'}${request.command === 'connect' ? ' If the agent is not listed there, the link may still be used up.' : ''}`
+          : 'The Paseo Rooms plugin is not running. Nothing was done. Check "paseo plugin ls".'));
+      }
+    });
+  });
+}
+
+function print(command, result) {
+  const lines = {
+    connect: () => [`Agent ${result.agent_id} is connected to the room "${plain(result.room_name)}" as "${plain(result.name)}".`, tools[result.tools]],
+    disconnect: () => [`Agent ${result.agent_id} is disconnected from the room "${plain(result.room_name)}". The room still lists it as a member; remove it there if needed.`],
+    status: () => (result.agents.length === 0 ? ['No agent is connected to a room.'] : result.agents.flatMap(agent => [
+      `${agent.agent_id}  "${plain(agent.room_name)}"  ${states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
+      ...(agent.tools ? [`  ${tools[agent.tools]}`] : []),
+    ])),
+  }[command]();
+  console.log(lines.join('\n'));
+}
+
+try {
+  let parsed;
+  // The parser's own message would repeat an argument, which may be a link.
+  try { parsed = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }); } catch { throw new Problem(usage); }
+  const { values, positionals: [command, agent, ...rest] } = parsed;
+  if (values.help) console.log(usage);
+  else {
+    const complete = { connect: agent !== undefined, status: true, disconnect: agent !== undefined };
+    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > 0 || (values.name !== undefined && command !== 'connect')) throw new Problem(usage);
+    const { result, error } = await ask({ command, agent, ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });
+    if (error) throw new Problem(`${error.code}: ${plain(error.message)}`);
+    print(command, result);
+  }
+} catch (error) {
+  if (!(error instanceof Problem)) throw error;
+  console.error(error.message);
+  process.exitCode = 1;
+}

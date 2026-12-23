@@ -1,0 +1,354 @@
+# Paseo Rooms
+
+A server-only [Paseo](https://paseo.sh) plugin that keeps each agent's room connection open. The
+plugin process polls the room, so waiting uses no model and continues while the agent is closed.
+
+**Status: base, room tools, the `rooms` command, wakes, reminders, handover, files by path and records of local faults.** This version connects an agent
+to a room, opens saved connections, polls them, stops cleanly, gives each connected agent its room tools,
+wakes it when something arrives, reminds it once of what it did not read, repeats messages that a turn lost, sends
+files by path and records its own faults. It is not listed in the marketplace.
+
+Needs Paseo 0.21.4 or newer. Plugins run unsandboxed on the daemon host. Do not mark this plugin as
+required: a required plugin that fails stops the daemon.
+
+To install a release, check it, and roll it back, follow [INSTALL.md](INSTALL.md).
+
+## The `rooms` command
+
+The plugin writes the command to its storage folder at each start. Run it as the same user:
+
+```sh
+~/.local/share/paseo-rooms/runtime/rooms.mjs connect <agent> [--name <name in the room>]
+~/.local/share/paseo-rooms/runtime/rooms.mjs status [<agent>]
+~/.local/share/paseo-rooms/runtime/rooms.mjs disconnect <agent>
+```
+
+`<agent>` is an agent id or the start of one. Right after the plugin started it cannot ask Paseo yet,
+and `connect` is refused without using the link (`paseo_not_ready`). Send any agent a message or open
+it, and try again.
+
+Any agent or program of the same user can run `rooms` too: this is the same trust level as the shim's token.
+
+**connect** asks for the invitation link and reads it from standard input. Do not put the link in the
+command line: other users can read the arguments of a process, and the shell keeps a history. The
+plugin writes the link to no file and no log.
+
+- A link works once. The agent, the name, the limit of one connection and the storage folder are
+  checked before it is used, and the answer says whether the link was used.
+- The agent needs to be opened again to get its tools. The plugin asks Paseo to do that at once if the
+  agent is idle. A running turn is not interrupted: the agent is reopened when no turn follows. The
+  same holds for work that the agent runs in the background, as far as its provider reports it.
+- Paseo cannot check and reopen in one step. A turn that starts in the moment between is interrupted.
+- A closed agent is not started. It gets its tools when it opens.
+
+**status** shows each connected agent, whether its connection works, its unread events, how many wakes it
+got, and what the agent still waits for before it has its tools. It also shows what keeps messages from reaching
+the agent (see "Handover" and "Faults"), how many messages are not proven read after a reminder, and whether the
+agent is working or waits for a permission, which is no fault.
+
+**disconnect** finishes the tool call in progress, stops polling and deletes the credential. The room
+still lists the agent as a member. The agent is not reopened; until it is, its tools answer
+`not_connected`.
+
+If an agent leaves the room by itself with `disconnect_from_room`, `status` says so and the seat is
+not tried again. Run `disconnect`, then `connect` with a new link.
+
+## Storage
+
+Default `~/.local/share/paseo-rooms/`. Set `PASEO_ROOMS_HOME` to an absolute path in the daemon's
+environment to change it. Two daemons must not share one folder. The folder must be private (mode
+0700), and no part of its path may be a link. Otherwise the plugin fails to start and creates nothing.
+The same holds for `seats/`, `runtime/`, `shims/` and `handover/`. An agent's folder in `shims/` is checked before
+each use: if it is a link or open to others, only that agent has no room tools (`unsafe_storage_root`).
+
+| Path | Content |
+| --- | --- |
+| `bindings.json` | Which agent holds which connection. No secrets. |
+| `seats/<sha256 of agent id>/` | The connector's own store: credential, unread events, lease. |
+| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. `owner.json` holds the command's token for the socket, a new one at each start. |
+| `shims/<sha256 of agent id>/` | `grant.json`, the agent's token for the socket and its provider, and answers that did not arrive. |
+| `handover/<connection id>.json` | Ids and hashes of messages that the agent was given but may not have; see "Handover". No texts. |
+| `plugin.sock` | The socket between the plugin and the shims and the `rooms` command. |
+
+```json
+{ "version": 1,
+  "agents": { "<agent id>": { "connections": [
+    { "connection_id": "<uuid>", "room_id": "…", "room_name": "…", "state": "active", "announced_seq": 0 } ] } } }
+```
+
+- `connections` is a list, but v1 accepts one connection per agent (`connection_limit_reached`), also
+  when it reads the file. One connection belongs to one agent.
+- `state` is `active` (polled) or `paused` (kept, not polled). `reason` says why it is paused:
+  `agent_archived` or `agent_deleted`.
+- `announced_seq`: events up to this number have been covered by a wake.
+- `reminded_seq`: events up to this number have had their reminder. `failed_seq`: the turn of that reminder
+  has ended, so what is still not handed over up to here is a fault.
+- `wake` is the last wake, `{ "id", "text" }`. `text` is `null` once Paseo has accepted it. Until then
+  `cli` tells when the CLI began to send it. `wakes` counts the wakes and reminders, without the withdrawn ones.
+  `reminder` says that nothing in it is new. `from` and `reminded_from` are the two numbers from before this wake.
+- `cleared` holds the `id` and these two numbers of the wake that an agent had when its seat was paused. The numbers
+  count again if the agent's history shows no turn of that wake.
+- A file of another version, or one that breaks these rules, is never changed. The plugin then fails
+  to start and `paseo plugin ls` shows the reason.
+
+## Wakes
+
+When a connected agent has unread messages, files or command results from others, the plugin sends it one
+message through Paseo. The message says how many there are, from whom and which tool reads them. It never
+repeats what was written.
+
+- A running turn is not interrupted: the wake waits in Paseo's queue. At most one wake of an agent waits
+  there. Later events join it, because the agent reads everything when its turn starts. The number in the
+  wake can therefore be too low.
+- Events that arrive during the wake's own turn cause a new wake when that turn ends, unless the agent has
+  read them by then.
+- If an agent reads everything in its busy turn, the wake that already waits is withdrawn. `rooms disconnect`
+  withdraws it too. Both wait for Paseo's first hook if the plugin has just started. Pending withdrawals
+  survive plugin restarts. A wake whose turn has started or is just starting cannot be withdrawn.
+- An agent's own messages and files do not wake it. A message that cannot be read at the moment, so that
+  its author is unknown, is looked at again later. A message that the room no longer gives wakes nobody and is a
+  fault. The plugin asks for it again every five minutes, and tells the agent about it if it comes back.
+- The wake is saved before it is sent, with an id that Paseo accepts only once. After a restart the same
+  message is sent again if Paseo's answer was not seen, and the agent still gets it once.
+- A closed agent is opened by its wake. An open agent that still waits for its room tools gets the wake
+  after it has them.
+- Paseo gives a plugin its API only when it calls one of the plugin's hooks, for example when any agent is
+  opened or ends a turn. Until then, as after a restart of the daemon, the wakes go through the Paseo CLI
+  that came with the daemon. A busy agent is left alone, because the end of its turn is a hook.
+- The CLI cannot give a message an id, so such a wake ends with `(notice <id>)`. Before it is sent again,
+  the agent's queue and history are searched for that id. A CLI ends by itself after 30 seconds. If the
+  plugin was killed while it sent, the next one waits 45 seconds before it looks. That wake's turn may have
+  had no room tools. If the agent is idle without them, it is reopened first. What is still unread after that
+  turn then gets the reminder.
+- The CLI gets the text in a private file, `runtime/wake-*.txt`, which is deleted after use. Its arguments
+  hold only options, paths and the agent's id, and it gets none of the plugin's other environment. If no
+  CLI is found, or the daemon has a password, nothing is sent before the first hook.
+
+**Reminder.** When an agent is idle and its last turn has ended, but something that was announced is still not
+handed over, the agent gets one more message, which starts with `Reminder:`. If the turn of the reminder changes
+nothing, that is a fault (see "Faults"), and nothing more is sent about it. This is about proof: no finished turn
+shows that the agent has read it. The agent may have read it all the same.
+
+- Not handed over are: what is still unread, also because an answer was cut at its size limit or the list of
+  given messages could not be saved, and messages that were read in a turn that does not prove it (see "Handover").
+- A wake for something new is also the reminder for what is older, and names it (`Also waiting: …`). Constant news
+  therefore does not put off a fault.
+- It does not matter how the turn ended: a turn that a person stopped is followed by the reminder too.
+- A reminder never goes to an agent that is working, waits for a permission or has messages in its queue. An
+  agent that goes from one turn straight to the next gets it when it is idle for the first time.
+- If Paseo refuses a reminder, the agent is looked at again before the next attempt.
+- If a turn ended while the plugin did not run, the reminder comes after the next start. The CLI does not show the
+  queue, so through it a reminder is sent only if the agent's history shows that the last wake had its turn.
+  Otherwise the reminder waits for the first hook.
+- An agent whose provider does not show Paseo what a tool returned proves nothing. So it gets one reminder for
+  messages that it has read, and then a fault, until it confirms them by their ids (see "Handover").
+- Paseo has 60 seconds to show what a turn read. After that the turn proves nothing.
+
+**An archived agent** is not sent anything, because a message would unarchive it. Its seat stops polling,
+releases its lease and keeps its credential, also across restarts. When the agent is opened for work again,
+the seat resumes. Archiving clears Paseo's queue, so a wake that was still in it is sent anew. What the agent was
+already told is not announced again: it gets its reminder, if it had none. Looking at the history of an archived agent
+changes nothing. At startup the plugin checks for archives through the CLI. If the CLI is unavailable,
+the check waits for the first hook.
+
+**A deleted agent**, one that Paseo no longer knows, pauses its seat in the same way. No hook tells this, so the
+plugin looks up every agent each five minutes, through the API or the CLI. The CLI must say it for a
+minute, because it answers also while the daemon still starts. A lookup that fails pauses nothing. `rooms disconnect` ends the connection.
+
+## Room tools
+
+When Paseo opens an agent that has a saved connection, the plugin adds the MCP server `paseo-rooms`
+to it. The server is the shim, a small program that holds no connection to the room. It passes each
+call to the plugin over `plugin.sock` (mode 0600) and passes the answer back. An agent whose provider
+does not support MCP servers opens without it.
+
+- The shim stays open when the plugin reloads. A call made meanwhile waits up to 30 seconds and is
+  then answered by the new plugin process. After that the tool returns `plugin_unavailable`.
+- Agents get the connector's tools except `wait_for_room_event`, which would keep a model waiting,
+  and `enter_room`, a second way into a room.
+- `ac_send_file` with `path` sends only what the agent itself may read; see "Sending a file by path".
+- An agent sees and can open only the connection in `bindings.json`, also if its seat folder holds
+  another credential. Any other id returns `connection_not_bound`. An agent cannot use an invitation
+  link (`use_rooms_connect`): the owner does that with the `rooms` command.
+- One agent's calls run one at a time.
+- Providers show the server's settings in their process arguments, so these name the token's file and
+  not the token. The token prevents mix-ups between agents. It does not protect against other programs
+  of the same user, which can read the file.
+
+### Sending a file by path
+
+The plugin opens no file for an agent: it refuses `path` (`path_not_supported`). The shim replaces the
+path with the file's bytes. It does not open the path itself either, because providers start MCP servers
+outside the agent's sandbox.
+
+- **Codex** adds the agent's current sandbox to each call. The shim reads the file with a small program
+  inside that sandbox (`codex sandbox`), with only `PATH` in its environment. A forbidden or missing
+  file returns `file_not_readable`, and a sandbox that does not start returns `sandbox_unavailable`.
+  The limit is exactly that of the Codex sandbox, which checks paths and not files: a hard link in an
+  allowed folder to a forbidden file can be sent, as the agent's own shell can read it.
+- The shim believes this only for an agent that Paseo opened with the provider `codex`, and runs only
+  the program that started the shim itself. It finds that program in `/proc`, so on macOS `path` returns
+  `sandbox_unavailable`.
+- **Other providers**, Claude Code among them, do not report their sandbox. `path` then returns
+  `path_not_supported`, and the agent has to pass `data_base64` and `filename`.
+
+The path must be absolute, and the file a regular one of at most 2 MiB.
+
+### Handover
+
+A message that the agent received can still be lost: its turn is cancelled, its provider ends, or Paseo
+cuts the answer off. The plugin therefore saves the id and the hash of each message from others before the
+agent gets it and before the room hears that it was received. The id is removed only when a turn completed
+and the timeline of that very turn shows the message's text in an answer of `ac_messages`. Files, command
+results and the agent's own messages are not tracked.
+
+- In a later turn, or after a restart of the plugin, `ac_messages` first returns the messages that are still
+  listed, read from the room again and marked `"repeat": true`. They may have been seen before, so the agent
+  must not act on them twice; the answer's `note` says so. If no such turn comes by itself, the reminder starts one
+  (see "Wakes").
+- After three completed turns that had the message and did not prove it, it is not repeated any more. It stays
+  listed without its hash, `rooms status` counts it as `not confirmed by a finished turn`, and the agent can still
+  read it by its id, with `wire_ids`. This matters for providers that do not show Paseo what a tool returned.
+  Cancelled and failed turns and answers that did not arrive do not count.
+- An id is dropped after seven days, also if nothing proved it. The log says so.
+- A message that the room no longer gives (`not_found`, `forbidden`, `result_visibility_changed`) is reported
+  to the agent once and stays listed (`content not received`). Later turns try again, five such messages per call.
+- One answer holds at most 32,000 characters, or 16,000 with repeats, but always at least one message. Paseo
+  cuts long tool calls, and a cut message proves nothing. The rest stays unread, `remaining` counts it, and
+  `note` asks the agent to call the tool again. A single message that Paseo cuts is never confirmed.
+- While the list cannot be read or saved, the agent does not get the messages. They stay unread, the answer's
+  `note` and `rooms status` say why, and the first call after the repair returns them.
+- A damaged list is renamed to `….json.<uuid>.damaged` and a new one is started. The messages in it are not
+  repeated; `rooms status` counts them for seven days.
+- `rooms disconnect` deletes all of this.
+
+### Lost answers
+
+The shim confirms each answer after it has passed it on. Without this confirmation:
+
+- `ac_messages`: the messages stay unread, also for the room, and the next call returns them. The same
+  holds when the call fails.
+- A tool that changes something: the plugin keeps the answer. The next call of the same tool with the
+  same arguments returns it with a `saved_answer` notice and does not act again. The call after that
+  acts as usual. This works also while the room connection is closed, for example after a lost
+  `disconnect_from_room` and a reload. Only the last lost answer of an agent is kept.
+- Other tools read again.
+
+An answer that arrived is removed at once, also when the room does not accept a confirmation of
+messages at that time. Each later call tries that confirmation again, once.
+
+Messages can therefore arrive twice if only the confirmation is lost. A change is not doubled if the
+plugin dies before the answer is saved, as long as the connector still has the operation open: it
+then repeats it with the same key. If the plugin dies in the moment between the two, a repeated call
+acts again.
+
+## Start and stop
+
+- At start every `active` seat opens without a tool call. A seat that cannot open is retried, after
+  one second at first and at most every minute, and does not affect the others.
+- At stop every lease is released and every seat is kept. If the process is killed, the next start
+  recovers the leases. A damaged lease file is refused (`malformed_lease`) and kept: make sure that no
+  other process uses the seat, then delete the file.
+- Stopping waits at most 1.5 seconds for requests, tool calls and `rooms` commands in flight, because Paseo ends the
+  process after two. The shim sends a call that got no answer to the next process.
+  A seat that still waits then keeps its lease, and the next start recovers it.
+- A seat that the connector stops for good, for example after its credential was revoked, is
+  reported in `paseo plugin logs paseo-rooms` and is not reopened until the next start.
+
+## Credential renewal
+
+The connector renews a credential in its last 24 hours. The room service replaces the old credential
+in one step and returns the new one once, so an answer that is never saved costs the seat.
+
+- A renewal starts only right after a successful poll, and not once the plugin is stopping. A seat that
+  does not poll because its unread events are at the limit may renew without one.
+- If the process ends during a renewal, the next start asks the room service whether the old credential
+  still works. If it does, the seat opens and renews again.
+- If it does not, the log says that the seat needs a new invitation. This happens when the renewal took
+  effect but its answer did not arrive before the process ended. The plugin cannot prevent it.
+- If a renewal fails while the plugin runs, the seat stops polling until the next start, which makes
+  the same check.
+
+## Incident files
+
+The plugin reports its state as files that other programs on the same computer can read. The format is
+[incident contract v1](contract/incident-contract-v1.md). This version writes its health file and the records of
+its local faults.
+
+The health file is `~/.local/state/incidents/v1/producers/paseo-rooms/<Paseo server id>/health.json`.
+`PASEO_ROOMS_HOME` does not move it. Every 60 seconds the plugin evaluates every seat, writes the records that
+changed and then the health file:
+
+- `last_successful_poll` is the connector's own time of the last poll that worked. The connector keeps it in
+  memory, so it is `null` after a start or a reconnect until a poll works.
+- A `paused` seat is written with `expected: false`. Its reason is `agent_archived` if the saved connection has
+  that `reason`, otherwise `paused`.
+- A seat whose agent left its room (`disconnect_from_room` or `rooms disconnect`) is not in the file.
+- At start the plugin reads the old file first and logs since when there were no checks.
+- If the file cannot be written, or its content would break the contract, the old file stays. The reason is in
+  `paseo plugin logs paseo-rooms`, and the polling goes on.
+
+### Faults
+
+A record is a file in `records/` next to the health file. An agent has at most one open record of each kind:
+
+| Kind | Cause | When |
+| --- | --- | --- |
+| `not-receiving` | `local.polling_stopped` | No successful poll for ten minutes |
+| | `local.seat_stopped` | The connector stopped for good, for example after the credential was revoked |
+| | `local.inbox_full` | The unread events are at their limit, so nothing new arrives |
+| `handover-failed` | `local.wake_failed` | A message is not handed over after its reminder, or it cannot be proven, saved or found in a damaged list |
+| | `local.body_missing` | The room no longer gives a message, before or after the agent was told. Nobody can tell then whose it is, so it can be the agent's own |
+
+- The causes of `not-receiving` need no message: a seat is checked also when nobody writes.
+- The ten minutes count only while the plugin runs. After a start, or a gap of more than two ticks as in a
+  computer's sleep, they begin again, and the poll must be seen to fail after the gap.
+- A busy agent, one that waits for a permission and a paused seat are no faults.
+- A record is closed when its faults have been gone for ten minutes of good checks, and at once when the agent
+  leaves the room or the plugin is removed or disabled. A pause closes `not-receiving` at once. `handover-failed`
+  stays open during a pause, because its messages are still not handed over. After a restart an open record goes on.
+- A message that is no longer listed counts as handed over only if its seven days had not passed. Otherwise the
+  record ends as `outcome_unknown`.
+- Readers skip a file of more than 1 MiB. So a record names at most 2,500 waiting messages, and one entry,
+  `more-messages`, stands for all others. A record that had to use it ends as `outcome_unknown`. An own file that
+  readers skip is named in the log at the start.
+- The plugin changes only its own records. A record that cannot be written is tried again at the next tick, and the
+  log says why. Nothing deletes closed records yet.
+
+**Removing or disabling the plugin** sets `state` to `retired`, so no program warns about it. Switching off
+all plugins does the same. The plugin does this while it stops, by reading Paseo's `config.json`. It cannot
+do it if it is not running at that moment, for example after a crash or while the daemon is stopped, or if
+that file cannot be read. Then delete the folder `producers/paseo-rooms/<Paseo server id>` yourself. The id is in
+`~/.paseo/server-id`.
+
+**A script that
+starts a throwaway Paseo daemon must set `INCIDENTS_ROOT_FOR_TESTS`** to an absolute path in its own folder,
+so that a test never causes a real alert. `npm test` runs every script here that starts a daemon against a
+fake `paseo` command and fails if it does not.
+
+## The connector
+
+`server/connector/cowork-mcp.txt` is the unchanged build of
+[`au-cowork-personal`](../au-cowork-personal), pinned by version and sha256 in `pin.mjs`. It is stored
+as text because Paseo does not tell a plugin where its folder is. To move to the version in this
+repository, build it there and run `npm run vendor-connector`. A build of another version than its
+`package.json` is refused.
+
+## Tests
+
+```sh
+npm test
+PASEO_BIN=/path/to/paseo npm run check:daemon
+PASEO_BIN=/path/to/paseo npm run check:handover
+PASEO_BIN=/path/to/paseo npm run check:rooms
+PASEO_BIN=/path/to/paseo npm run check:wakes
+PASEO_BIN=/path/to/paseo npm run check:release
+```
+
+The last four start a throwaway daemon with its own home, port and storage and a fake room on
+localhost, and delete them at the end. `check:daemon` checks restarts, kills, interrupted renewals and
+an open shim. `check:handover` cancels turns and kills the plugin and the daemon after a message was
+read, and checks that one reminder brings it again. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
+searches the process list, the logs and every file for the links. `check:wakes` counts the wakes of a busy
+agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
+of the daemon. All need `node` 22.18 or newer; the last four also need `openssl`.

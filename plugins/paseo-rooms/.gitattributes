@@ -1,0 +1,2 @@
+# The connector is verified by sha256, so its bytes must never be normalised.
+server/connector/*.txt -text
