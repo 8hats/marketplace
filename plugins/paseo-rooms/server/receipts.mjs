@@ -51,7 +51,9 @@ export function confirmOnReceipt(client) {
  * The room writes an event for each command of the agent, also when it only read something. Adds
  * `client.confirmReads(ids)` for the commands whose result the agent has got as the tool's answer: their events are
  * confirmed, also those that come later, and do not count as unread. All others stay until `ac_messages` returns
- * them: after a lost answer, a result that was not ready, or a restart in between, and what a command changed.
+ * them: after a lost answer, a result that was not ready, or a restart before the event came, and what a command
+ * changed. `client.isRead(event)` tells of an event whether its confirmation is only on the way, and
+ * `client.flushReads()` repeats the ones that failed and resolves after this attempt.
  * Call this before `confirmOnReceipt`: these confirmations have nothing to do with what a tool call holds back.
  */
 export function confirmReads(client) {
@@ -74,7 +76,9 @@ export function confirmReads(client) {
     }
   };
   // One after another, and not as a part of the tool call that may be running. What fails is repeated with the next.
-  const start = () => { confirmed = current.exit(() => confirmed.then(confirm).catch(() => {})); };
+  const start = () => { confirmed = current.exit(() => confirmed.then(confirm).catch(() => {})); return confirmed; };
+  client.flushReads = start;
+  client.isRead = event => event.resource.kind === 'command' && received.has(event.resource.id);
   client.confirmReads = ids => {
     for (const id of ids) received.add(id);
     if (ids.length > 0) start();

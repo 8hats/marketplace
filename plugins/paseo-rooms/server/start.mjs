@@ -68,7 +68,7 @@ export async function readUnread(client, handler, { after_wire_id, since, ...arg
   // The connector passes over what it cannot give now, also when it is named. So that is not named: it would take the
   // place of what can be given.
   const isCurrent = await client.pruneHeartbeats(), now = Date.now();
-  const canGive = event => event.resource.kind !== 'attachment' && (isCurrent || event.kind !== 'roomHeartbeatNotice') && !(event.retry_after > now);
+  const canGive = event => event.resource.kind !== 'attachment' && !client.isRead(event) && (isCurrent || event.kind !== 'roomHeartbeatNotice') && !(event.retry_after > now);
   const waiting = (client.row?.staged ?? []).filter(event => canGive(event) && !isOlder(event));
   const isResult = event => event.resource.kind === 'command', news = waiting.filter(event => !isResult(event)), results = waiting.filter(isResult);
   // Without an event: an id that none has, for the connector's own empty answer.
@@ -90,9 +90,12 @@ export async function readUnread(client, handler, { after_wire_id, since, ...arg
   for (let tried = 0, most = Math.min(news.length, MAX_IDS); tried < most && isEmpty();) tried += await read(news.slice(tried), most - tried);
   if (isEmpty() && (results.length > 0 || !answer)) await read(results, MAX_RESULTS);
   if (!answer.isError && deferred.length > 0) answer.structuredContent.deferred_event_ids = deferred;
-  if (answer.isError || !isAfter) return answer;
+  if (answer.isError) return answer;
+  // Results that the agent has already, and whose confirmation is on the way, are not left for it.
+  answer.structuredContent.remaining = Math.max(0, answer.structuredContent.remaining - (client.row?.staged ?? []).filter(client.isRead).length);
+  if (!isAfter) return answer;
   // Counted now: the connector may have dropped outdated notices meanwhile, and what it returns stays in the list until
   // the agent has it.
-  const older = (client.row?.staged ?? []).filter(isOlder).length, { remaining = 0 } = answer.structuredContent, skipped = Math.min(older, remaining);
+  const older = (client.row?.staged ?? []).filter(event => isOlder(event) && !client.isRead(event)).length, { remaining = 0 } = answer.structuredContent, skipped = Math.min(older, remaining);
   return { ...answer, structuredContent: { ...answer.structuredContent, remaining: remaining - skipped, skipped } };
 }

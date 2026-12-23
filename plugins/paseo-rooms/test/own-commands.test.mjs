@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { FakePaseo, openRequest, start } from '../test-support/plugin.mjs';
 import { loseAnswer, ShimClient } from '../test-support/shim.mjs';
@@ -213,5 +214,55 @@ test('what cannot be given now does not hide a message that can', async t => {
     room.failSession = false;
     const answer = await shim.call('ac_messages', { limit: 2 });
     assert.deepEqual([texts(answer), answer.remaining], [['heartbeat 3', 'one'], 0]);
+  });
+});
+
+test('a page that the agent has does not come again while its confirmation is on the way', async t => {
+  const slowly = room => { room.onAcknowledge = () => delay(300); };
+  await t.test('in the next call', async t => {
+    const { room, shim, unread, polled } = await open(t);
+    slowly(room);
+    await read(shim);
+    await polled();
+    const answer = await shim.call('ac_messages');
+    assert.deepEqual([answer.command_results, answer.remaining], [[], 0]);
+    await until(async () => await unread() === 0, 'the confirmation');
+  });
+  await t.test('after a confirmation that failed', async t => {
+    const { room, shim, unread, polled } = await open(t);
+    room.failAcknowledge = 1;
+    await read(shim);
+    await polled();
+    await until(() => room.failAcknowledge === 0, 'the failed confirmation');
+    const answer = await shim.call('ac_messages');
+    assert.deepEqual([answer.command_results, answer.remaining], [[], 0]);
+    await until(async () => await unread() === 0, 'the repeated confirmation');
+  });
+  await t.test('while the room confirms nothing', async t => {
+    const { room, shim, plugin, polled } = await open(t);
+    await read(shim);
+    await annotate(shim);
+    room.failAcknowledge = 1000;
+    await read(shim);
+    await polled();
+    const answer = await shim.call('ac_messages', { since: '2099-01-01T00:00:00Z' });
+    assert.deepEqual([answer.command_results, answer.remaining, answer.skipped], [[], 0, 1]);
+    // A confirmation without an answer does not keep the lease of the connection.
+    room.failAcknowledge = 0;
+    room.onAcknowledge = () => new Promise(() => {});
+    await shim.close();
+    await plugin.cleanup();
+    assert.deepEqual(plugin.lines.filter(line => line.includes('stopped before')), []);
+  });
+  await t.test('after a restart', async t => {
+    const context = await open(t), { room, shim, plugin, polled } = context;
+    slowly(room);
+    await read(shim);
+    await polled();
+    await shim.close();
+    await plugin.cleanup();
+    await context.launch();
+    assert.equal(await context.unread(), 0);
+    assert.deepEqual((await context.shim.call('ac_messages')).command_results, []);
   });
 });

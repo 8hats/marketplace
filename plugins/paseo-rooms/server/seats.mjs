@@ -93,7 +93,7 @@ export class Seats {
     seat.closed ??= (async () => {
       await seat.ready;
       await seat.calls;
-      await seat.runtime?.shutdown();
+      await this.#shutdown(seat);
       // It may have been opened again meanwhile.
       if (this.#seats.get(key) === seat) this.#seats.delete(key);
     })();
@@ -111,11 +111,20 @@ export class Seats {
     const closed = Promise.all([...closing].map(async seat => {
       await seat.ready;
       await seat.calls;
-      try { await seat.runtime?.shutdown(); } catch (error) { this.#report(seat, 'could not release its lease', error); }
+      try { await this.#shutdown(seat); } catch (error) { this.#report(seat, 'could not release its lease', error); }
       closing.delete(seat);
     })).then(() => done.abort());
     await Promise.race([closed, delay(this.stopMs, undefined, { signal: done.signal }).catch(() => {})]);
     for (const seat of closing) this.#report(seat, seat.client?.row?.rotation_pending ? 'stopped during a credential renewal, the next start checks it' : 'stopped before its last request was answered');
+  }
+
+  /**
+   * The connector forgets its inbox here, so confirmations on the way end first. Else the room has them, but the next
+   * start does not know it. One without an answer must not keep the lease, so it gets only half of the time.
+   */
+  async #shutdown(seat) {
+    await Promise.race([seat.client?.flushReads(), delay(this.stopMs / 2, undefined, { ref: false })]);
+    await seat.runtime?.shutdown();
   }
 
   #report(seat, text, error) {

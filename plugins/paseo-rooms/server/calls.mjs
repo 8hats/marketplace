@@ -113,6 +113,8 @@ export class Calls {
       // A confirmation that failed earlier. If it fails again, the messages are returned once more.
       if (name === 'ac_messages') {
         await seat.client.confirm().catch(() => {});
+        // This holds nothing up: what the agent has read is not given again, also without the confirmation.
+        seat.client.flushReads();
         await this.handover.settled(seat.agentId);
       }
       let isAfter = null;
