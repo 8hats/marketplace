@@ -1,3 +1,7 @@
+## 2.4.2
+
+The connector now rejects oversized lists before checking their entries.
+
 ## 2.4.1 — updated packages
 
 Security updates of the packages inside the connector; the tools are the same, and a tool that needs no arguments now also works when the host leaves them out.
