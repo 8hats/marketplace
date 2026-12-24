@@ -1,5 +1,6 @@
 import { Calls, listTools } from './calls.mjs';
 import { importConnector, installConnector } from './connector.mjs';
+import { checkDaemonStorage } from './daemon-storage.mjs';
 import { codeOf, failure } from './failure.mjs';
 import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
 import { Handover } from './handover.mjs';
@@ -18,7 +19,7 @@ import { Wakes } from './wakes.mjs';
  * Unsafe storage, an unreadable bindings file or a wrong connector throws here, so Paseo shows the
  * plugin as failed with the reason. The alternative is a running plugin that polls nothing.
  */
-export function createPlugin({ cabinet = false, connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {}, moveOptions = {} }) {
+export function createPlugin({ cabinet = false, cabinetHome, connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {}, moveOptions = {} }) {
   return function contribute(server) {
     if (cabinet && env.AC_COWORK_URL && ![usualServer, usualServer + '/'].includes(env.AC_COWORK_URL)) {
       throw failure('central_origin_mismatch', 'Remove AC_COWORK_URL from the daemon environment. Cabinet supports only the declared room service.');
@@ -26,6 +27,7 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
     const programs = cabinet ? cabinetPrograms({ log }) : null;
     const root = storageRoot({ env });
     if (cabinet) checkRuntime(root);
+    const daemon = cabinet ? checkDaemonStorage(root, env, cabinetHome) : null;
     socketFile(root);
     prepareStorage(root);
     const bindings = new Bindings(root);
@@ -103,7 +105,7 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
       if (expected && hasLeft(seat)) return [];
       return [{ agentId, connection, seat, expected }];
     });
-    const health = new Health({ env, seats: evaluateSeats, log });
+    const health = new Health({ env, daemon, seats: evaluateSeats, log });
     if (health.instance !== null) faults = new LocalFaults({ root: health.root, instance: health.instance, tickSeconds: health.tickSeconds, log });
     const started = importConnector(filename).then(async connector => {
       if (stopping) return;

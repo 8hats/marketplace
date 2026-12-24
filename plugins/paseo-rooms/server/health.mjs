@@ -16,7 +16,7 @@ function paseoHome(env) {
   return path.resolve((env.PASEO_HOME ?? '~/.paseo').replace(/^~(?=\/|$)/, () => homedir()));
 }
 
-function serverId(home) {
+export function serverId(home) {
   let id;
   try { id = readFileSync(path.join(home, 'server-id'), 'utf8').trim(); } catch { /* the same error below */ }
   if (!isInstance(id)) throw failure('no_server_id', 'Paseo\'s server-id file is missing or cannot name a folder.');
@@ -59,10 +59,10 @@ export class Health {
   previous = null;
 
   /** @param seats evaluates every seat and returns the contract's list of seats. It gets the state that the file will have. */
-  constructor({ env, seats, log = () => {} }) {
-    Object.assign(this, { seats, log, tickSeconds: Health.tickSeconds, startedAt: new Date().toISOString(), home: paseoHome(env), root: null, instance: null });
+  constructor({ env, daemon, seats, log = () => {} }) {
+    Object.assign(this, { seats, log, tickSeconds: Health.tickSeconds, startedAt: new Date().toISOString(), home: daemon?.daemon_home ?? paseoHome(env), root: null, instance: null });
     try {
-      const root = incidentsRoot({ env }), instance = serverId(this.home);
+      const root = incidentsRoot({ env }), instance = daemon?.server_id ?? serverId(this.home);
       Object.assign(this, { root, instance });
     } catch (error) { log(`writes no health file code=${codeOf(error)}`); return; }
     const { value, errors } = readHealth(this.root, PRODUCER, this.instance);
