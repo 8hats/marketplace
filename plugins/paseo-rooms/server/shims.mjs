@@ -1,8 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
+import { checkRuntime, trustedProgram } from './programs.mjs';
 import { checkAgentDirectory } from './storage.mjs';
 
 /** The name of the MCP server in an agent's settings. */
@@ -49,6 +51,14 @@ function readGrant(root, agentId) {
  * whose files an agent may send. It comes from the daemon, so that an agent does not choose it with its own shell.
  */
 export function shimSettings(root, shim, agentId, provider, share, node) {
+  if (node) {
+    checkRuntime(root);
+    const info = lstatSync(shim);
+    if (!trustedProgram(node, true) || !info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) ||
+        path.basename(shim) !== 'shim-' + createHash('sha256').update(readRegularFile(shim)).digest('hex') + '.mjs') {
+      throw failure('unsafe_runtime', 'The Cabinet shim or its interpreter changed. Restart the plugin to check its runtime.');
+    }
+  }
   const filename = path.join(shimDirectory(root, agentId, { create: true }), 'grant.json'), socket = socketFile(root), saved = readGrant(root, agentId);
   if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen) {
     writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share })}\n`);
