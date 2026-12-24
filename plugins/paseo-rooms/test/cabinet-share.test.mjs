@@ -81,7 +81,13 @@ test('startup checks every pair, including retained storage and paths with a mis
 async function send(settings, file, home) {
   const preload = home + '/observe.cjs';
   fs.writeFileSync(preload, `
-const fs = require('node:fs'), os = require('node:os'), open = fs.openSync, account = os.userInfo();
+const fs = require('node:fs'), os = require('node:os'), open = fs.openSync, read = fs.readSync, account = os.userInfo();
+fs.readSync = (fd, ...args) => {
+  if (fs.readlinkSync('/proc/self/fd/' + fd) === process.env.HOME + '/other/private.txt') {
+    fs.writeFileSync(process.env.HOME + '/read-private', 'yes');
+  }
+  return read(fd, ...args);
+};
 os.userInfo = () => ({ ...account, homedir: process.env.HOME });
 fs.openSync = (name, ...args) => {
   if (name === process.argv.at(-1)) fs.writeFileSync(process.env.HOME + '/opened', 'yes');
@@ -124,6 +130,12 @@ test('a running agent rechecks the index and its own share before reading any fi
   assert.equal(fs.existsSync(home + '/opened'), false);
   assert.equal(room.files.length, 0);
   index(a, b);
+  const link = a.share_folder + '/link.txt';
+  fs.writeFileSync(b.storage + '/private.txt', 'synthetic secret');
+  fs.symlinkSync(b.storage + '/private.txt', link);
+  assert.equal((await send(settings, link, home)).error?.code, 'file_path_refused');
+  assert.equal(fs.existsSync(home + '/read-private'), false);
+  assert.equal(room.files.length, 0);
   const safe = a.share_folder + '/safe.txt';
   fs.writeFileSync(safe, 'public example');
   assert.equal((await send(settings, safe, home)).sent, true);

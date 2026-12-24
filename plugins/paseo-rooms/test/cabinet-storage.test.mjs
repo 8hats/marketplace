@@ -99,6 +99,14 @@ test('a private binding also needs a readable matching entry in the account inde
   bind(home, a);
   writeRecord(indexFile(home), { version: 1, daemons: [b] });
   assert.throws(() => launch(a), { code: 'storage_owner_mismatch' });
+  writeRecord(indexFile(home), { version: 1, daemons: [a, { ...b, storage: a.storage }] });
+  assert.throws(() => launch(a), { code: 'storage_owner_mismatch' });
+  writeRecord(indexFile(home), { version: 1, daemons: [a, { ...a, share_folder: b.share_folder }] });
+  assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
+  for (const row of [{ ...b, version: 2 }, { ...b, storage: 'relative' }, { ...b, share_folder: null }]) {
+    writeRecord(indexFile(home), { version: 1, daemons: [a, row] });
+    assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
+  }
   fs.unlinkSync(indexFile(home));
   assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
 });
