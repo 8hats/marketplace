@@ -21,12 +21,12 @@ test('Cabinet never selects a PATH entry, relative override or an adjacent npm t
   if (cli) {
     assert.match(cli.command[0], /^\/usr\/(local\/)?bin\/node$/);
     assert.match(cli.command.at(-1), /^\/usr\/(local\/)?lib\/node_modules\/@getpaseo\/cli\/bin\/paseo$/);
-    assert.equal(cli.env.PATH, '');
+    assert.equal(cli.env.PATH, '/dev/null');
   }
 });
 
 test('Cabinet pins the owner command, shim, file commands and refuses even a matching untrusted Codex parent', async t => {
-  const { root, room } = await setup(t, { origin: 'https://app.agentscoworking.com' });
+  const { root, room } = await setup(t, { origin: 'https://app.agentscoworking.com', cabinetStorage: true });
   const plugin = start(t, root, room, { cabinet: true, env: { PATH: root } });
   await allPoll(room, ['agent-a']);
   const settings = await shimSettings(plugin, 'agent-a', { provider: 'codex' });
@@ -40,4 +40,34 @@ test('Cabinet pins the owner command, shim, file commands and refuses even a mat
   const result = await shim.call('ac_send_file', { path: path.join(root, 'file') }, codex.meta);
   assert.equal(result.error?.code, 'sandbox_unavailable');
   assert.deepEqual(codex.calls(), []);
+});
+
+test('fixed locations still reject links, repositories, writable components and interpreter wrappers', async () => {
+  const { trustedProgram } = await import('../server/programs.mjs');
+  const file = '/usr/bin/node';
+  function allowed(change = {}) {
+    return trustedProgram(file, true, {
+      lstatSync(name) {
+        if (name.endsWith('/.git')) return name === change.repo ? {} : undefined;
+        return { uid: change.foreign === name ? 42 : 0, mode: change.writable === name ? 0o775 : 0o755,
+          isDirectory: () => name !== file && name !== change.link, isFile: () => name === file && name !== change.link };
+      },
+      openSync: () => 1, closeSync() {}, readSync(_fd, buffer) { return buffer.write(change.header ?? '\x7fELF'); },
+    });
+  }
+  assert.equal(allowed(), true);
+  for (const part of ['/', '/usr', '/usr/bin', file]) {
+    for (const kind of ['foreign', 'link', 'writable']) assert.equal(allowed({ [kind]: part }), false);
+  }
+  assert.equal(allowed({ repo: '/usr/.git' }), false);
+  assert.equal(allowed({ header: '#!/u' }), false);
+});
+
+test('Cabinet refuses generated scripts below shared or repository folders', async t => {
+  const { root, room } = await setup(t, { origin: 'https://app.agentscoworking.com', cabinetStorage: true });
+  const dir = path.dirname(root);
+  writeFileSync(path.join(dir, '.git'), 'gitdir: other');
+  assert.throws(() => start(t, root, room, { cabinet: true }), { code: 'unsafe_runtime' });
+  const shared = scratch(t);
+  assert.throws(() => start(t, shared, room, { cabinet: true }), { code: 'unsafe_runtime' });
 });

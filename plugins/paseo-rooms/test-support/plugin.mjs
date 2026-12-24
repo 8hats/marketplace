@@ -215,7 +215,7 @@ export function runRooms(root, args, input = '') {
 export const allPoll = (room, names, since = Date.now()) => until(() => names.every(name => room.requests.filter(request => request.agent === name && request.waitMs > 0 && request.at >= since).length >= 2), `polls from ${names}`);
 
 export async function setup(t, options) {
-  const root = scratch(t), room = new FakeRoom(options), ids = {};
+  const root = scratch(t, options?.cabinetStorage), room = new FakeRoom(options), ids = {};
   for (const agentId of agents) ids[agentId] = await saveSeat({ root, room, agentId });
   return { root, room, ids };
 }

@@ -6,7 +6,7 @@ import { changeRecord, expiresSoon, until } from '../test-support/storage.mjs';
 const origin = 'https://app.agentscoworking.com';
 
 test('Cabinet rejects a daemon override before opening any seat', async t => {
-  const { root, room } = await setup(t, { origin });
+  const { root, room } = await setup(t, { origin, cabinetStorage: true });
   room.requests.length = 0;
   for (const value of ['https://else.invalid', origin + '@else.invalid', origin + ':444', 'invalid']) {
     assert.throws(() => start(t, root, room, { cabinet: true, env: { AC_COWORK_URL: value } }), { code: 'central_origin_mismatch' });
@@ -15,7 +15,7 @@ test('Cabinet rejects a daemon override before opening any seat', async t => {
 });
 
 test('Cabinet refuses foreign saved seats before polling or renewal, other seats still poll without redirects', async t => {
-  const { root, room, ids } = await setup(t, { origin });
+  const { root, room, ids } = await setup(t, { origin, cabinetStorage: true });
   changeRecord(root, agents[0], ids[agents[0]], { origin: 'https://else.invalid', ...expiresSoon() });
   changeRecord(root, agents[1], ids[agents[1]], { origin: origin + ':444' });
   const calls = [];
