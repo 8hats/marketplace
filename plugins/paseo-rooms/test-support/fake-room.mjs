@@ -120,6 +120,7 @@ export class FakeRoom {
     const after = Number(searchParams.get('after') ?? 0);
     const waitMs = Number(searchParams.get('wait_ms'));
     this.requests.push({ at: Date.now(), method, route, agent, ...(route === '/events' ? { after, waitMs } : {}) });
+    if (route === '/resources' && method === 'POST' && JSON.parse(body).kind === 'capabilities') return this.#data({});
     if (route === '/session') {
       if (this.heartbeatSessionHangs) await delay(60000, undefined, { signal, ref: false });
       if (this.failSession) return this.#error(503, 'central_unavailable');
