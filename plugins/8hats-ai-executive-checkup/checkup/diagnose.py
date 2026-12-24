@@ -141,7 +141,12 @@ _LEGACY_READER_WRAPPERS = {
 
 def log_files(home, provider, errors=None):
     """Discover the supported session files without treating denied access as absence."""
-    return _readers.get_reader(provider).discover(home, errors)
+    found = [] if errors is None else errors
+    before = len(found)
+    files = _readers.get_reader(provider).discover(home, errors)
+    # The last gate, whichever reader listed the file: its real place lies in a chosen folder and in none left out.
+    found[before:] = [e for e in found[before:] if not sources.excluded(str(e))]
+    return sources.readable(files, provider)
 
 def paseo_stores(home, errors=None):
     if sources.CURRENT.get() is None:
@@ -377,6 +382,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 if (ev or file.sidechains or file.workers or file.worker or file.human
                         or file.parent or file.antigravity_parent_links or file.masked or file.masked_children):
                     activity.native(file, interactive, ev, chat)
+            if (ev or health.parsed) and (interactive == 'sub' or file.worker) and stats is not None:
+                stats['automated_files'] = stats.get('automated_files', 0) + 1
             if interactive == 'sub':
                 if not file.child and native is not None and (ev or file.worker):
                     native.update(_native_ids_of(f, prov))
@@ -409,6 +416,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 if eligible_sdk and stats is not None:
                     stats['sdk_sessions'] = stats.get('sdk_sessions', 0) + 1
                 interactive = include_sdk and eligible_sdk
+            if ev and not file.worker and not interactive and not include_headless and stats is not None:
+                stats['automated_files'] = stats.get('automated_files', 0) + 1     # read, but not a chat we can call the person's
             if stats is not None and counter and (interactive or include_headless):
                 stats.setdefault('benchmark_lookback', set()).update(counter.benchmark_lookback)
             if ev and (interactive or include_headless) and (measurement or persons):

@@ -4,6 +4,7 @@ from measurement_window import event_timestamp
 from readers._common import (
     CODEX_AUTOMATION_ORIGINATORS,
     INTERACTIVE_CODEX,
+    TYPED_CODEX,
     NormalizedSessionStream,
     _ReadHealth,
     _check_usage,
@@ -33,13 +34,17 @@ def native_ids(path):
     return default_native_ids(path, HARNESS_ID)
 
 
+def body(payload):
+    return str(payload.get('message') or text_of(payload.get('content')) or '').strip()
+
+
 def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, event_window=None, **kwargs):
     """Read one Codex rollout JSONL file into a NormalizedSessionStream."""
     health = health or au_log or _ReadHealth()
     get_stamp = event_timestamp if event_window else ts
     contains = event_window.contains if event_window else _window_contains(lo, hi, health)
     rows, origin, sub, automated = [], None, False, False
-    native_user_thread = False
+    native_user_thread = typed_app = False
     breaks, previous = set(), 0
     activity = getattr(health, 'activity', None)
     with _open_nofollow(path) as fh:
@@ -82,6 +87,21 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
     # Both representations of a person's message belong to the logical turn, so the Paseo join decides before the
     # reader picks event_msg or response_item.
     senders = pa.codex_turns(rows, lambda row: is_codex_user_item(row) or is_codex_user_event(row), breaks=breaks)
+    # A log can hold one message twice, at the same moment, and name its author in only one of the two rows.
+    agent_said = {}
+    for row in rows:
+        payload = row.get('payload') or {}
+        stamp = get_stamp(row.get('timestamp'))
+        if (is_codex_user_item(row) or is_codex_user_event(row)) and stamp and payload.get('author') not in (None, '', 'human'):
+            agent_said.setdefault(body(payload), []).append(stamp)
+
+    def by_agent(row):
+        payload = row.get('payload') or {}
+        if payload.get('author') not in (None, ''):
+            return payload['author'] != 'human'
+        stamp = get_stamp(row.get('timestamp'))
+        return bool(stamp) and any(abs((stamp - other).total_seconds()) <= 2 for other in agent_said.get(body(payload), ()))
+
     for index, d in enumerate(rows):
         p = d.get('payload') or {}
         if d.get('type') == 'session_meta':
@@ -91,19 +111,23 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
                 au_log.trace.root_id = p.get('id')
             origin = p.get('originator')
             native_user_thread |= p.get('thread_source') == 'user' and p.get('source') in ('cli', 'vscode')
+            typed_app |= native_user_thread or origin in TYPED_CODEX or origin == 'codex_cli_rs' and p.get('source') == 'cli'
             # A sub-agent's thread (e.g. the guardian auto-review, fed the parent's history as a user message) is not the person's
             sub = (sub or p.get('thread_source') == 'subagent' or p.get('source') == 'subagent'
                    or p.get('parent_thread_id') or isinstance(p.get('source'), dict) and 'subagent' in p['source'])
             # Automation (harness-reading HR-01/HR-06): exec runs whatever the originator, guardian reviews and spawned
-            # threads. Their user turns are known agent turns: never the person's, never unknown.
+            # threads, and every thread that names a source other than the person (an automation of the desktop app). Their
+            # user turns are known agent turns: never the person's, never unknown.
             automated = (automated or bool(sub) or p.get('source') == 'exec' or origin in CODEX_AUTOMATION_ORIGINATORS
-                         or p.get('thread_source') in ('guardian_review', 'subagent'))
+                         or p.get('thread_source') not in (None, '', 'user'))
             continue
         if activity and (is_codex_user_event(d) or is_codex_user_item(d)):
             activity.input(p.get('message') or text_of(p.get('content')))
             activity.human |= (not automated and not activity.labelling and get_stamp(d.get('timestamp')) < hi
                                and (senders.get(index) == 'person' or
-                                    senders.get(index) is None and p.get('author') == 'human'))
+                                    senders.get(index) is None and
+                                    (p.get('author') == 'human' or
+                                     typed_app and not by_agent(d) and person_text(p.get('message') or text_of(p.get('content'))) is not None)))
         if activity and activity.labelling:
             event_id = agent_activity.identifier(p.get('call_id')) or agent_activity.identifier(p.get('id'))
             if event_id:
@@ -137,11 +161,12 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
             ev.append((t, 'agent', message, 0))
         elif kind == ('event_msg', 'user_message'):
             s = person_text(p.get('message'))
-            if s and not automated and senders.get(index) != 'agent':
+            if s and not automated and senders.get(index) != 'agent' and not (senders.get(index) is None and by_agent(d)):
                 ev.append((t, 'person', s, 0))
         elif kind == ('response_item', 'message') and p.get('role') == 'user':
             s = person_text(text_of(p.get('content')))
-            if s and not automated and not has_event_user and senders.get(index) != 'agent':
+            if s and not automated and not has_event_user and senders.get(index) != 'agent' and not (
+                    senders.get(index) is None and by_agent(d)):
                 ev.append((t, 'person', s, 0))
         elif kind == ('response_item', 'message') and p.get('role') == 'assistant':
             ev.append((t, 'agent', text_of(p.get('content')) or '', 0))

@@ -489,7 +489,45 @@ def short_figures(pkg, *, example=False):
     figures come from what the upload carries. A part that was not measured stays None."""
     ia, _ = v2.activity_blocks(pkg)
     return {'window_dates': _window_dates(pkg), 'done_evidence': _done_evidence(pkg, example),
-            'stepped_in': _stepped_in(pkg, ia), 'requests': _requests(ia), 'providers': _provider_time(pkg)}
+            'stepped_in': _stepped_in(pkg, ia), 'requests': _requests(ia), 'providers': _provider_time(pkg),
+            'rework': _rework(pkg), 'unconfirmed_origin': _unconfirmed_origin(pkg), 'advice_prompt': au_report.ADVICE_PROMPT}
+
+
+def _rework(pkg):
+    """Tasks of all types that the person sent back or took over, after the label checks passed."""
+    counts = _get(pkg, 'domain_slices', 'all', 'sent_back') or {}
+    n, d = _get(counts, 'n'), _get(counts, 'd')
+    if pkg.get('drift') or _get(pkg, 'labelling_check', 'passed') is not True or not _whole(n, d) or not 0 <= n <= d or not d:
+        return None
+    return {'sent_back': n, 'tasks': d}
+
+
+def _unconfirmed_origin(pkg):
+    """Why Output has no number: some agent time has no known author and «done» messages stayed without a task."""
+    current = _current_activity(pkg)
+    tasks = current.get('all_tasks_v1')
+    if not tasks or tasks['claimed_tasks'] or not tasks['unresolved_claims']:
+        return None
+    if not _get(current, 'agent_activity_v2', 'activity', 'origin_unknown_minutes'):
+        return None
+    return {'paseo_left_out': pkg.get('_paseo_left_out') is True}
+
+
+def page_counts(pkg):
+    """The figures the Short page states, in its own words, for the chat. A figure the page cannot use is empty here too."""
+    try:
+        figures = short_input(pkg)
+        _kit_build()
+        import data
+        import short_view
+        doc = data.parse(figures)
+        fx = short_view.facts(doc)
+        limited = short_view.case_of(doc, fx, short_view.readings(doc)[0]) == 'limited'
+    except Exception:          # the page cannot be built from this package, so the chat states no figure from it
+        return {'rework': '', 'proof': None, 'why': ''}
+    proof = fx['done_evidence']
+    return {'rework': '' if limited else short_view.rework_line(fx['rework']),     # a page with too few chats gives no share
+            'proof': proof, 'why': short_view.why_line(proof)}
 
 
 def _window_dates(pkg):
@@ -576,7 +614,7 @@ def _provider_time(pkg):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = '7cf0a38811e024aee5c8811cb95bc94c3fef443a'
+KIT_SHA = '0ee92f629b0c408085c9afbd822b448687b17649'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
@@ -709,7 +747,7 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
             'You confirmed your results file is in your 8Hats account → Reports; nothing more will be sent.' if upload_status == 'confirmed-in-reports' else
             'This run has no verified 8Hats receipt link. Open your 8Hats account → Reports to check whether the result arrived before uploading again.' if upload_status == 'unverified-receipt' else
             'Review the file with your AI agent before you approve the upload. You can also keep this report local.')
-    # Keep empty/setup and scan-only explanations. File counts and failure reasons stay in local diagnostics.
+    # Keep empty/setup and scan-only explanations. Failure details stay in local diagnostics.
     explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') == [au_report.SCAN_ONLY_REASON])
     status = au_report.scan_banner(pkg) if explain and not example else ''
     data = short_input(pkg, example=example, brand=brand)

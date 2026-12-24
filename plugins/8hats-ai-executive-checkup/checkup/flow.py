@@ -485,7 +485,8 @@ def paseo_client_zone(home):
     try:
         if folder.is_symlink() or Path(home, '.paseo').is_symlink() or not folder.is_dir():
             return None
-        files = sorted(folder.glob('*.json'))[:PASEO_MAX_FILES]
+        files = [] if sources.excluded(folder) else [
+            f for f in sorted(folder.glob('*.json')) if not sources.excluded(f)][:PASEO_MAX_FILES]
     except OSError:
         return None
     counts = {}
@@ -528,11 +529,11 @@ GIT_DAYS = 60
 def _recorded_workdirs(home, limit=40):
     """Folders the person's assistant sessions recorded as their working folder (Claude Code `cwd`, Codex
     `session_meta.payload.cwd`), newest sessions first; never this process's own folder."""
-    home = Path(home)
     files = []
-    for pattern in ('.claude/projects/*/*.jsonl', '.codex/sessions/*/*/*/*.jsonl'):
+    for provider in ('claude', 'codex'):      # only the history folders the person confirmed (history_sources.selected)
         try:
-            files += [f for f in home.glob(pattern) if f.is_file() and not f.is_symlink()]
+            files += [f for f in map(Path, d.log_files(home, provider))
+                      if f.parent.name != 'subagents' and f.is_file() and not f.is_symlink()]
         except OSError:
             pass
     try:
@@ -946,6 +947,7 @@ def collect(a, keep_text=True, *, scan_index=None, progress=None):
     info = {'agent': choose_agent(sessions, a.agent), 'sdk_sessions': stats.get('sdk_sessions', 0),
             'history_warning': HISTORY_PARTIAL if unreadable else None,
             'history_errors': sorted(stats.get('history_errors', ())),
+            'automated_left_out': stats.get('automated_files', 0),
             'dropped_lines': stats.get('dropped_lines', 0), 'scan_days': days,
             'clock_skew': bool(stats.get('clock_skew')), 'setup_only': setup_only,
             # absorbed anomalies are counts in our files; only a whole lost store is loss (scan_loss)
@@ -1264,6 +1266,8 @@ def cmd_preview(a, work):
         pv.update(tz_source=info['tz_source'], tz_certainty=info['tz_certainty'], host_zone=info['host_zone'])
     if info.get('setup_only'):
         pv['setup_only'] = True
+    if not pv['sessions'] and info.get('automated_left_out'):
+        pv['automated_left_out'] = info['automated_left_out']
     if 'empty_window' in info:
         pv.update(empty_window=info['empty_window'], incomplete_coverage=info['incomplete_coverage'])
     limit = _label_item_limit()
@@ -1532,6 +1536,10 @@ def cmd_prepare(a):
              'calibration': {'files': list(CAL_FILES[:len(cal_keys)]), 'keys': cal_keys} if cal_keys else None}
     if info.get('paseo_used'):
         state['interface'] = 'paseo'
+    if not sessions and info.get('automated_left_out'):
+        state['automated_left_out'] = info['automated_left_out']
+    if _paseo_left_out(a.home):
+        state['paseo_left_out'] = True
     if info.get('tz_source'):
         state.update(tz_source=info['tz_source'], tz_certainty=info['tz_certainty'])
     if 'activity_review' in info:
@@ -2108,6 +2116,9 @@ def cmd_report(a):
             pkg['chosen_metric_text'] = old['chosen_metric_text']
     request = state.get('request', {})
     pkg.update(request)
+    for key in ('automated_left_out', 'paseo_left_out'):     # for the local report and chat only; never in the upload
+        if state.get(key):
+            pkg['_' + key] = state[key]
     reasons = []
     if state.get('setup_only'):
         reasons.append('No AI sessions were found. This report records your setup.')
@@ -2386,6 +2397,18 @@ def report_ready(path, opened, signs=False, teaser=None):
     return (out + '\n' + teaser) if teaser else out
 
 
+def _paseo_left_out(home):
+    """True when this computer has a Paseo history folder that the confirmed history folders do not include."""
+    if sources.CURRENT.get() is None:
+        return False
+    folders = [Path(home) / '.paseo'] + ([Path(os.environ['PASEO_HOME'])] if os.environ.get('PASEO_HOME') else [])
+    try:
+        included = {p.resolve() for p in sources.selected('paseo')}
+        return any((p / 'paseo.db').is_file() and p.resolve() not in included for p in folders)
+    except OSError:
+        return False
+
+
 def cmd_open(a):
     f = Path(a.out).resolve() / 'report.html'
     if not f.exists() and getattr(a, 'restore', False):
@@ -2430,6 +2453,17 @@ def cmd_open(a):
         except Exception:
             teaser = None
     message = report_ready(f, opened, bool(pkg.get('au_signs')), teaser=teaser) if say else report_completion(f, status)
+    if say and browser and pkg.get('au_signs'):
+        try:
+            import au_report
+            advice = au_report.advice_text(pkg)
+        except Exception:
+            advice = ''
+        if pkg.get('_automated_left_out'):
+            import au_report
+            advice = '\n'.join(x for x in (au_report.no_chat_note(pkg), advice) if x)
+        if advice:
+            message += '\n\n' + advice
     if not browser:
         if pkg.get('au_signs'):
             import au_report
@@ -2958,7 +2992,7 @@ def cmd_share_check(a):
             categories = au_share.SHARE4_CATEGORIES['en']
             consent = [p for p in au_share.SHARE4_CONSENT['en']
                        if p not in (au_share.SHARE4_BINDING, au_share.SHARE4_BINDING_NOTE)]
-            summary = '\n\n'.join(('\n'.join(intro), categories, *consent, au_share.SHARE4_OPEN['en']))
+            summary = '\n\n'.join(('\n'.join(au_share.short_contents(obj)), '\n'.join(intro), categories, *consent, au_share.SHARE4_OPEN['en']))
             summary += '\n\n' + au_share.preview_summary(obj, lang='en')
             size, open_label = 'Size', 'Open the file'
         else:

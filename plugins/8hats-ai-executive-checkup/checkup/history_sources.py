@@ -198,8 +198,15 @@ def edit(doc, action, paths):
             continue
         if action == 'exclude':
             before = len(doc['rows'])
-            doc['rows'] = [r for r in doc['rows'] if folder not in (Path(r['path']), Path(r['root']))]
-            if len(doc['rows']) == before:
+            doc['rows'] = [r for r in doc['rows'] if folder != Path(r['root'])
+                           and folder not in (Path(r['path']), *Path(r['path']).parents)]
+            # A folder inside a chosen history folder stays closed too: the readers skip it on their way down.
+            inside = any(r['status'] == 'available'
+                         and Path(r['path']) in folder.parents for r in doc['rows'])
+            if inside:
+                if str(folder) not in doc.setdefault('excluded', []):
+                    doc['excluded'].append(str(folder))
+            elif len(doc['rows']) == before:
                 _issue(doc, folder, reason='no matching folder to exclude')
             continue
         doc['rows'] = [r for r in doc['rows'] if r['status'] == 'available' or r['path'] not in (raw, str(folder))]
@@ -211,6 +218,8 @@ def edit(doc, action, paths):
                 found |= _add(doc, provider, folder, explicit=True)
         if not found:
             _issue(doc, folder, reason='unrecognized history format')
+        elif 'excluded' in doc:      # added again: open it again
+            doc['excluded'] = [p for p in doc['excluded'] if folder not in (Path(p), *Path(p).parents)]
 
 
 def question(doc):
@@ -225,6 +234,9 @@ def question(doc):
             # Escape controls, including newlines, in untrusted local filenames.
             path = ''.join(c if c.isprintable() else ascii(c)[1:-1] for c in r['path'])
             lines.append(f"• {NAMES[r['provider']]} — {path} ({r['status']})")
+    if doc.get('excluded'):
+        lines.append('Not read, as you asked')
+        lines += ['• ' + ''.join(c if c.isprintable() else ascii(c)[1:-1] for c in p) for p in doc['excluded']]
     if doc['limited']:
         lines.append('I could only check some nearby folders.')
     lines += ['You can add or exclude folders by sending their paths here, one per line.',
@@ -257,6 +269,32 @@ def selected(provider, errors=None):
             if errors is not None:
                 errors.append(provider)
     return paths
+
+
+def excluded(path):
+    """The person left this folder, or one above it, out, although a folder higher up is read."""
+    doc = CURRENT.get()
+    closed = doc.get('excluded') if doc is not None else None
+    if not closed:
+        return False
+    names = {os.path.normpath(path), os.path.realpath(path)}
+    return any(name == folder or name.startswith(folder.rstrip(os.sep) + os.sep) for name in names for folder in closed)
+
+
+def may_read(path, provider):
+    """Whether the confirmed list lets us read this file or folder of a history tree."""
+    if CURRENT.get() is None:
+        return True
+    real = Path(os.path.realpath(path))
+    return not excluded(path) and any(root == real or root in real.parents for root in selected(provider))
+
+
+def readable(files, provider):
+    """The listed files whose real place lies in a folder the person confirmed and in none they left out."""
+    if CURRENT.get() is None:
+        return files
+    roots = set(selected(provider))
+    return [f for f in files if not excluded(f) and roots.intersection((real := Path(os.path.realpath(f)), *real.parents))]
 
 
 def link(path):

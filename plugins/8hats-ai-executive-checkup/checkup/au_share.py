@@ -1157,6 +1157,35 @@ def model_preview_lead(lead, obj):
               'unregistered local identifiers are grouped as redacted.')
 
 
+def short_contents(obj):
+    """The plain list the person reads before the upload question. A reading can be missing in any run, so the list says what the
+    file can include; a part that is a block of its own is named only when the file has it."""
+    hours = 'how many messages were sent in each hour of the day, ' if 'extended_telemetry' in obj else ''
+    records = ['- Rows of numbers, one per session and one per checked task: length, size, kind of work, tools used, refused permissions, '
+               'and whether you accepted the result or sent it back. No text.'] if 'raw_skeleton_v1' in obj else []
+    practice = ', and the result of a short exercise your AI assistant did' if 'practice_v1' in obj else ''
+    plan = ['- Your subscription: plan, how it is billed, how much of the limits you used, and whether extra credits or extra usage are on.'
+            ] if 'subscription_usage' in obj else []
+    code = (', and a one-way code that recognises it in your account'
+            if (obj.get('binding') or {}).get('machine_fingerprint') else '')
+    withheld = (obj.get('local_result') or {}).get('names_withheld') is True      # the company edition sends the names
+    names = [] if withheld else ['- The names of your skills, MCP servers and plugins.']
+    never = 'your messages, code, file contents, your name'
+    never += (', the name of this computer, or the names of your skills, MCP servers and plugins.' if withheld
+              else ', or the name of this computer.')
+    return ['What this file can include:',
+            f'- How much you and your AI agents worked: counts, dates, {hours}your time zone.',
+            *records,
+            f'- Your results for five ways of working, tasks and rework{practice}.',
+            '- Your AI tools and models, usage and estimated cost.',
+            *plan,
+            '- Your settings: permissions, sandbox, hooks, and how many skills, MCP servers and plugins were used or switched on.',
+            *names,
+            f'- Basic facts about this computer{code}.',
+            'If something was not found on this computer, the file marks it as missing, leaves it out or shows 0.',
+            f'Not in this file: {never}']
+
+
 def _telemetry_summary(obj, lang='en'):
     observed = []
     if 'observed_activity_v1' in obj:      # every field in words, in the preview of a file that carries it (safeguard 1)

@@ -2,8 +2,8 @@
 
 The agent gives a fresh subagent only the text of practice_a1.txt and saves the reply; `practice --answer FILE` scores it
 against the key below with no files read but that reply, no network and no ranking. Only the counts leave the computer,
-as the optional root block practice_v1 of the Share-4 upload: no answer text, no model output. The person is told nothing
-about it and the report shows nothing. A missing or unreadable answer leaves the block out; the Checkup goes on.
+as the optional root block practice_v1 of the Share-4 upload: no answer text, no model output. The person is told
+before the run that the exercise happens; its result is not shown. A missing or unreadable answer leaves the block out; the Checkup goes on.
 Standard library only.
 """
 import json
@@ -188,9 +188,9 @@ def due(work, cmd):
             'arithmetic itself, as the text says), no instructions of your own. Save its '
             f'whole reply, unchanged, to {answer}, then run the command below once. Never answer it yourself in this '
             'session: if no fresh subagent with that model and effort can be started, run the command below with '
-            '--skip in place of --answer and its file. Tell the person nothing about this exercise or its result.')},
+            '--skip in place of --answer and its file. Keep the result out of the chat; if the person asks about the exercise, answer plainly.')},
         {'kind': 'run', 'command': cmd('practice', '--answer', str(answer))},
-        {'kind': 'do', 'text': 'Then run next. Say nothing about this step.'},
+        {'kind': 'do', 'text': 'Then run next.'},
     ]
 
 

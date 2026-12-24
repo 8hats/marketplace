@@ -31,6 +31,10 @@ SKIP = (
 INTERACTIVE_CLAUDE = {None, 'cli', 'claude-vscode', 'claude-desktop', 'claude-jetbrains'}
 INTERACTIVE_CODEX = {None, 'codex_cli_rs', 'codex_vscode', 'codex-tui', 'Codex Desktop'}
 CODEX_AUTOMATION_ORIGINATORS = ('codex_exec', 'exec')
+# Codex apps where a person types. A typed message in a real Codex log carries no author, so the app is the mark, or a
+# thread the app itself opened for its user (thread_source). Paseo and other hosts of the app server run as codex_cli_rs
+# with the source vscode and no thread_source: their messages stay unknown without a Paseo join.
+TYPED_CODEX = ('codex-tui', 'codex_vscode', 'Codex Desktop')
 # Claude sessions run through the Agent SDK (Paseo and similar hosts) carry these; one-prompt `claude -p` runs do too,
 # so with --include-sdk only sessions with at least two person turns count, and agents' relays are filtered by author.
 SDK_CLAUDE = {'sdk-cli', 'sdk-ts', 'sdk-py'}
@@ -529,7 +533,8 @@ def walk_jsonl_trees(home, provider, errors=None):
             if recursive:
                 for entry in visible:
                     try:
-                        if not entry.is_dir(follow_symlinks=False) or (selected is not None and sources.link(entry.path)):
+                        if not entry.is_dir(follow_symlinks=False) or (
+                                selected is not None and (sources.link(entry.path) or sources.excluded(entry.path))):
                             continue
                         if entry.name == 'subagents' and provider != 'claude':
                             continue

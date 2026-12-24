@@ -41,17 +41,17 @@ class Profile:
 
 def agent_paths(home):
     if isinstance(home, Profile):
-        from history_sources import link
+        from history_sources import excluded, link
     else:
-        link = os.path.islink
+        link, excluded = os.path.islink, lambda path: False
     base = db_path(home).parent / 'agents'
-    if link(base):
+    if link(base) or excluded(base):
         return
     for group in base.glob('*'):
-        if link(group):
+        if link(group) or excluded(group):
             continue
         for path in group.glob('*.json'):
-            if not link(path) and path.is_file():
+            if not link(path) and not excluded(path) and path.is_file():
                 yield path
 
 
