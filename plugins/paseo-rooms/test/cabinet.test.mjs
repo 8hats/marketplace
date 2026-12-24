@@ -34,3 +34,14 @@ test('ordinary plugin keeps custom servers', async t => {
   start(t, root, room);
   await allPoll(room, agents);
 });
+
+test('Cabinet transport rejects a different destination even if a caller requests redirects', async () => {
+  const { Seats } = await import('../server/seats.mjs');
+  const sent = [];
+  const seats = new Seats({ cabinet: true, fetchFn: (url, init) => sent.push([url, init.redirect]) });
+  for (const url of [origin + '.invalid/room', 'http://app.agentscoworking.com/', origin + '@example.invalid/']) {
+    assert.throws(() => seats.fetchFn(url, { redirect: 'follow' }), { code: 'central_origin_mismatch' });
+  }
+  seats.fetchFn(origin + '/api/v1/agent/exchange', { redirect: 'follow' });
+  assert.deepEqual(sent, [[origin + '/api/v1/agent/exchange', 'error']]);
+});

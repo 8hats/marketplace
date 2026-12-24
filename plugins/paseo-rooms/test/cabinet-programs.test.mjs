@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { PaseoCli } from '../server/paseo-cli.mjs';
@@ -70,4 +70,34 @@ test('Cabinet refuses generated scripts below shared or repository folders', asy
   assert.throws(() => start(t, root, room, { cabinet: true }), { code: 'unsafe_runtime' });
   const shared = scratch(t);
   assert.throws(() => start(t, shared, room, { cabinet: true }), { code: 'unsafe_runtime' });
+});
+
+test('Cabinet refuses an altered or shared shim when the provider asks for its command', async t => {
+  const { root, room } = await setup(t, { origin: 'https://app.agentscoworking.com', cabinetStorage: true });
+  const plugin = start(t, root, room, { cabinet: true });
+  await allPoll(room, ['agent-a']);
+  const { args: [file] } = await shimSettings(plugin, 'agent-a');
+  chmodSync(file, 0o660);
+  assert.equal(await shimSettings(plugin, 'agent-a'), undefined);
+  chmodSync(file, 0o600);
+  writeFileSync(file, 'changed');
+  assert.equal(await shimSettings(plugin, 'agent-a'), undefined);
+});
+
+test('Cabinet launches a fixed npm entry with system Node even when PATH and daemon entry point elsewhere', t => {
+  const root = scratch(t), script = '/usr/lib/node_modules/@getpaseo/cli/bin/paseo';
+  mkdirSync(path.join(root, 'runtime'), { recursive: true });
+  const original = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (name, options) => {
+    if (name.startsWith('/usr/lib/node_modules')) {
+      if (name.endsWith('/.git')) return undefined;
+      return { uid: 0, mode: 0o755, isDirectory: () => name !== script, isFile: () => name === script };
+    }
+    return original(name, options);
+  });
+  const env = { PATH: root, PASEO_HOME: root, PASEO_CLI: script };
+  const cli = PaseoCli.find({ root, cabinet: true, entry: path.join(root, 'daemon.js'), env });
+  assert.match(cli.command[0], /^\/usr\/(local\/)?bin\/node$/);
+  assert.equal(cli.command.at(-1), script);
+  assert.equal(cli.env.PATH, '/dev/null');
 });
