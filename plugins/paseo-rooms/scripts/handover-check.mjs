@@ -10,6 +10,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ThrowawayDaemon } from '../test-support/daemon.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
+import { checkRecovery, isReminder, notices } from '../test-support/handover-check.mjs';
 import { leases, readRecord, until } from '../test-support/storage.mjs';
 
 const daemon = new ThrowawayDaemon(), { work, root, paseo } = daemon;
@@ -57,7 +58,7 @@ async function turn(action, name) {
     return until(() => of('read')[before], 'the answer', 30000);
   };
 }
-/** Posts during a turn, so that the agent reads it in that turn. Its wake is then withdrawn. */
+/** Posts during a turn, so that the agent reads it in that turn. Its queued wake may start before it can be withdrawn. */
 async function arrive(...texts) {
   const posted = texts.map(text => room.post('postMessage', text)), since = room.requests.length;
   await until(() => room.requests.slice(since).some(item => item.route === '/events' && item.after === room.lastSeq), 'the poll', 30000);
@@ -108,20 +109,18 @@ try {
   assert.ok(answers.every(item => item.repeats === 0));
   step({ step: 'six messages of 8,000 characters', answers: answers.map(item => ({ texts: short(item.texts), remaining: item.remaining })), listed: 0 });
 
-  // Each of these loses a message that the room was told is received. One reminder brings it back, without anyone's help.
-  const reminders = () => of('turn started').filter(item => item.text.includes('[Paseo Rooms] Reminder: '));
-  const reminded = async (what, text, before, more = {}) => {
-    await until(() => of('read').length > before.read, `the reminder: ${what}`, 60000);
-    answer = of('read')[before.read];
-    assert.deepEqual([answer.texts, answer.repeats], [[text], 1], what);
+  // The queued notice can still start a turn if withdrawal was too late. Otherwise a reminder does it.
+  const recovered = async (what, text, before, more = {}) => {
+    const sinceLoss = () => events().slice(before);
+    await until(() => sinceLoss().some(item => item.event === 'read'), `the repeated read: ${what}`, 60000);
     await cleared(what);
     await idle();
     await quiet();
-    assert.deepEqual([reminders().length, of('read').length], [before.reminders + 1, before.read + 1], `${what}: exactly one reminder`);
-    step({ step: what, ...more, reminder: reminders().at(-1).text, repeated: answer.texts, listedAfter: 0 });
+    const recovery = checkRecovery(sinceLoss(), text, what);
+    assert.deepEqual(ids(), [], `${what}: still clear after quiet time`);
+    step({ step: what, ...more, ...recovery, listedAfter: 0 });
   };
-  const counted = () => ({ read: of('read').length, reminders: reminders().length });
-  // Without a reminder the next turn repeats it.
+  // Without a notice the next turn repeats it.
   const again = async (what, id, text, more = {}) => {
     assert.deepEqual(ids(), [id], `${what}: still listed`);
     read = await turn('read', `after-${what}`);
@@ -140,15 +139,15 @@ try {
     return id;
   };
 
-  let id = await lost('cancelled'), seen = counted();
+  let id = await lost('cancelled'), seen = events().length;
   assert.deepEqual(ids(), [id], 'listed while the turn runs');
   await paseo('stop', agentId);
-  await reminded('cancelled', 'lost: cancelled', seen);
+  await recovered('cancelled', 'lost: cancelled', seen);
 
   await lost('no-text', 'lose');
-  seen = counted();
+  seen = events().length;
   release('no-text');
-  await reminded('no-text', 'lost: no-text', seen);
+  await recovered('no-text', 'lost: no-text', seen);
 
   // Killed during the turn. The turn then completes, and the next process sees its end.
   id = await lost('plugin-killed');
@@ -173,10 +172,10 @@ try {
   await idle();
   starts = await started();
   assert.deepEqual(ids(), [id], 'the list outlives the turn');
-  seen = counted();
+  seen = events().length;
   await paseo('plugin', 'enable', 'paseo-rooms');
   await until(async () => await started() > starts, 'the next plugin', 30000);
-  await reminded('end-not-seen', 'lost: end-not-seen', seen, { killed: pid });
+  await recovered('end-not-seen', 'lost: end-not-seen', seen, { killed: pid });
 
   // The whole daemon is killed during the turn.
   id = await lost('daemon-killed');
@@ -187,12 +186,13 @@ try {
   assert.ok(family.includes(leases(root, [agentId])[agentId]), 'the plugin belongs to this daemon');
   for (const member of family) try { process.kill(member, 'SIGKILL'); } catch { /* Ended with its parent. */ }
   assert.deepEqual(ids(), [id], 'the list outlives the daemon');
-  seen = counted();
+  seen = events().length;
   await paseo('daemon', 'start');
   await until(async () => await started() > 0, 'the plugin after the daemon start', 60000);
-  await reminded('daemon-killed', 'lost: daemon-killed', seen, { killed: family.length });
+  await recovered('daemon-killed', 'lost: daemon-killed', seen, { killed: family.length });
 
   // Gone before it was read: told once, kept, and given when it can be read again.
+  const beforeGone = events().length;
   read = await turn('read', 'gone');
   const hidden = room.post('postMessage', 'hidden for a while');
   room.gone.add(hidden);
@@ -202,7 +202,7 @@ try {
   release('gone');
   await idle();
   await quiet();
-  assert.equal(reminders().length, seen.reminders + 1, 'no reminder for what nobody can read');
+  assert.equal(notices(events().slice(beforeGone)).length, 0, 'no notice for what nobody can read');
   assert.deepEqual(listed().map(item => [item.id, item.unavailable]), [[hidden, 'not_found']]);
   const { text: status } = await rooms(['status', agentId]);
   assert.match(status, /content not received: 1/);
@@ -210,11 +210,13 @@ try {
   await again('gone', hidden, 'hidden for a while', { status });
 
   evidence.log = (await pluginLog()).split('\n');
+  evidence.reminderSeen = events().some(isReminder);
   evidence.result = 'pass';
 } catch (error) {
   evidence.result = 'fail';
   evidence.error = String(error?.stack ?? error);
   evidence.events = events();
+  evidence.reminderSeen = evidence.events.some(isReminder);
   try { evidence.listed = listed(); } catch { /* Not connected yet. */ }
   evidence.log = await pluginLog().catch(() => null);
   process.exitCode = 1;
@@ -223,5 +225,5 @@ try {
   room.close();
   evidence.finished = new Date().toISOString();
   if (process.argv[2]) writeFileSync(process.argv[2], `${JSON.stringify(evidence, null, 2)}\n`);
-  console.log(JSON.stringify({ result: evidence.result, error: evidence.error, cleanup: evidence.cleanup }, null, 2));
+  console.log(JSON.stringify({ result: evidence.result, reminderSeen: evidence.reminderSeen, error: evidence.error, cleanup: evidence.cleanup }, null, 2));
 }
