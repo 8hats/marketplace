@@ -248,23 +248,23 @@ def dialogs(a):
 '''+REST
 REST=f'''<dialog id="response" aria-labelledby="rt"><div class="dh"><h2 id="rt">Feedback to 8Hats Lab</h2><button class="ghost" data-close>Close</button></div><p>Copy your note and paste it into Feedback in your 8Hats Lab account. Nothing is sent until you press Send there.</p><label for="draft">Your note</label><textarea id="draft" maxlength="1800"></textarea><div class="tr"><button class="btn" id="copydraft">Copy note</button><a class="ghost" href="{FB}" target="_blank" rel="noopener noreferrer">Open Feedback ↗</a></div><p id="draftstatus" role="status"></p></dialog>
 <dialog id="fallback"><h2>Copy this prompt</h2><textarea readonly></textarea><button class="ghost" data-close>Close</button></dialog>'''
-# Priority order is also the deterministic tie-break for the most frequent cause.
+# The order is the tie-break, the same as in main_problem.CAUSES, so this line never names another cause than the headline.
 REWORK_CAUSES = (
-    ('missing_verification', 'missing verification', 5),
-    ('wrong_context', 'missing context', 6),
-    ('misunderstood_goal', 'unclear goal', 2),
-    ('hallucinated_fact', 'unverified facts', 4),
-    ('wrong_tone_format', 'wrong tone or format', 6),
-    ('tool_or_env_error', 'tool or setup error', 3),
+    ('wrong_context', 'missing context'),
+    ('misunderstood_goal', 'unclear goal'),
+    ('missing_verification', 'missing verification'),
+    ('hallucinated_fact', 'unverified facts'),
+    ('wrong_tone_format', 'wrong tone or format'),
+    ('tool_or_env_error', 'tool or setup error'),
 )
 
 
 def top_rework_cause(profile):
     if not profile or not profile['classified_sent_back']:
         return None
-    key, label, tip = max(REWORK_CAUSES, key=lambda row: profile['causes'][row[0]]['count'])
+    key, label = max(REWORK_CAUSES, key=lambda row: profile['causes'][row[0]]['count'])
     count = profile['causes'][key]['count']
-    return (label, count, tip) if count > 0 else None
+    return (label, count) if count >= 2 else None       # one case is never a pattern
 
 
 def deck_insight(streams, profile, cause):
@@ -274,7 +274,7 @@ def deck_insight(streams, profile, cause):
     if streams:
         parts.append(f'Detected {f(streams)} {pl(streams, "work stream")}')
     if cause:
-        label, count, _ = cause
+        label, count = cause
         summary = f'top rework cause: {label} ({f(count)} {pl(count, "time")})'
         parts.append(summary if streams else summary.capitalize())
         loops = sum(profile['loop_depth'][key]['tasks'] for key in ('d2', 'd3plus'))
@@ -324,7 +324,8 @@ def local_card(a):
         done = business_done(a)
         if done:
             numbers.append([f(done[0]), pl(done[0], 'business job'), 'AI marked done'])
-    elif tasks is not None and tasks['coverage'] == 'complete' and not a['partial']:      # all types of work, never labelled business
+    elif (tasks is not None and tasks['coverage'] == 'complete' and not a['partial']      # all types of work, never labelled business
+          and not any(((a.get('short_page_v1') or {}).get('limits') or {}).values())):    # a count the page marks as uncertain is never shared
         numbers.append([f(tasks['claimed_tasks']), pl(tasks['claimed_tasks'], 'task'), 'AI marked done'])
     if not numbers:
         return None

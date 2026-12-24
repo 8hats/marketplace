@@ -2219,6 +2219,11 @@ def cmd_report(a):
     if PROJECT_ACTIVITY and 'activity_review' in state:
         import activity_projection
         detail = activity_projection.attach(pkg, state, labels if check['passed'] and not drift else {})
+        # The local page keeps a counted answer that the upload leaves out: usable labels that missed the check.
+        usable = labels if activity_projection.label_state(check, drift) != 'unusable' else {}
+        page_blocks = activity_projection.local_readings(state, usable)
+        if page_blocks is not None:
+            pkg['_page_readings'] = page_blocks
         if check['passed'] and not drift and (cal is None or cal.get('passed')) and state.get('quality_marks_v1'):
             import quality_changes
             try:

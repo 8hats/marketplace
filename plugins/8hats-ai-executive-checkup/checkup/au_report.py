@@ -881,10 +881,6 @@ def _audit_number(row, key):
     return 0
 
 
-ADVICE_PROMPT = ('Add this rule to your standing instructions. Show me the exact change and ask me before you edit any file. '
-                 'The rule: ' + RULES['finished'][1])
-
-
 def page_counts(pkg):
     """The figures of the local page, so that the chat states the same ones. None where the edition has no such page."""
     try:
@@ -894,12 +890,25 @@ def page_counts(pkg):
     return basic_report_data.page_counts(pkg)
 
 
+def rework_said(pkg, counts):
+    """(the count, the line on own rewrites) for the chat. The company chat keeps its count and words of 7.26.4: only a full, checked
+    count of the uploaded reading, and no second line."""
+    if not SCORES_IN_CHAT:
+        return counts['rework'], counts['own']
+    counts = page_counts({k: v for k, v in pkg.items() if k not in ('_page_readings', 'benchmark_daily')})          # a sample does not change its count
+    return '' if counts['limits'] else counts['rework'], ''
+
+
 def advice_text(pkg):
-    """The recommended rule in the chat: the same prompt and the same line as on the local page."""
+    """The one piece of advice in the chat: the same problem, line and prompt as on the local page."""
     counts = page_counts(pkg)
     if counts is None:
         return ''
-    return '\n'.join(x for x in ('One thing to try. Copy this prompt to your AI agent:', ADVICE_PROMPT, counts['why']) if x)
+    advice = counts['advice']
+    # The page has the finding as its headline. The chat says it beside the number.
+    more = advice['headline']['text'] if advice['headline'] else '' if advice['named'] else advice['say']
+    why = ' '.join(x for x in (counts['why'], more) if x)
+    return '\n'.join((advice['heading'], *(x for x in (why, counts.get('warning'), counts['check']) if x), advice['how'], '', advice['prompt'], '', 'What you get: ' + advice['benefit']))
 
 
 def no_chat_note(pkg):
@@ -917,8 +926,11 @@ def no_chat_note(pkg):
     return ' '.join(note)
 
 
-def chat_summary(pkg):
-    """Summarize the short report using only fixed copy and aggregate numbers."""
+SCORES_IN_CHAT = False   # with the local Short page the chat gives the page's readings; the company build keeps its scores
+
+
+def _sign_lines(pkg):
+    """The five signs with their scores (AU and company chats), and the sign to work on first."""
     from au_run import ASK_SELF_RATINGS
 
     local = pkg.get('au_signs') or {}
@@ -936,6 +948,13 @@ def chat_summary(pkg):
         if row['kind'] in ('point', 'range'):
             reading, _ = _reading(row, None, confident)
         lines.append(f'{name}: {reading}')
+    return lines, lead
+
+
+def chat_summary(pkg):
+    """Summarize the short report using only fixed copy and aggregate numbers."""
+    counts = page_counts(pkg)
+    lines, lead = _sign_lines(pkg) if counts is None or SCORES_IN_CHAT else (list(counts['readings']), None)
     advice = advice_text(pkg)
     if pkg.get('scan_reasons'):
         setup_only = pkg['scan_reasons'] == [SETUP_ONLY_REASON] and (pkg.get('counts') or {}).get('sessions') == 0
@@ -956,11 +975,12 @@ def chat_summary(pkg):
     summary = audit.get('summary') or {}
     eligible = _audit_number(summary, 'eligible_tasks')
     details = []
-    counts = page_counts(pkg)
     if counts is not None:
         eligible = 0                        # rework has one count and one name: the page's
-        if counts['rework']:
-            details.append(counts['rework'])
+        rework, _ = rework_said(pkg, counts)
+        by_task = ' sent back or taken over' in rework               # a count of messages is a sentence of its own, in the last lines
+        if by_task and rework.split(' tasks')[0] not in counts['why']:       # said once, beside the advice
+            details.append(rework)
     if eligible:
         details.append(f"{_audit_number(summary, 'tasks_with_rework'):g} of {eligible:g} tasks needed rework")
     if details:
@@ -991,16 +1011,25 @@ def detailed_report_teaser(pkg):
             return n, d
         return None
 
-    findings = []
+    findings, most, limits = [], 2, ''        # limits: what is said below the figures
     counts = page_counts(pkg)
     sb = _measured('sent_back')
     if counts is not None:                  # the same figures as the local page, or none
-        if counts['rework']:
-            findings.append(counts['rework'])
+        rework, own = rework_said(pkg, counts)
+        by_task = ' sent back or taken over' in rework
+        if by_task:
+            findings.append(rework.removesuffix(' in the history we could read'))
+        said = f'{rework}.' if rework and not by_task else ''
+        limits = ''.join('\n' + x for x in (said, own, counts['limits']) if x)       # each said once, on its own line
         proof = counts['proof']
         if proof and proof['without_evidence']:
             n, m = proof['without_evidence'], proof['messages']
             findings.append(f'{n:,} of {m:,} “done” {_noun(m, "message")} with no proof')
+        advice = counts['advice']
+        if advice['id'] in ('finish', 'stops'):         # the main problem comes first and pushes no other figure out
+            n, m = advice['reading']['n'], advice['reading']['total']
+            findings.insert(0, f"{n:,} of {m:,} {advice['counts']}")
+            most = 3
     elif sb is not None:
         if sb[0] > 0:
             n = sb[0]
@@ -1030,11 +1059,12 @@ def detailed_report_teaser(pkg):
             findings.append(f"{n} eligible {'session' if n == 1 else 'sessions'} with repeated text")
 
     if findings:
-        joined = ' and '.join(findings[:2])
+        *first, last = findings[:most]
+        joined = f"{', '.join(first)} and {last}" if first else last
         return (
-            f'This run spotted {joined} — open your Detailed Report to see the exact breakdown + 7 copy-paste fixes.'
+            f'This run spotted {joined} — open your Detailed Report to see the exact breakdown + 7 copy-paste fixes.{limits}'
         )
-    return DETAILED_REPORT_TEASER_CLEAN
+    return DETAILED_REPORT_TEASER_CLEAN + limits
 
 
 def _compact_tokens(tokens):
