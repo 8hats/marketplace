@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { bind, desktop, indexFile, writeRecord } from '../test-support/cabinet-records.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { allPoll, shimSettings, start } from '../test-support/plugin.mjs';
-import { ShimClient } from '../test-support/shim.mjs';
+import { loseAnswer, ShimClient } from '../test-support/shim.mjs';
 import { saveSeat, scratch, stopBeforeRemoval } from '../test-support/storage.mjs';
 
 function fixture(t, legacy = false) {
@@ -151,6 +152,60 @@ test('a running agent rechecks the index and its own share before reading any fi
   fs.writeFileSync(safe, 'public example');
   assert.equal((await send(settings, safe, home)).sent, true);
   assert.equal(room.files[0].bytes.toString(), 'public example');
+});
+
+/** A plugin with a seat, and one more start of it. */
+async function polling(t) {
+  const { root, home, a, room, launch } = fixture(t);
+  bind(home, a);
+  await saveSeat({ root, room, agentId: 'agent-a' });
+  const restart = async () => {
+    const plugin = launch(), since = Date.now();
+    await allPoll(room, ['agent-a'], since);
+    return { plugin, settings: await shimSettings(plugin, 'agent-a') };
+  };
+  return { room, restart, ...await restart() };
+}
+const file = { name: 'ac_send_file', arguments: { filename: 'x.txt', data_base64: Buffer.from('example').toString('base64') } };
+
+test('an open shim of an earlier version sends no file after an update, and its other calls go on', async t => {
+  const { room, restart, plugin, settings } = await polling(t), [shimFile, grant] = settings.args;
+  // An earlier version did not say which file it is.
+  const source = fs.readFileSync(shimFile, 'utf8').replace(' shim: path.basename(shimFile),', '') + '// Earlier version\n';
+  const old = path.join(path.dirname(shimFile), `shim-${createHash('sha256').update(source).digest('hex')}.mjs`);
+  fs.writeFileSync(old, source, { mode: 0o600 });
+  const shim = new ShimClient({ ...settings, args: [old, grant] });
+  stopBeforeRemoval(t, () => shim.close());
+  await shim.open();
+  await plugin.cleanup();
+  const next = await restart();
+  const { error } = await shim.call(file.name, file.arguments);
+  assert.equal(error?.code, 'outdated_shim');
+  assert.match(error.message, /Open the agent again/);
+  // Another earlier version may say which file it is.
+  assert.equal((await loseAnswer(settings, file, { shim: path.basename(old) })).error?.code, 'outdated_shim');
+  assert.equal(room.requests.some(item => item.route === '/files'), false);
+  assert.deepEqual([fs.existsSync(old), next.settings], [false, settings]);
+  room.post('postMessage', 'Still arrives');
+  await allPoll(room, ['agent-a'], Date.now());
+  assert.deepEqual((await shim.call('ac_messages')).messages.map(message => message.text), ['Still arrives']);
+  assert.equal((await shim.call('ac_message', { text: 'Still sent' })).sent, true);
+  assert.ok((await shim.tools()).length > 0);
+  const current = new ShimClient(next.settings);
+  stopBeforeRemoval(t, () => current.close());
+  await current.open();
+  assert.equal((await current.call(file.name, file.arguments)).isError, undefined);
+  assert.equal(room.files.length, 1);
+});
+
+test('an earlier shim that repeats a file sent before the update gets the saved answer', async t => {
+  const { room, restart, plugin, settings } = await polling(t);
+  const sent = await loseAnswer(settings, file, { shim: path.basename(settings.args[0]) });
+  assert.equal(sent.error, undefined);
+  await plugin.cleanup();
+  await restart();
+  assert.deepEqual(await loseAnswer(settings, file), sent);
+  assert.equal(room.files.length, 1);
 });
 
 test('the appearance of a new default share invalidates an open grant for the legacy folder', async t => {

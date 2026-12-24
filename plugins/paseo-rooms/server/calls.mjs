@@ -51,10 +51,11 @@ export class Calls {
   /**
    * @param openMs longest wait for a seat that is still opening, for example after a restart.
    * @param handover keeps what the agent was given until it is proven that the agent has it.
+   * @param fileShim the name of the only shim that may send files, null if there is none. undefined: any may.
    * @param onRead called with the agent's id after it received messages or files.
    */
-  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, onRead = () => {} }) {
-    Object.assign(this, { root, seats, bindings, handover, log, openMs, onRead });
+  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, fileShim, onRead = () => {} }) {
+    Object.assign(this, { root, seats, bindings, handover, log, openMs, fileShim, onRead });
     this.names = new Set(tools.map(tool => tool.name));
   }
 
@@ -62,7 +63,7 @@ export class Calls {
    * @param caller.gone tells whether the shim has left.
    * @param caller.deliver sends the result and resolves to whether the shim passed it on.
    */
-  async run(agentId, { id, name, arguments: args = {} }, caller) {
+  async run(agentId, { id, name, arguments: args = {}, shim }, caller) {
     this.#check(agentId, name, args);
     const seat = this.seats.list().find(item => item.agentId === agentId && this.#isBound(item));
     if (!seat) throw failure('not_connected', 'This agent has no open room connection.');
@@ -70,7 +71,7 @@ export class Calls {
     const opened = seat.runtime ? null : Promise.race([seat.ready, delay(this.openMs, undefined, { ref: false })]);
     // The connector refuses a second tool while one runs. Also, the next call must see whether this
     // answer arrived. So a call ends only with its confirmation.
-    const turn = seat.calls.then(() => this.#carryOut(seat, { id, name, args }, caller, opened));
+    const turn = seat.calls.then(() => this.#carryOut(seat, { id, name, args, shim }, caller, opened));
     seat.calls = turn.catch(() => {});
     return turn;
   }
@@ -106,7 +107,7 @@ export class Calls {
     if (actual !== seat.connectionId || !this.#isBound(seat)) throw failure('connection_not_bound', 'The open room connection is not the one that this agent is bound to. Nothing was done.');
   }
 
-  async #carryOut(seat, { id, name, args }, caller, opened) {
+  async #carryOut(seat, { id, name, args, shim }, caller, opened) {
     this.#assertBound(seat);
     if (caller.gone()) return;
     const replies = new Replies(this.root, seat.agentId);
@@ -120,6 +121,11 @@ export class Calls {
       if (caller.gone()) return;
       // A plugin that stopped late may have finished this call while the seat waited for its lease.
       saved = key && replies.find(key);
+      // An earlier shim may lack a check that the current one makes before it reads a file. This prevents mistakes, not a
+      // forged request. A saved answer is still given: that file was sent before.
+      if (!saved && name === 'ac_send_file' && this.fileShim !== undefined && shim !== this.fileShim) {
+        throw failure('outdated_shim', 'The room tools were updated after this file command was given out, so this request sent nothing. Open the agent again, and send the file with the command that the description of ac_send_file names then.');
+      }
     }
     let result, events = [], reads = [], given = null, kept = Boolean(saved);
     // This needs no open seat. After a disconnect and a restart, for example, the seat does not open.

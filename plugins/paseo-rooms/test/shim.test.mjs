@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import syncFs, { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -480,6 +481,30 @@ test('a disconnect whose answer is lost is answered after a plugin reload', asyn
   assert.equal(next.error.code, 'seat_not_open');
   assert.match(next.error.message, /connection_not_watched/);
   assert.deepEqual(savedAnswers(root), []);
+});
+
+test('a start deletes the shims of earlier versions and nothing else', async t => {
+  const { root, room } = await setup(t), runtime = path.join(root, 'runtime'), name = digit => `shim-${digit.repeat(64)}.mjs`;
+  const outside = path.join(path.dirname(root), 'outside.mjs'), others = ['shim-1.mjs', `${name('a')}.tmp`, name('A'), 'wake-1.txt'];
+  for (const file of [outside, ...[name('a'), name('0'), ...others].map(item => path.join(runtime, item))]) writeFileSync(file, 'old');
+  symlinkSync(outside, path.join(runtime, name('b')));
+  mkdirSync(path.join(runtime, name('c')));
+  const connector = readdirSync(runtime).find(item => item.startsWith('cowork-mcp-'));
+  const plugin = start(t, root, room), { args: [shim] } = await shimSettings(plugin, 'agent-a');
+  assert.deepEqual(readdirSync(runtime).sort(), [...others, name('b'), name('c'), connector, path.basename(shim), 'rooms.mjs', 'owner.json'].sort());
+  assert.equal(readFileSync(outside, 'utf8'), 'old');
+});
+
+test('an old shim that cannot be deleted is named in the log and does not stop the plugin', async t => {
+  const { root, room } = await setup(t), old = path.join(root, 'runtime', `shim-${'a'.repeat(64)}.mjs`), remove = syncFs.rmSync;
+  writeFileSync(old, 'old');
+  t.mock.method(syncFs, 'rmSync', (file, options) => { if (file === old) throw Object.assign(new Error('no'), { code: 'EACCES' }); return remove(file, options); });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const plugin = start(t, root, room);
+  await allPoll(room, ['agent-a']);
+  assert.ok(plugin.lines.includes('could not delete an old shim code=EACCES'));
+  assert.ok(await shimSettings(plugin, 'agent-a'));
 });
 
 test('a link in place of the shims folder is refused at start', async t => {

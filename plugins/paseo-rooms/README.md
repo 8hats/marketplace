@@ -32,7 +32,9 @@ share folder takes precedence over the old one.
 Keep every share folder separate from every registered storage folder, including those
 kept after a change. Neither can contain the other. The plugin checks this at startup
 and checks the records again before the shell command or a room tool reads a file to send.
-An unreadable index blocks the send.
+An unreadable index blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
+After an update, a shim that is still open from before is refused (`outdated_shim`) until the agent is opened again;
+its other calls go on. This prevents mistakes, not a forged request.
 
 For package builders, `server/check-activation.mjs` is the read-only check before
 registration. Under the helper's lock, run it with the verified Node executable and
@@ -159,7 +161,7 @@ each use: if it is a link or open to others, only that agent has no room tools (
 | --- | --- |
 | `bindings.json` | Which agent holds which connection. No secrets. |
 | `seats/<sha256 of agent id>/` | The connector's own store: credential, unread events, lease. |
-| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. `owner.json` holds the command's token for the socket, a new one at each start. |
+| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. The shims of other versions are deleted then. `owner.json` holds the command's token for the socket, a new one at each start. |
 | `shims/<sha256 of agent id>/` | `grant.json`, the agent's token for the socket and its provider, and answers that did not arrive. |
 | `handover/<connection id>.json` | Ids and hashes of messages that the agent was given but may not have; see "Handover". No texts. |
 | `plugin.sock` | The socket between the plugin and the shims and the `rooms` command. |

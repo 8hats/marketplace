@@ -1,8 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { failure } from './failure.mjs';
+import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
 import { checkRuntime } from './programs.mjs';
 import { checkAgentDirectory } from './storage.mjs';
@@ -23,6 +23,20 @@ export function installShim(root, source) {
   const filename = path.join(root, 'runtime', `shim-${createHash('sha256').update(source).digest('hex')}.mjs`);
   if (readRegularFile(filename)?.toString('utf8') !== source) writeFileAtomically(filename, source);
   return filename;
+}
+
+/**
+ * Deletes the shims of other versions, so that a command which an agent kept from one does not run any more. A shim
+ * that is already running goes on.
+ */
+export function retireShims(shim, log) {
+  const directory = path.dirname(shim), report = error => log(`could not delete an old shim code=${codeOf(error)}`);
+  let entries = [];
+  try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) { report(error); }
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^shim-[a-f0-9]{64}\.mjs$/.test(entry.name) || entry.name === path.basename(shim)) continue;
+    try { rmSync(path.join(directory, entry.name), { force: true }); } catch (error) { report(error); }
+  }
 }
 
 /** The folder with an agent's token and saved answers, checked. Ask for it again before each use. */
