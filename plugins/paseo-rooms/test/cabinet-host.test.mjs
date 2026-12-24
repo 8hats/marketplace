@@ -111,3 +111,30 @@ test('unsafe installation paths disable the CLI with the original reason, withou
     assert.ok(logs[0].includes(prefix));
   }
 });
+
+test('Electron checks the physical archive even if its virtual filesystem reports a directory', () => {
+  const { options, io } = host({ base: archive, execPath: desktop, electron: true });
+  const stat = io.lstatSync, previous = process.noAsar;
+  io.lstatSync = file => {
+    if (file === archive && !process.noAsar) return { ...stat(file), isFile: () => false };
+    if (file.startsWith(archive + '/') && process.noAsar) return undefined;
+    return stat(file);
+  };
+  assert.equal(cabinetPrograms(options).script, archive + cli);
+  assert.equal(process.noAsar, previous);
+});
+
+test('the installation exception does not authorize an arbitrary shared storage path', () => {
+  const { options, files } = host();
+  const root = local + '/other/storage';
+  files.add(root + '/runtime/placeholder');
+  assert.throws(() => checkRuntime(root, options), /other.*chmod g-w/);
+});
+
+test('Cabinet reports a shared parent before using the fallback, with quoted repair advice', () => {
+  const { options, files, permissions, logs } = host();
+  files.add('/usr/lib' + cli);
+  permissions.set(prefix, { gid: 555 });
+  assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
+  assert.ok(logs.some(line => line.includes("chmod g-w -- '" + prefix + "'")));
+});
