@@ -175,6 +175,8 @@ export class Rooms {
       if (hasLeft(this.#seatOf(agentId, current))) throw failure('left_by_agent', `The old agent has left the room. ${unchanged}`);
       try { this.bindings.assertCanConnect(to); }
       catch (error) { throw failure(error.code, `${error.message.slice(error.code.length + 2)} ${unchanged}`); }
+      try { this.checkTools?.(); }
+      catch (error) { throw failure(codeOf(error), `Room tools are unavailable, so the new agent could not use the connection. ${unchanged} ${error.message}`); }
       try { return { work: this.moves.start(agentId, current.connection_id, to), connection: current }; }
       catch (error) { throw failure(codeOf(error), `The plugin cannot write to its storage folder. ${unchanged}`); }
     });

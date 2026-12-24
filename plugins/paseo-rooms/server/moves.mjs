@@ -22,6 +22,8 @@ const PASSING = [408, 425, 429];
 const statusOf = error => error.diagnostic?.http_status ?? null;
 /** The room answers 401 only if it does not know the credential, or no longer. Nothing else decides about a seat. */
 const isUnknown = error => statusOf(error) === 401;
+/** This build of the plugin sends nothing to the server of the connection. */
+const isForeign = error => error.code === 'central_origin_mismatch';
 const isRefusal = error => statusOf(error) >= 400 && statusOf(error) < 500 && !PASSING.includes(statusOf(error));
 
 /** Ends a move without a change of its owner: the old agent keeps the seat. */
@@ -115,8 +117,11 @@ export class Moves {
         // The owner still waits for the command, and the room was not asked. So it is simply not done.
         const ends = error.refused || (run.fresh && !run.asked);
         if (ends && this.#giveUp(run, error)) throw error.refused ? error : failure(codeOf(error), `${NOT_SENT.includes(error.diagnostic?.category) ? 'The room service cannot be reached' : 'The move could not be prepared'}. ${STAYS}`);
-        if (run.error !== codeOf(error)) this.#report(agentId, connectionId, `has not moved to agent=${to} yet, will retry`, error);
+        const waits = isForeign(error) && !error.refused;
+        if (run.error !== codeOf(error)) this.#report(agentId, connectionId, `has not moved to agent=${to} yet, ${waits ? 'a plugin that uses its server can go on' : 'will retry'}`, error);
         run.error = codeOf(error);
+        // The room may have been asked by another build, so only that one can find out who has the seat.
+        if (waits) await new Promise(resolve => { signal.addEventListener('abort', resolve, { once: true }); });
       }
       await delay(pause, undefined, { signal }).catch(() => {});
     }
@@ -138,7 +143,11 @@ export class Moves {
     await store.acquire(connectionId);
     try {
       signal.throwIfAborted();
-      const row = await store.load(connectionId);
+      const row = await store.load(connectionId).catch(error => {
+        // Nothing was sent. Without a prepared credential nothing was sent earlier either.
+        if (isForeign(error) && !this.#prepared(run)) throw refused(error.code, `This plugin does not use the room service of this connection. ${STAYS}`);
+        throw error;
+      });
       signal.throwIfAborted();
       const client = new CentralClient({ store, origin: null, fetchFn: this.seats.fetchFn });
       const request = (route, secret, more) => client.request(route, { origin: row.origin, credential: secret, signal, ...more });
