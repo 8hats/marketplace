@@ -146,6 +146,7 @@ export class Rooms {
    */
   async #useLink(agentId, invite, name) {
     const origin = originOf(invite);
+    if (this.seats.cabinet && origin && origin !== usualServer) throw failure('other_server', `Cabinet accepts only links from ${usualServer}. The link was not used.`);
     if (origin?.startsWith('https://') && origin !== originOf(this.server)) throw failure('other_server', `This link is for another server. Links are accepted only from ${usualServer}, or, if it is set, only from the server in AC_COWORK_URL in the environment of the Paseo daemon. The link was not used.`);
     const directory = seatDirectory(this.root, agentId), { CentralClient, ConnectionStore } = this.seats.connector;
     try {

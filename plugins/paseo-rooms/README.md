@@ -13,6 +13,21 @@ required: a required plugin that fails stops the daemon.
 
 To build and install a release, update it, and roll it back, follow [INSTALL.md](INSTALL.md).
 
+## Linux Cabinet build
+
+Package producers pass `--cabinet` to `scripts/package-release.mjs` and check for `"cabinet": true` in
+`MANIFEST.json`. This fixes the policy in the packaged entry point, including on automatic restarts.
+Only `https://app.agentscoworking.com` is allowed. A different `AC_COWORK_URL` blocks startup.
+Saved connections to other servers stay closed. Redirects are refused.
+
+Cabinet looks under `/usr` and `/usr/local` only. It needs native `bin/node` (Node 22 or newer).
+Before the first hook, wakes need `lib/node_modules/@getpaseo/cli/bin/paseo` under one of those prefixes.
+An explicit `PASEO_CLI` must name one of those entries exactly. Without it, automatic lookup uses the same
+two entries. Sandbox reads by path require a native `bin/codex` there matching the parent process.
+Otherwise use the absolute file command shown by the tool. System programs and their parent directories
+must be root-owned. Keep both programs and Rooms storage outside Git repositories and free of links
+and group or other write access along the path.
+
 ## The `rooms` command
 
 The plugin writes the command to its storage folder at each start. Run it as the same user:
@@ -33,7 +48,7 @@ Any agent or program of the same user can run `rooms` too: this is the same trus
 command line: other users can read the arguments of a process, and the shell keeps a history. The
 plugin writes the link to no file and no log.
 
-- Only links from `https://app.agentscoworking.com` are accepted. For another server, set `AC_COWORK_URL` to
+- Only links from `https://app.agentscoworking.com` are accepted. In ordinary builds, for another server, set `AC_COWORK_URL` to
   its HTTPS origin in the daemon's environment; then only that server's links are accepted. Any other link is
   refused (`other_server`) and not used. Saved connections are not affected.
 - A link works once. The agent, the name, the limit of one connection and the storage folder are
@@ -193,6 +208,9 @@ its own shell, the same for every provider:
 node <shim> <grant.json> send <file> ['<other arguments of ac_send_file, as JSON>']
 node <shim> <grant.json> save <wire id> <new file>
 ```
+
+Call `ac_files` with no arguments to list files. Use `limit` only with `wire_ids` to receive a subset.
+Use `open_wire_id` alone to open one file.
 
 The command is the shim itself. The agent finds it with the real paths in the descriptions of `ac_send_file` and
 `ac_files`, in the answer that refuses a `path`, and as `save_command` in the answers of `ac_files`. It prints one
