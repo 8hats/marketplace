@@ -33,6 +33,9 @@ Any agent or program of the same user can run `rooms` too: this is the same trus
 command line: other users can read the arguments of a process, and the shell keeps a history. The
 plugin writes the link to no file and no log.
 
+- Only links from `https://app.agentscoworking.com` are accepted. For another server, set `AC_COWORK_URL` to
+  its HTTPS origin in the daemon's environment; then only that server's links are accepted. Any other link is
+  refused (`other_server`) and not used. Saved connections are not affected.
 - A link works once. The agent, the name, the limit of one connection and the storage folder are
   checked before it is used, and the answer says whether the link was used.
 - The agent needs to be opened again to get its tools. The plugin asks Paseo to do that at once if the

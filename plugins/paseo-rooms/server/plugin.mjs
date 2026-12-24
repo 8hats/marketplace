@@ -24,7 +24,7 @@ export function createPlugin({ connectorSource, shimSource, commandSource, env =
     const bindings = new Bindings(root);
     const filename = installConnector(root, connectorSource), shim = installShim(root, shimSource);
     const handover = new Handover({ root, bindings, log });
-    const rooms = new Rooms({ root, bindings, handover, log, token: installCommand(root, commandSource), ...roomsOptions });
+    const rooms = new Rooms({ root, bindings, handover, log, token: installCommand(root, commandSource), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
     const wakes = new Wakes({ bindings, handover, log, cli: PaseoCli.find({ root, env }), awaitsTools: agentId => rooms.awaitsTools(agentId),
       recoverTools: agentId => rooms.recoverTools(agentId), ...wakeOptions });
     let faults = null;

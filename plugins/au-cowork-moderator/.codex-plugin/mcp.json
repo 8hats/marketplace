@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "au-cowork": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "dist/cowork-mcp.mjs"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "AC_COWORK_URL",
+        "AC_COWORK_SHARE_DIR",
+        "AC_COWORK_HOME",
+        "AC_COWORK_CONNECTION_ID",
+        "PASEO_ROOMS_HOME"
+      ]
+    }
+  }
+}

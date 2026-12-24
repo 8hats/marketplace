@@ -1705,7 +1705,8 @@ def _other_assistant_logs(home, provider, deadline):
         _check_deadline(deadline)
         for folder, dirs, files in os.walk(root, onerror=fail):
             _check_deadline(deadline)
-            dirs[:] = [] if root.name == 'archived_sessions' else [d for d in dirs if d != 'subagents']
+            dirs[:] = [] if root.name == 'archived_sessions' else [
+                d for d in dirs if d != 'subagents' and not history_sources.excluded(os.path.join(folder, d))]
             count += sum(name.endswith('.jsonl') for name in files)
             _check_deadline(deadline)
         _check_deadline(deadline)
@@ -2104,6 +2105,29 @@ def _skill_entries(harness, root, home, deadline):
     return out
 
 
+def _claude_memory_folders(root):
+    """(the memory folders of Claude projects that the person lets us read, whether any project was left out)"""
+    import history_sources
+    projects = root / 'projects'
+    if history_sources.CURRENT.get() is not None:
+        real = Path(os.path.realpath(projects))
+        # Not on the confirmed list, nor any folder in it: not even its names are listed.
+        if history_sources.excluded(projects) or not any(
+                real == chosen or real in chosen.parents or chosen in real.parents for chosen in history_sources.selected('claude')):
+            return [], projects.is_dir()
+    folders, left_out = [], False
+    for project in sorted(projects.glob('*')):
+        memory = project / 'memory'
+        # A link can lead out of the folders the person chose, so none is followed.
+        if history_sources.link(project) or history_sources.link(memory):
+            left_out = True
+        elif history_sources.may_read(project, 'claude') and not history_sources.excluded(memory):
+            folders.append(memory)
+        else:
+            left_out = True
+    return folders, left_out
+
+
 def _harness_delivery(harness, root, home, deadline):
     """The host snapshot of one harness: exact local values, each {value, reason}; banded only on export."""
     rows = {}
@@ -2141,10 +2165,18 @@ def _harness_delivery(harness, root, home, deadline):
         return _observation(count)
 
     def memory_index_long(deadline=None):
-        for index in (root / 'projects').glob('*/memory/MEMORY.md'):
+        import history_sources
+        folders, left_out = _claude_memory_folders(root)
+        for index in (folder / 'MEMORY.md' for folder in folders):
             _check_deadline(deadline)
-            if index.is_file() and len(_read_text(index).splitlines()) > MEMORY_INDEX_LINES:
+            if not index.is_file():
+                continue
+            if history_sources.link(index) or not history_sources.may_read(index, 'claude'):
+                left_out = True
+            elif len(_read_text(index).splitlines()) > MEMORY_INDEX_LINES:
                 return 'yes'
+        if left_out:
+            raise ValueError('a folder is left out')      # probe_failed: «no» would speak for what we did not read
         return 'no'
 
     def codex_claude_fallback(deadline=None):
@@ -2215,8 +2247,19 @@ def host_snapshot(home, provider):
         result['instructions'] = None
     # Claude's project auto-memory folders, not arbitrary project markdown files.
     if provider == 'claude':
+        import history_sources
         try:
-            result['memory_files'] = sum(1 for f in (root / 'projects').glob('*/memory/**/*.md') if f.is_file())
+            folders, left_out = _claude_memory_folders(root)
+            count = 0
+            for top in folders:
+                for folder, dirs, files in os.walk(top):
+                    # Names only, and not even those behind a link or in a folder the person left out.
+                    closed = {name for name in (*dirs, *files) if (name in dirs or name.endswith('.md')) and (
+                        history_sources.link(os.path.join(folder, name)) or history_sources.excluded(os.path.join(folder, name)))}
+                    left_out = left_out or bool(closed)
+                    dirs[:] = [name for name in dirs if name not in closed]
+                    count += sum(name.endswith('.md') and name not in closed and os.path.isfile(os.path.join(folder, name)) for name in files)
+            result['memory_files'] = None if left_out else count
         except OSError:
             result['memory_files'] = None
     else:

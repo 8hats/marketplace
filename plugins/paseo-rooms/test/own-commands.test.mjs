@@ -136,7 +136,9 @@ test('a page whose answer was lost stays unread until the agent gets it, also af
   await context.launch();
   assert.equal(await unread(), 1);
   const answer = await context.shim.call('ac_messages');
-  assert.deepEqual(answer.command_results.map(item => item.result), [lost.result.structuredContent]);
+  // The connector adds its notice about room content once to each answer, not to each result.
+  const { room_content_notice, ...page } = lost.result.structuredContent;
+  assert.deepEqual([answer.command_results.map(item => item.result), answer.room_content_notice], [[page], room_content_notice]);
   await until(async () => await unread() === 0, 'the confirmation');
   assert.equal(room.acknowledged.length, 2);
 });

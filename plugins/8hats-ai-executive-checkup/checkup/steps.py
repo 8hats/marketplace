@@ -11,6 +11,7 @@ of questions (the exact `answer` command for each option). Every step ends with 
 """
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -40,6 +41,8 @@ NETWORK_PERMISSION = ('This session may need permission to use the network for {
 STEPS = ('preview', 'consent', *(('ratings',) if au_run.ASK_SELF_RATINGS else ()), 'label', 'memo', 'offer', 'share')   # the person's steps 3–10
 NUMBER = {name: i for i, name in enumerate(STEPS, 3)}
 PRACTICE = True   # the 8Hats edition build turns it on: practice A1 after labelling, before the memo
+# Said before the run in the editions that have the exercise (owner, 24.12.2026; replaces the silence of 16.12).
+PRACTICE_SAY = 'A helper AI agent also does one short practice exercise. It uses a little of your AI plan. It does not test you.'
 # The questions and their options. Free text (their own measure, their time zone) goes through a file, never the command line.
 OPTIONS = {
     'agent': {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'kimi': 'Kimi Code',
@@ -92,7 +95,7 @@ DETAILED_REPORT_OPTIONS = (
 SHARE_QUESTION = DETAILED_REPORT_QUESTION   # T1
 DISCOVERY_NEXT = 'To book a free 15-minute discovery call, choose “Book a free discovery call” in the memo. It opens the calendar. You can book without an 8Hats account.'
 SHARE_LATER = {
-    'en': 'Nothing was uploaded. Whenever you want to send your results to your 8Hats account → Reports, click “Get detailed report” in your report and paste the prompt into this session, or upload the file yourself at https://app.8hats.ai/dashboard/diagnostics',
+    'en': 'Nothing was uploaded. Whenever you want to send your results to your 8Hats account → Reports, click “Get my free detailed report” in your report and paste the prompt into this session, or upload the file yourself at https://app.8hats.ai/dashboard/diagnostics',
 }
 LINK_SAY = {
     'en': 'Open this link to sign in and allow the upload: {url}. It works once, for 30 minutes. Allow lets me add this one file to your account, once, and gives me no access to anything else there.',
@@ -412,7 +415,7 @@ def compute(work, out, *, handoff=False):
     preview_id = analysis_preview_id(pv, lang)
     saved_id = (ans.get('consent') or {}).get('analysis_preview')
     if _value(ans, 'consent') != 'yes' or (not (work / 'state.json').exists() and saved_id != preview_id):
-        intro = _counts_say(pv)
+        intro = _counts_say(pv) + (' ' + PRACTICE_SAY if PRACTICE else '')
         if pv.get('paseo_authors'):
             intro += ' ' + PASEO_AUTHORS['en']
         if pv.get('history_warning'):
@@ -421,6 +424,10 @@ def compute(work, out, *, handoff=False):
             intro = 'No AI sessions were found. I am now preparing a setup-only report.'
         if scope:
             intro = '\n'.join(scope) + '\n\n' + intro
+        if pv.get('automated_left_out'):
+            import au_report
+            note = au_report.no_chat_note({'_automated_left_out': pv['automated_left_out']})
+            intro = intro.replace('No AI sessions were found.', note) if pv.get('setup_only') else intro + ' ' + note
         untested = support_matrix.notices(run_report.load(work))
         if untested:
             intro += '\n\n' + '\n'.join(untested)
@@ -484,7 +491,7 @@ def compute(work, out, *, handoff=False):
         if PRACTICE and not state.get('setup_only'):      # no labelling, no practice
             import practice
             if blocks := practice.due(work, lambda *args: cmd(work, out, *args)):
-                s = _step('label', *blocks)       # numbered as the labelling it follows; nothing is said to the person
+                s = _step('label', *blocks)       # numbered as the labelling it follows; the person was told before the run
                 s['step'] = 'practice'
                 return s
         report_args = ('--lang', 'ru') if lang == 'ru' and 'ru' in flow.d.memo_langs() else ()
@@ -633,9 +640,9 @@ def _preview_blocks(work, out, lang):
     return (_run(cmd(work, out, 'share-check', '--preview', *(('--lang', 'ru') if lang == 'ru' else ()))),
             _do('If the preview fails, do not record yes: run next, which ends the run with the local report. '
                 'If it has no Preview ID, stop without recording yes or uploading. '
-                'Otherwise show the three summary lines and the local file link. Keep the file contents out of chat. '
+                'Otherwise show the printed lines from “What this file can include” to “Not in this file” word for word, then the local file link. Keep the file contents out of chat. '
                 'Replace PREVIEW_ID in the following command with the ID from stderr of this same preview. '
-                'Ask one confirmation with the question tool, in these words: «Upload this summary (diagnostic-share-preview.json) to your 8Hats account?» Two choices: Upload now or Cancel. Upload now explains: «Sends the summary shown above to your 8Hats account → Reports.» Record yes only after the person chooses Upload now. Only Upload now authorizes the next command. For Cancel, “I don’t know” or no, run answer offer no.'),
+                'Ask one confirmation with the question tool, in these words: «Upload this file (diagnostic-share-preview.json) to your 8Hats account?» Two choices: Upload now or Cancel. Upload now explains: «Sends this file to your 8Hats account → Reports.» Record yes only after the person chooses Upload now. Only Upload now authorizes the next command. For Cancel, “I don’t know” or no, run answer offer no.'),
             _run(cmd(work, out, 'answer', 'offer', 'yes', '--preview', 'PREVIEW_ID')),
             _do('Then run next for the normal share check.'))
 
@@ -850,9 +857,13 @@ def next_steps_text(out):
     ans = answers(out)
     lines = [f'8Hats AI Executive Checkup (version {report.DISPLAY_VERSION})',
              f'Report: {out / "report.html"}', '', _sent(out)]
-    mixed = mixed_labelled(flow._try_json(out / 'diagnostic-package.json') or {})
+    pkg = flow._try_json(out / 'diagnostic-package.json') or {}
+    mixed = mixed_labelled(pkg)
     if mixed:
         lines.extend(['', '- ' + mixed])
+    if pkg.get('_automated_left_out'):
+        import au_report
+        lines.extend(['', '- ' + au_report.no_chat_note(pkg)])
     lines.append(detail_next_line(out))
     for step, label in (('consent', 'reading and labelling the excerpts'),
                         ('offer', 'uploading the file for the detailed report')):

@@ -20,13 +20,17 @@ async function connected(run,options={}){
   if(url.endsWith('/files')){uploads.push(Buffer.from(request.body).toString());return json({sent:true});}
   throw Error('unexpected endpoint');
  };
- const client=new CentralClient({store:new ConnectionStore(root,options),fetchFn});
+ const client=new CentralClient({origin,store:new ConnectionStore(root,options),fetchFn}),share=process.env.AC_COWORK_SHARE_DIR;
+ process.env.AC_COWORK_SHARE_DIR=path.join(base,'share');await fs.mkdir(process.env.AC_COWORK_SHARE_DIR);
  try{
   const {connection_id}=await client.connect({invite});
   // A state file without the current credential, so only the location rule can refuse it.
   await fs.writeFile(path.join(root,'other.txt'),'other identity');
   await run({base,root,client,uploads,saved:client.store.file(connection_id)});
- }finally{await client.disconnect();await fs.rm(base,{recursive:true,force:true});}
+ }finally{
+  if(share===undefined)delete process.env.AC_COWORK_SHARE_DIR;else process.env.AC_COWORK_SHARE_DIR=share;
+  await client.disconnect();await fs.rm(base,{recursive:true,force:true});
+ }
 }
 const refused=(client,input,code)=>assert.rejects(()=>client.sendFile(input),error=>{
  assert.equal(error.code,code);assert.equal(error.message,code);assert.ok(!JSON.stringify(error).includes(credential));return true;
@@ -60,11 +64,11 @@ test('the location check applies to the opened file when the path is swapped aft
  assert.equal(swapped,true);assert.deepEqual(uploads,[]);
 }));
 
-test('ordinary files, a similarly named neighbour of the state directory and inline bytes are still sent',()=>connected(async({base,root,client,uploads})=>{
+test('ordinary files, a similarly named neighbour of the state directory and inline bytes are still sent after a yes',()=>connected(async({base,root,client,uploads})=>{
  await fs.mkdir(root+'-notes');await fs.writeFile(path.join(root+'-notes','a.txt'),'neighbour');
  await fs.writeFile(root+'.txt','prefix');await fs.writeFile(path.join(base,'plain.txt'),'plain');
  await fs.symlink(path.join(base,'plain.txt'),path.join(base,'plain-link'));
- for(const file of [path.join(root+'-notes','a.txt'),root+'.txt',path.join(base,'plain-link')])await client.sendFile({path:file});
+ for(const file of [path.join(root+'-notes','a.txt'),root+'.txt',path.join(base,'plain-link')])await client.sendFile({path:file},{confirm:async()=>true});
  await client.sendFile({data_base64:Buffer.from('inline').toString('base64'),filename:'i.txt'});
  assert.deepEqual(uploads,['neighbour','prefix','plain','inline']);
 }));

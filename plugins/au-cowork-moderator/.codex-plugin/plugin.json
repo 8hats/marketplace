@@ -1,11 +1,11 @@
 {
   "name": "au-cowork-moderator",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "Room collaboration through the central Cowork HTTPS service.",
   "author": {
     "name": "Agent University"
   },
-  "mcpServers": "./.mcp.json",
+  "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "AU Cowork Moderator",
     "shortDescription": "Connect an agent to one persistent Cowork room.",

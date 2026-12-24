@@ -9,6 +9,10 @@ import { hasLeft } from './seats.mjs';
 import { sameToken, socketFile } from './shims.mjs';
 import { checkAgentDirectory, checkAgentId, seatDirectory } from './storage.mjs';
 
+/** Links are accepted only from this server, or from the one in AC_COWORK_URL. A link alone cannot choose who the agent talks to. */
+const usualServer = 'https://app.agentscoworking.com';
+const originOf = link => { try { return new URL(link).origin; } catch { return null; } };
+
 /** Paseo's own background items, such as a schedule. They outlive a reopened agent. */
 const ownedByPaseo = item => /^(heartbeat|daemon):/.test(item.id);
 
@@ -48,9 +52,12 @@ export class Rooms {
   /** When the last turn of an agent ended. Only the last `settleMs` matter. */
   #turnEnds = new Map();
 
-  /** @param settleMs how long after a turn Paseo may still learn of work that the turn left running. */
-  constructor({ root, token, bindings, handover, log = () => {}, settleMs = 1000 }) {
-    Object.assign(this, { root, token, bindings, handover, log, settleMs, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }) });
+  /**
+   * @param server the only server whose links are accepted.
+   * @param settleMs how long after a turn Paseo may still learn of work that the turn left running.
+   */
+  constructor({ root, token, bindings, handover, log = () => {}, settleMs = 1000, server = usualServer }) {
+    Object.assign(this, { root, token, bindings, handover, log, settleMs, server, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }) });
     this.#connect = createConnect(bindings);
   }
 
@@ -135,12 +142,14 @@ export class Rooms {
    * bound to, so it would use the link and then fail to save the credential.
    */
   async #useLink(agentId, invite, name) {
+    const origin = originOf(invite);
+    if (origin?.startsWith('https://') && origin !== originOf(this.server)) throw failure('other_server', `This link is for another server. Links are accepted only from ${usualServer}, or, if it is set, only from the server in AC_COWORK_URL in the environment of the Paseo daemon. The link was not used.`);
     const directory = seatDirectory(this.root, agentId), { CentralClient, ConnectionStore } = this.seats.connector;
     try {
       this.bindings.checkWritable();
       checkAgentDirectory(directory, { create: true });
     } catch (error) { throw failure(codeOf(error), 'The plugin cannot write to its storage folder. The link was not used.'); }
-    const client = new CentralClient({ store: new ConnectionStore(directory, { protectedRoots: [this.root] }), origin: null, fetchFn: this.seats.fetchFn });
+    const client = new CentralClient({ store: new ConnectionStore(directory, { protectedRoots: [this.root] }), origin: originOf(this.server), fetchFn: this.seats.fetchFn });
     try { return await client.connect({ invite, as_agent: name }); }
     catch (error) { throw explain(error, name); }
     finally { await client.disconnect({ preserveWatch: true }).catch(error => this.log(`agent=${agentId} could not release a new connection code=${codeOf(error)}`)); }
