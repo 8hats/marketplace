@@ -41,8 +41,8 @@ export class ShimSocket {
   #sockets = new Set();
   #listed = new Set();
 
-  constructor({ root, tools, calls, rooms, programs, log = () => {}, lineMs = 10000 }) {
-    Object.assign(this, { root, tools, calls, rooms, programs, log, lineMs });
+  constructor({ root, tools, calls, rooms, programs, checkShare, log = () => {}, lineMs = 10000 }) {
+    Object.assign(this, { root, tools, calls, rooms, programs, checkShare, log, lineMs });
   }
 
   /**
@@ -92,6 +92,10 @@ export class ShimSocket {
       return;
     }
     const agentId = authenticate(this.root, request ?? undefined);
+    if (this.checkShare && request.op === 'check_share') {
+      this.#end(socket, { result: this.checkShare() });
+      return;
+    }
     if (this.programs && request.op === 'check_sandbox') {
       this.programs.checkSandbox(request.node, request.codex);
       this.#end(socket, { result: { checked: true } });

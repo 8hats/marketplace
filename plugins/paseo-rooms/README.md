@@ -21,6 +21,28 @@ Only `https://app.agentscoworking.com` is allowed. A different `AC_COWORK_URL` b
 Saved connections to other servers stay closed, and `rooms move` refuses them with
 `central_origin_mismatch`; the old agent keeps such a connection. Redirects are refused.
 
+Run `~/.8hats-packages/paseo-rooms/bin/paseo-rooms.py activate` for each daemon before
+starting its Cabinet plugin. Give each daemon separate private storage. The plugin checks
+the real Paseo home, server ID, storage and share folder against `daemon.json` in the
+storage and the account's `~/.8hats-packages/paseo-rooms-records/index.json`. If a record
+is missing or no longer matches, the plugin stops before writing, listening or polling.
+Restore the daemon's settings or activate again. This also applies if a new default
+share folder takes precedence over the old one.
+
+Keep every share folder separate from every registered storage folder, including those
+kept after a change. Neither can contain the other. The plugin checks this at startup
+and checks the records again before the shell command or a room tool reads a file to send.
+An unreadable index blocks the send.
+
+For package builders, `server/check-activation.mjs` is the read-only check before
+registration. Under the helper's lock, run it with the verified Node executable and
+the daemon's settings. The helper supplies the private index, initially
+`{"version":1,"daemons":[]}` on first install. Exit 0 prints a proposed row with
+`version`, `daemon_home`, `server_id`, `storage` and `share_folder`. An error prints
+JSON on stderr and exits 1. Only the helper may save a row after consent. It writes
+the same row to `daemon.json` and the index, with one row per storage. Use private
+directories (0700) and atomic file replacements (0600).
+
 Cabinet prefers the Node executable running the plugin and the CLI of that Paseo installation.
 The server can be beside the CLI package or nested inside it. Desktop in `/opt/Paseo` or
 unpacked under your home folder uses its own Electron in Node mode to read `app.asar`.

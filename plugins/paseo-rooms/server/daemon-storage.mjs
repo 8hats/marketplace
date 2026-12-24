@@ -4,11 +4,13 @@ import path from 'node:path';
 import { failure } from './failure.mjs';
 import { serverId } from './health.mjs';
 import { destination, isInstance } from './incidents.mjs';
+import { checkRuntime } from './programs.mjs';
 import { shareFolder } from './shims.mjs';
 
 const activate = 'Run ~/.8hats-packages/paseo-rooms/bin/paseo-rooms.py activate for this daemon.';
 const invalid = () => failure('unsafe_daemon_record', 'The private Rooms binding or daemon index is missing, unsafe or damaged. ' + activate);
 const mismatch = () => failure('storage_owner_mismatch', 'The Paseo home, server ID, storage or share folder does not match the Rooms registration. ' + activate);
+const overlap = () => failure('share_folder_refused', 'A share folder contains saved Rooms storage or lies inside it. Choose a separate folder. ' + activate);
 const absolute = value => typeof value === 'string' && path.isAbsolute(value) && path.resolve(value) === value && !value.includes('\0');
 
 // The helper replaces each JSON file atomically. Check the descriptor we read,
@@ -34,15 +36,14 @@ function validate(record) {
   return record;
 }
 
-const matches = (left, right) => left.daemon_home === right.daemon_home && left.server_id === right.server_id &&
-  left.storage === right.storage && left.share_folder === right.share_folder;
+const sameOwner = (left, right) => left.daemon_home === right.daemon_home && left.server_id === right.server_id && left.storage === right.storage;
+const matches = (left, right) => sameOwner(left, right) && left.share_folder === right.share_folder;
 
-function current(root, env, home) {
-  if (!absolute(env.PASEO_HOME)) throw mismatch();
+function current(root, env, share) {
+  if (!absolute(root) || !absolute(env.PASEO_HOME)) throw mismatch();
   const daemon_home = fs.realpathSync.native(env.PASEO_HOME);
   const file = path.join(daemon_home, 'server-id');
   if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw mismatch();
-  const share = shareFolder(env, { home });
   if (!absolute(share.folder)) throw mismatch();
   return { version: 1, daemon_home, server_id: serverId(daemon_home), storage: root, share_folder: destination(share.folder) };
 }
@@ -53,7 +54,10 @@ function records(home) {
   if (!info?.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o022)) throw invalid();
   const index = privateRecord(path.join(parent, 'paseo-rooms-records/index.json'));
   if (index?.version !== 1 || !Array.isArray(index.daemons)) throw invalid();
-  return index.daemons.map(validate);
+  const rows = index.daemons.map(validate);
+  checkOwners(rows);
+  if (new Set(rows.map(row => row.storage)).size !== rows.length) throw invalid();
+  return rows;
 }
 
 function checkOwners(rows) {
@@ -65,19 +69,67 @@ function checkOwners(rows) {
   for (const row of rows) {
     remember(homes, row.daemon_home, row.server_id);
     remember(ids, row.server_id, row.daemon_home);
-    remember(stores, row.storage, row.daemon_home);
+    remember(stores, destination(row.storage), row.daemon_home);
   }
+}
+
+// Kept and changed storages count too. Keep their recorded names protected even
+// if an existing parent now leads elsewhere. Walk parents, not string prefixes.
+function checkShares(rows) {
+  const stores = new Set(), shares = new Set();
+  for (const { storage, share_folder } of rows) {
+    stores.add(storage).add(destination(storage));
+    shares.add(share_folder).add(destination(share_folder));
+  }
+  function checkAbove(paths, forbidden) {
+    for (const folder of paths) {
+      for (let at = folder; ; at = path.dirname(at)) {
+        if (forbidden.has(at)) throw overlap();
+        if (at === path.dirname(at)) break;
+      }
+    }
+  }
+  checkAbove(shares, stores);
+  checkAbove(stores, shares);
+  return [...stores];
+}
+
+// Only the package helper writes the index and binding. While holding its lock
+// it may propose a new storage or replace the share for an existing owner.
+export function checkActivation(root, env, home) {
+  checkRuntime(root);
+  const actual = current(root, env, shareFolder(env, { home }));
+  const rows = records(home ?? userInfo().homedir);
+  checkOwners([...rows, actual]);
+  const binding = privateRecord(path.join(root, 'daemon.json'), true);
+  if (binding !== undefined) {
+    validate(binding);
+    if (!sameOwner(binding, actual) ||
+        !rows.some(row => matches(row, binding))) throw mismatch();
+  } else if (rows.some(row => row.storage === root)) throw mismatch();
+  checkShares([...rows.filter(row => row.storage !== root), actual]);
+  return actual;
 }
 
 // The account index is independent of the worker's HOME and PASEO_ROOMS_HOME.
 // The plugin only verifies a helper-created binding. It must never adopt storage.
-export function checkDaemonStorage(root, env, home = userInfo().homedir) {
+export function checkDaemonStorage(root, env, home) {
+  checkRuntime(root);
   const binding = privateRecord(path.join(root, 'daemon.json'), true);
   if (binding === undefined) throw failure('storage_unbound', 'This storage has no Rooms registration. ' + activate);
-  const actual = current(root, env, home);
+  const share = shareFolder(env, { home });
+  const actual = current(root, env, share);
   if (!matches(validate(binding), actual)) throw mismatch();
-  const rows = records(home);
-  checkOwners(rows);
+  const rows = records(home ?? userInfo().homedir);
   if (!rows.some(row => matches(row, actual))) throw mismatch();
-  return actual;
+  return { daemon: actual, share, folders: checkShares(rows) };
+}
+
+// Re-read from the daemon side. An agent may have a different HOME, an old
+// grant or no access to the index. Do not follow a path supplied by an agent.
+export function checkSend(started, root, env, home) {
+  if (root !== started.storage) throw mismatch();
+  const { daemon, folders, share } = checkDaemonStorage(root, env, home);
+  if (!matches(daemon, started)) throw mismatch();
+  return { folders, real: daemon.share_folder, share };
 }

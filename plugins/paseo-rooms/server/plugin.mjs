@@ -1,12 +1,12 @@
 import { Calls, listTools } from './calls.mjs';
 import { importConnector, installConnector } from './connector.mjs';
-import { checkDaemonStorage } from './daemon-storage.mjs';
+import { checkDaemonStorage, checkSend } from './daemon-storage.mjs';
 import { codeOf, failure } from './failure.mjs';
 import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
 import { Handover } from './handover.mjs';
 import { Health } from './health.mjs';
 import { Moves } from './moves.mjs';
-import { cabinetPrograms, cabinetShim, checkRuntime } from './programs.mjs';
+import { cabinetPrograms, cabinetShim } from './programs.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
 import { hasLeft, Seats, usualServer } from './seats.mjs';
@@ -26,8 +26,8 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
     }
     const programs = cabinet ? cabinetPrograms({ log }) : null;
     const root = storageRoot({ env });
-    if (cabinet) checkRuntime(root);
-    const daemon = cabinet ? checkDaemonStorage(root, env, cabinetHome) : null;
+    const daemon = cabinet ? checkDaemonStorage(root, env, cabinetHome).daemon : null;
+    const checkShare = cabinet ? () => checkSend(daemon, storageRoot({ env }), env, cabinetHome) : undefined;
     socketFile(root);
     prepareStorage(root);
     const bindings = new Bindings(root);
@@ -55,7 +55,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       wakes.opened(request.agentId);
       if (!shim || !request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
-        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env), programs);
+        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env, { home: cabinet ? cabinetHome : undefined }), programs);
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);
         return { ...request, mcpServers: { ...request.mcpServers, [SERVER_NAME]: settings } };
@@ -115,7 +115,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       moves.resume();
       const opened = seats.list().length;
       const tools = await listTools(connector);
-      socket = new ShimSocket({ root, tools, log, rooms, programs, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
       await socket.listen();
       log(`started, saved seats: ${opened}`);
     }).catch(error => {
