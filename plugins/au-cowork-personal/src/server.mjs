@@ -6,7 +6,7 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {z,ZodError} from 'zod';
-import {zodToJsonSchema} from 'zod-to-json-schema';
+import {inputSchema} from './validation.mjs';
 import {CENTRAL_ORIGIN,CentralClient,failure,shareDirectory,stateDirectoryHelp} from './central-client.mjs';
 import {centralTools} from './central-tools.mjs';
 
@@ -80,7 +80,7 @@ export async function createRuntime({client,injectedServer,clientOptions,profile
  register('get_watch_status','Inspect durable watch intent and a secret-free local state namespace fingerprint.',z.object({}).strict(),async()=>ok({version:VERSION,health:client.monitorHealth(),state_namespace:createHash('sha256').update(client.store.root??'').digest('hex'),connection_id:client.row?.connection_id??null,watch_enabled:client.row?.watch_enabled===true,monitoring:client.monitorState,pending_events:client.row?.staged.length??0,...(client.restoreError?{restore_error:client.restoreError.code??'state_storage_failed'}:{})}));
  register('wait_for_room_event','Wait without consuming mail; sending remains available while waiting.',z.object({timeout_ms:z.number().int().min(1000).max(50000).default(50000)}).strict(),async(input,signal)=>{const result=await client.wait(input.timeout_ms,signal);return result.status==='unavailable'?{...result,message:messages[result.code]??result.code}:result;},true);
  for(const tool of centralTools(client,profile,confirmFile))register(tool.name,tool.description,tool.inputSchema,tool.execute);
- server.server?.setRequestHandler(ListToolsRequestSchema,async()=>({tools:descriptors.map(tool=>({name:tool.name,description:tool.description,inputSchema:{...zodToJsonSchema(tool.inputSchema,{$refStrategy:'none'}),type:'object'}}))}));
+ server.server?.setRequestHandler(ListToolsRequestSchema,async()=>({tools:descriptors.map(tool=>({name:tool.name,description:tool.description,inputSchema:{...inputSchema(tool.inputSchema),type:'object'}}))}));
  if(!client.row&&!client.transition)try{await client.restore();}catch(error){client.restoreError=error;client.stopMonitoring(error.code);}
  return {server,client,shutdown:()=>client.disconnect({preserveWatch:true})};
 }

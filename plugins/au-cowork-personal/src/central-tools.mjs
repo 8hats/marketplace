@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {zodToJsonSchema} from 'zod-to-json-schema';
+import {inputSchema} from './validation.mjs';
 import {randomUUID} from 'node:crypto';
 import {consumerCommands,consumerToolName,schemas,id,limits} from './product/contracts.mjs';
 import {failure,recordFromAnother} from './central-client.mjs';
@@ -30,7 +30,7 @@ export function centralTools(client,profile='personal',confirmFile){
   });
  }
  add('ac_messages','Read retained room messages and command results.',z.object({wire_ids:z.array(id).min(1).max(100).refine(values=>new Set(values).size===values.length).optional(),limit:z.number().int().min(1).max(100).optional()}).strict(),async input=>{const read=await client.messages(input);return {...read,...(read.command_results?{command_results:markSenders(read.command_results,client)}:{}),room_content_notice:ROOM_CONTENT_NOTICE};});
- add('ac_commands','Read room command catalogue and current capabilities.',empty,async()=>({advertised:Object.entries(consumerCommands).map(([name,operation])=>({name,description:name,input_schema:zodToJsonSchema(schemas[operation],{$refStrategy:'none'})})),capabilities:{status:'ok',data:await client.request('/resources',{method:'POST',body:{kind:'capabilities'}})}}));
+ add('ac_commands','Read room command catalogue and current capabilities.',empty,async()=>({advertised:Object.entries(consumerCommands).map(([name,operation])=>({name,description:name,input_schema:inputSchema(schemas[operation])})),capabilities:{status:'ok',data:await client.request('/resources',{method:'POST',body:{kind:'capabilities'}})}}));
  add('ac_message','Send an ordinary public message or reply only when this room has no active conversation structure. Otherwise read ac_conversation_structure and use ac_conversation_submit with a required node/reply type.',z.object({text:z.string().min(1).refine(value=>Array.from(value).length<=limits.text_characters),...reply}).strict().refine(validReply),async input=>{
   const result=await client.mutation('/messages',{body:input});
   if(result.result.status!=='committed')throw failure(result.result.error?.code??'outcome_unknown');
