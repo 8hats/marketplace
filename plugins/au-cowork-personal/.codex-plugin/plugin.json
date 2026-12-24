@@ -5,7 +5,7 @@
   "author": {
     "name": "Agent University"
   },
-  "mcpServers": "./.mcp.json",
+  "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "AU Cowork Personal",
     "shortDescription": "Connect an agent to one persistent Cowork room.",

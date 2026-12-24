@@ -2,5 +2,5 @@
 export const CONNECTOR = Object.freeze({
   package: 'au-cowork-personal',
   version: '2.4.0',
-  sha256: 'c9574b52ee9a26ae129f72b3eaca3c8162334938cff0b3639e821edc98fb836e',
+  sha256: '5860261d8e801752397573f2e4a794bc20b6493941c3af6bd39251615e4316e8',
 });
