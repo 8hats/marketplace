@@ -96,11 +96,12 @@ function homeFolders() {
 
 /**
  * The folders with the credentials of room connections: the storage of the plugin, where the socket is, and
- * those where the plugin and the connector keep their connections without settings. No file leaves or enters them here.
+ * those where the plugin and the connector keep their connections without settings or with those of the daemon or of
+ * this shell. No file leaves or enters them here.
  */
 function privateFolders() {
-  const { AC_COWORK_HOME: own, LOCALAPPDATA: local } = process.env;
-  return [path.dirname(readGrant().socket), ...(own ? [own] : []), ...(local ? [path.join(local, 'au-cowork-central')] : []),
+  const { AC_COWORK_HOME: own, LOCALAPPDATA: local } = process.env, { socket, folders = [] } = readGrant();
+  return [path.dirname(socket), ...folders, ...(own ? [own] : []), ...(local ? [path.join(local, 'au-cowork-central')] : []),
     ...homeFolders().flatMap(home => [['.local', 'share', 'paseo-rooms'], ['.local', 'share', 'au-cowork-central'], ['.au-cowork-central'], ['AppData', 'Local', 'au-cowork-central']].map(parts => path.join(home, ...parts)))];
 }
 

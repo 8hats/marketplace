@@ -17,11 +17,11 @@ const MiB = 1024 * 1024;
 
 /**
  * An open shim, started by a stand-in for Codex, and a folder that the agent's sandbox allows beside
- * one that it forbids. The first is the share folder, unless `share` names another one.
+ * one that it forbids. The first is the share folder, unless `share` names another one. `daemon` adds to the daemon's settings.
  */
-async function running(t, { provider = 'codex', env, share, ...options } = {}) {
+async function running(t, { provider = 'codex', env, share, daemon, ...options } = {}) {
   const { root, room, ids } = await setup(t), work = path.dirname(root), allowed = path.join(work, 'allowed'), forbidden = path.join(work, 'forbidden');
-  const plugin = start(t, root, room, { env: { AC_COWORK_SHARE_DIR: share?.(work) ?? allowed } });
+  const plugin = start(t, root, room, { env: { AC_COWORK_SHARE_DIR: share?.(work) ?? allowed, ...daemon?.(work) } });
   for (const directory of [allowed, forbidden]) mkdirSync(directory);
   const secret = path.join(forbidden, 'secret.txt'), report = path.join(allowed, 'report.txt');
   writeFileSync(secret, 'secret');
@@ -401,6 +401,21 @@ test('the command sends nothing from the folders where the plugin and the connec
     assert.equal((await act({ ...context, env: { HOME: home, ...env } }, 'send', file)).error?.code, 'file_path_refused', folder);
   }
   assert.equal(room.files.length, 0);
+});
+
+test('the daemon also names the storage folders from its own settings, so the shell of the agent cannot leave them out', async t => {
+  // The share folder is by mistake the parent of a storage folder that only the daemon's settings name.
+  for (const [name, daemon, folder] of [['AC_COWORK_HOME', shared => shared + '/own', 'own'], ['LOCALAPPDATA', shared => shared, 'au-cowork-central']]) {
+    await t.test(name, async t => {
+      const context = await running(t, { provider: 'claude', share: work => path.join(work, 'shared'), daemon: work => ({ [name]: daemon(path.join(work, 'shared')) }) }), { room, work } = context;
+      const file = path.join(work, 'shared', folder, 'made-up.json');
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, '{}');
+      const answer = await act({ ...context, env: { HOME: path.join(work, 'home'), AC_COWORK_HOME: '', LOCALAPPDATA: '' } }, 'send', file);
+      assert.equal(answer.error?.code, 'share_folder_refused');
+      assert.equal(room.files.length, 0);
+    });
+  }
 });
 
 test('the check is about the file that was opened, also when the path changes meanwhile', async t => {

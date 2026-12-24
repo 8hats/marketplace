@@ -47,6 +47,11 @@ export function shareFolder(env, { home = homedir(), platform = process.platform
   return { folder, chosen: false, create: true };
 }
 
+/** Where the daemon's settings put saved connections. The agent's shell may have other settings or none. */
+export function storageFolders(env) {
+  return [...(env.AC_COWORK_HOME ? [env.AC_COWORK_HOME] : []), ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'au-cowork-central')] : [])].map(folder => path.resolve(folder));
+}
+
 function readGrant(root, agentId) {
   const directory = shimDirectory(root, agentId);
   try {
@@ -72,12 +77,13 @@ export function checkShim(root, shim, programs) {
  * pass it on as process arguments, which other users can read. The token is made once for each agent.
  * The file also names the provider, because the shim believes only Codex about its sandbox, and the only folder
  * whose files an agent may send. It comes from the daemon, so that an agent does not choose it with its own shell.
+ * So do `folders`, which hold saved connections.
  */
-export function shimSettings(root, shim, agentId, provider, share, programs) {
+export function shimSettings(root, shim, agentId, provider, share, programs, folders = []) {
   if (programs) checkShim(root, shim, programs);
   const filename = path.join(shimDirectory(root, agentId, { create: true }), 'grant.json'), socket = socketFile(root), saved = readGrant(root, agentId);
-  if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen || saved.share.create !== share.create) {
-    writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share })}\n`);
+  if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen || saved.share.create !== share.create || JSON.stringify(saved.folders) !== JSON.stringify(folders)) {
+    writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share, folders })}\n`);
   }
   if (programs) return { type: 'stdio', command: programs.node, args: [shim, filename], env: { NODE_OPTIONS: '', NODE_PATH: '', PATH: '/dev/null', ...(programs.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } };
   // In the desktop app Node is part of Electron, which runs a script only when told to.
