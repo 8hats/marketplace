@@ -20,10 +20,12 @@ const NOT_SENT = ['dns', 'refused', 'tls'];
 /** Refusals that pass by themselves. Every other 4xx answer to a valid credential is final. */
 const PASSING = [408, 425, 429];
 const statusOf = error => error.diagnostic?.http_status ?? null;
-/** The room answers 401 only if it does not know the credential, or no longer. Nothing else decides about a seat. */
+/** The room checks the credential first. It answers 401 only if it does not know it, or no longer, or was itself deleted. */
 const isUnknown = error => statusOf(error) === 401;
 /** This build of the plugin sends nothing to the server of the connection. */
 const isForeign = error => error.code === 'central_origin_mismatch';
+/** The connection or its room has ended: 404 after its removal, 409 in a closed room. A proxy may answer 404 as well. */
+const hasEnded = error => statusOf(error) === 404 || (statusOf(error) === 409 && error.code === 'invalid_state');
 const isRefusal = error => statusOf(error) >= 400 && statusOf(error) < 500 && !PASSING.includes(statusOf(error));
 
 /** Ends a move without a change of its owner: the old agent keeps the seat. */
@@ -163,8 +165,7 @@ export class Moves {
       const answer = await this.#ask(run, (secret, body) => request('/seat/move', secret, { method: 'POST', body }), row.credential, next.credential);
       signal.throwIfAborted();
       this.onStep('asked');
-      const { credential_id, expires_at } = answer;
-      this.#save(to, { ...next, credential_id, expires_at });
+      if (answer) this.#save(to, { ...next, credential_id: answer.credential_id, expires_at: answer.expires_at });
       this.onStep('completed');
       this.handover.moved(agentId, connectionId);
       this.bindings.finishMove(agentId, connectionId);
@@ -203,6 +204,7 @@ export class Moves {
   /**
    * Asks the room to accept the new credential instead of all old ones. After any doubt the new one asks first: if the
    * room knows it, the seat has moved. Only a clear answer ends the move.
+   * @returns the answer of the room, or null if the seat has moved and then ended, so that no answer will come.
    */
   async #ask(run, request, old, next) {
     const body = { move_id: run.id, successor_sha256: createHash('sha256').update(next).digest('hex') };
@@ -213,9 +215,21 @@ export class Moves {
     };
     /** Null if the room does not know the credential. */
     const ask = async secret => { try { return await send(secret); } catch (error) { if (isUnknown(error)) return null; throw error; } };
+    /** Whether the room knows the new credential, after any doubt: `{ answer }`, or null if it does not. */
+    const settle = async () => {
+      try {
+        const answer = await ask(next);
+        return answer && { answer };
+      } catch (error) {
+        if (!hasEnded(error)) throw error;
+        // If the room knows the new credential, it no longer knows the old one. A proxy cannot tell them apart.
+        const answer = await ask(old).catch(() => { throw error; });
+        return { answer };
+      }
+    };
     if (run.asked) {
-      const moved = await ask(next);
-      if (moved) return moved;
+      const moved = await settle();
+      if (moved) return moved.answer;
     }
     const before = run.asked;
     run.asked = true;
@@ -227,16 +241,16 @@ export class Moves {
         // The first request of a move was refused, so nothing has moved. After a lost answer that is not certain: an
         // earlier request may have arrived meanwhile, and this one is refused because of it. Then the new credential
         // decides, and only by 401. A proxy may answer 404 to both although the seat has moved.
-        const moved = before ? await ask(next) : null;
-        if (moved) return moved;
+        const moved = before ? await settle() : null;
+        if (moved) return moved.answer;
         throw refusedByRoom(error);
       }
       if (NOT_SENT.includes(error.diagnostic?.category)) run.asked = before;
       throw error;
     }
     // An earlier request may have arrived between the two.
-    const moved = await ask(next);
-    if (moved) return moved;
+    const moved = await settle();
+    if (moved) return moved.answer;
     throw lost();
   }
 

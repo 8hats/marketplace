@@ -102,6 +102,8 @@ it does not, the command answers `move_not_supported` and the old agent keeps it
   tries again after at most a minute. `status` shows this, and after ten minutes it is a fault like any seat that does
   not receive.
 - If the room refuses, or the command could not send it the request at all, the old agent goes on as before.
+- If the room was closed or the connection removed after the room had moved it, the new agent has the connection, and
+  `status` shows the reason why it does not receive.
 - `disconnect` for the old agent ends a move that does not get on, and deletes both credentials. The new agent then
   needs a new link.
 

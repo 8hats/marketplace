@@ -40,7 +40,7 @@ test('without a network nothing is asked, and the old agent keeps the seat', asy
 });
 
 const answers = (status, code) => ({ status, body: JSON.stringify({ error: { code, message: 'Refused' } }) });
-for (const [status, code] of [[409, 'invalid_state'], [403, 'forbidden'], [404, 'not_found'], [409, 'update_the_connector']]) test(`a refusal of the room (${status} ${code}) gives the seat back`, async t => {
+for (const [status, code] of [[409, 'invalid_state'], [403, 'forbidden'], [404, 'not_found'], [409, 'connector_incompatible'], [409, 'move_conflict']]) test(`a refusal of the room (${status} ${code}) gives the seat back`, async t => {
   const { root, room, connection, credential, move } = await connected(t);
   room.onMove = () => answers(status, code);
   const { stderr } = await move();
@@ -61,10 +61,61 @@ test('a refusal of the new credential for another reason than 401 does not end a
   room.onMove = carryOut => {
     asked.push(room.moves.length);
     if (asked.length === 1) { carryOut(); throw new Error('the line broke'); }
-    return asked.length < 4 ? answers(409, 'update_the_connector') : carryOut();
+    return asked.length < 4 ? answers(409, 'connector_incompatible') : carryOut();
   };
   assert.equal((await move()).stdout, moved);
   assert.deepEqual([asked, holder(root), room.accepts(readRecord(root, to, connection).credential)], [[0, 1, 1, 1], [to], true]);
+});
+
+for (const refusal of [[409, 'invalid_state'], [403, 'forbidden'], [404, 'not_found'], [409, 'connector_incompatible']]) test(`a room that refuses every call of the agent (${refusal.join(' ')}) is not asked to move the seat`, async t => {
+  const { root, room, connection, credential, move } = await connected(t);
+  room.refuses = refusal;
+  const { stderr } = await move();
+  assert.ok(stderr.startsWith(`${refusal[1]}: `) && stderr.includes('The connection was not moved, and the old agent keeps it'), stderr);
+  assert.deepEqual([room.requests.some(item => item.route === '/seat/move'), holder(root), hasRecord(root, to, connection), readRecord(root, from, connection).credential], [false, [from], false, credential]);
+});
+
+for (const [status, code] of [[429, 'rate_limited'], [500, 'internal_error']]) for (const [when, first] of [['before', 1], ['after', 2]]) test(`${status} ${code} ${when} a lost answer is asked again with the same body`, async t => {
+  const { root, room, connection, move } = await connected(t), handle = room.handle.bind(room), bodies = [];
+  room.handle = request => { if (request.url.endsWith('/seat/move')) bodies.push(request.body); return handle(request); };
+  let asked = 0;
+  room.onMove = carryOut => {
+    if (++asked === first) return answers(status, code);
+    const answer = carryOut();
+    if (first === 2 && asked === 1) throw new Error('the line broke');
+    return answer;
+  };
+  assert.equal((await move()).stdout, moved);
+  assert.deepEqual([room.moves.length, holder(root), room.accepts(readRecord(root, to, connection).credential)], [1, [to], true]);
+  assert.deepEqual([bodies.length >= 3, new Set(bodies).size], [true, 1]);
+});
+
+for (const [what, refusal] of [['the room was closed', [409, 'invalid_state']], ['the seat was removed', [404, 'not_found']]]) test(`after a lost answer the seat belongs to the new agent, also if ${what} since (${refusal.join(' ')})`, async t => {
+  const { root, room, connection, credential, plugin, paseo, move } = await connected(t);
+  room.onMove = carryOut => { carryOut(); room.refuses = refusal; throw new Error('the line broke'); };
+  assert.equal((await move()).code, 0);
+  assert.deepEqual([holder(root), hasRecord(root, from, connection), room.accepts(credential), room.accepts(readRecord(root, to, connection).credential)], [[to], false, false, true]);
+  await until(async () => (await runRooms(root, ['status'])).stdout.includes(refusal[1]), 'the reason in the status');
+  assert.deepEqual(paseo.accepted, []);
+  // Nothing goes on in the background.
+  const asked = room.requests.length + room.refused, lines = plugin.lines.length;
+  await delay(200);
+  assert.deepEqual([room.requests.length + room.refused, plugin.lines.length], [asked, lines]);
+});
+
+test('a room that was closed before a lost request arrived leaves the seat with the old agent', async t => {
+  const { root, room, connection, credential, move } = await connected(t);
+  room.onMove = () => { room.refuses = [409, 'invalid_state']; throw new Error('the line broke'); };
+  assert.match((await move()).stderr, /^invalid_state: .*The connection was not moved, and the old agent keeps it/);
+  assert.deepEqual([holder(root), hasRecord(root, to, connection), room.accepts(credential), room.moves.length], [[from], false, true, 0]);
+});
+
+test('a room that is deleted during a move leaves nothing to move', async t => {
+  const { root, room, connection, move } = await connected(t);
+  // Its credentials are deleted with it, so the answer is 401 and not 404.
+  room.onMove = () => { room.revoke(from); return answers(401, 'unauthenticated'); };
+  assert.match((await move()).stderr, /^seat_lost: .*accepts no credential of this connection/);
+  assert.deepEqual([holder(root), hasRecord(root, to, connection)], [[from], false]);
 });
 
 /** From now on something in front of the room answers 404 to a move, whatever the credential. `asks` counts it. */

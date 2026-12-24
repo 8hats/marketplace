@@ -61,6 +61,11 @@ export class FakeRoom {
    * after it, to test a lost request or a lost answer.
    */
   onMove = move => move();
+  /**
+   * `[status, code]` that every call of an agent gets, once its credential is found valid. That is the order of the room
+   * service: 401 for the credential, 404 for a removed seat, 403 for its owner, 409 for a closed room, 409 for the connector.
+   */
+  refuses = null;
   /** The moves that took effect: `{ move_id, agent, successor, answer }`. */
   moves = [];
   #invitations = new Map();
@@ -134,6 +139,7 @@ export class FakeRoom {
     const after = Number(searchParams.get('after') ?? 0);
     const waitMs = Number(searchParams.get('wait_ms'));
     this.requests.push({ at: Date.now(), method, route, agent, ...(route === '/events' ? { after, waitMs } : {}) });
+    if (this.refuses) return this.#error(...this.refuses);
     if (route === '/resources' && method === 'POST' && JSON.parse(body).kind === 'capabilities') return this.#data({});
     if (route === '/session') {
       if (this.heartbeatSessionHangs) await delay(60000, undefined, { signal, ref: false });
@@ -215,7 +221,7 @@ export class FakeRoom {
     return this.#error(404, 'not_found');
   }
 
-  /** The draft of the call: ends every credential of the agent and accepts the one with this hash instead. */
+  /** Ends every credential of the agent and accepts the one with this hash instead. */
   #move(agent, held, { move_id, successor_sha256: successor, ...rest }) {
     if (Object.keys(rest).length > 0 || !/^[a-f0-9-]{36}$/.test(move_id) || !/^[a-f0-9]{64}$/.test(successor)) return this.#error(400, 'invalid_request');
     const before = this.moves.find(item => item.move_id === move_id);
@@ -225,7 +231,7 @@ export class FakeRoom {
     this.#agents.set(successor, agent);
     const answer = { move_id, credential_id: randomUUID(), expires_at: new Date(Date.now() + 30 * 864e5).toISOString(), membership_id: this.#members.get(agent) };
     this.moves.push({ move_id, agent, successor, answer });
-    // A line for the agent and its owner, like the one for joining. The name of the event is not agreed yet.
+    // A line for the agent and its owner, like the one for joining.
     if (this.joinEvents) this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'moveAgentSeat', resource: { kind: 'members', id: answer.membership_id }, at: new Date().toISOString(), only: agent });
     return this.#data(answer);
   }

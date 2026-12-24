@@ -120,7 +120,7 @@ test('the line about the move in the history of the room wakes nobody', async t 
   const { root, room, paseo, move } = await connected(t, { joinEvents: true });
   assert.equal((await move()).code, 0);
   const line = room.events.at(-1);
-  assert.deepEqual([line.resource.kind, line.only], ['members', from]);
+  assert.deepEqual([line.kind, line.resource, line.only], ['moveAgentSeat', { kind: 'members', id: room.moves[0].answer.membership_id }, from]);
   await until(() => room.requests.some(item => item.route === '/events' && item.after >= line.seq), 'the new seat to have got the line');
   await delay(100);
   assert.equal(paseo.accepted.length, 0);
