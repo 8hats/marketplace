@@ -1,7 +1,7 @@
-// Ported from accepted backend dfe3a879; see docs/product-tools.md.
 import { z } from "zod";
+import {bounded,revision,sentence} from '../validation.mjs';
 const limits = Object.freeze({ json_bytes: 65536, text_characters: 8e3, title_characters: 128, reason_characters: 2e3, list_items: 100, file_bytes: 2097152, multipart_bytes: 3145728, metadata_bytes: 255 });
-const id = z.string().min(1).max(128);
+const id = bounded(128);
 const cid = z.string().regex(/^[a-fA-F0-9]{64}$/);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const text = (max = 8e3) => z.string().refine((s) => Array.from(s).length <= max, "Text exceeds configured character limit");
@@ -43,12 +43,12 @@ const readQuery = object({ kind: z.enum(resourceKinds), id: id.optional(), curso
 });
 const followUp = object({ text: nonempty(), responsible_actor_id: id, launch_condition: z.enum(["after_close", "manual_authorization", "after_decision"]), decision_id: id.optional() }).strict().refine((v) => v.launch_condition !== "after_decision" || v.decision_id !== void 0, "Decision required");
 const structureType = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
-const expectedStructure = object({revision:z.number().int().min(1),digest:z.string().regex(/^sha256:[a-f0-9]{64}$/)}).strict();
+const expectedStructure = object({revision:revision,digest:z.string().regex(/^sha256:[a-f0-9]{64}$/)}).strict();
 const schemas = {
   getConversationStructure: empty,
   submitConversation: z.discriminatedUnion('kind',[
-    object({expected_structure:expectedStructure,kind:z.literal('node'),node_type:structureType,parent_node_id:id.optional(),anchor_message_id:id.optional(),title:z.string().transform(v=>v.trim()).pipe(z.string().min(1,'Give the node a title').max(128)),text:nonempty(),relations:z.array(object({relation:structureType,node_id:id}).strict()).max(64).default([])}).strict(),
-    object({expected_structure:expectedStructure,kind:z.literal('reply'),reply_type:structureType,reply_to_message_id:id,text:nonempty(),reply_to_sentence:z.number().int().positive().safe().optional()}).strict()
+    object({expected_structure:expectedStructure,kind:z.literal('node'),node_type:structureType,parent_node_id:id.optional(),anchor_message_id:id.optional(),title:z.string().transform(v=>v.trim()).pipe(bounded(128,'Give the node a title')),text:nonempty(),relations:z.array(object({relation:structureType,node_id:id}).strict()).max(64).default([])}).strict(),
+    object({expected_structure:expectedStructure,kind:z.literal('reply'),reply_type:structureType,reply_to_message_id:id,text:nonempty(),reply_to_sentence:sentence.optional()}).strict()
   ]),
   setRoomStatus: object({status:z.enum(["todo","in_progress","done"])}).strict(),
   setRoomHeartbeat: object({enabled:z.boolean(),interval_minutes:z.number().int().min(1).max(1440).optional()}).strict(),
@@ -122,7 +122,7 @@ const consumerCommands = {
   "consumer.ac.stage.explain": "explainStage",
   "consumer.ac.result.create": "createResult"
 };
-const consumerEnvelope = object({ version: z.literal(1), command: z.string().refine((v) => Object.hasOwn(consumerCommands, v), "Unknown command"), registration_revision: z.number().int().min(1), request_id: nonempty(), room_id: nonempty(), caller_cid: cid, arguments: z.record(z.unknown()) }).strict();
+const consumerEnvelope = object({ version: z.literal(1), command: z.string().refine((v) => Object.hasOwn(consumerCommands, v), "Unknown command"), registration_revision: revision, request_id: nonempty(), room_id: nonempty(), caller_cid: cid, arguments: z.record(z.string(),z.unknown()) }).strict();
 function consumerToolName(command){return command === "consumer.ac.artifact.result.submit" ? "ac_submit_result" : command === "consumer.ac.file.review.request" ? "ac_request_review" : command.replace("consumer.", "").replaceAll(".", "_");}
 function isProductCommand(value) {
   return Object.hasOwn(schemas, value) || value === "sendFile" || value === "downloadVersion";
