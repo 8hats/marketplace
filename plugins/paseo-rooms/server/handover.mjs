@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
+import { isFromAnother } from './marks.mjs';
 import { runTool } from './receipts.mjs';
 import { SERVER_NAME } from './shims.mjs';
 import { checkAgentDirectory } from './storage.mjs';
@@ -44,9 +45,9 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const isItem = item => typeof item?.id === 'string' && (item.sha256 === null || typeof item.sha256 === 'string') && Number.isSafeInteger(item.unproven) && Number.isFinite(Date.parse(item.since));
 const isUnconfirmed = item => !item.unavailable && item.unproven >= MAX_UNPROVEN;
 
-/** A message in the form in which the connector returns it. */
-const project = ({ id, author, text, at, structure, reply_to, reply_to_sentence }) => ({
-  wire_id: id, from: author, direction: 'in', message_kind: 'text', body: text, text, at,
+/** A message in the form in which the connector returns it to the agent `own`. */
+const project = ({ id, author, text, at, structure, reply_to, reply_to_sentence }, own) => ({
+  wire_id: id, from: author, direction: 'in', message_kind: 'text', body: text, text, at, from_another_participant: isFromAnother(author, own),
   ...(structure ? { structure } : {}),
   ...(reply_to ? { reply_to: { wire_id: reply_to.id, ...(reply_to_sentence ? { sentence: reply_to_sentence } : {}) } } : {}),
 });
@@ -207,7 +208,7 @@ export class Handover {
           const message = await client.request(`/messages/${encodeURIComponent(item.id)}`);
           // An earlier version did not save the time of a message.
           if (isOlder({ ...item, at: message.at })) { if (due.includes(item)) { waiting--; skipped++; } continue; }
-          if (take({ id: item.id, sha256: hash(message.text), value: { ...project(message), repeat: true } }) && due.includes(item)) waiting--;
+          if (take({ id: item.id, sha256: hash(message.text), value: { ...project(message, client.row?.agent_id), repeat: true } }) && due.includes(item)) waiting--;
         } catch (error) {
           // Anything else, for example an overloaded service, passes. A later call tries again.
           if (!UNAVAILABLE.includes(error.code)) break;

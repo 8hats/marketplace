@@ -28,7 +28,7 @@ async function open(t, old) {
   const shim = new ShimClient(mcpServers['paseo-rooms']);
   stopBeforeRemoval(t, () => shim.close());
   await shim.open();
-  return { room, shim, sent, staged: () => readRecord(root, a, id).staged };
+  return { room, shim, sent, staged: () => readRecord(root, a, id).staged, own: () => readRecord(root, a, id).agent_id };
 }
 
 test('the history from the newest entry back, complete also when new messages arrive between two pages', async t => {
@@ -42,6 +42,15 @@ test('the history from the newest entry back, complete also when new messages ar
   // Reading the history takes nothing from the unread messages.
   await until(() => staged().length === 1, 'the new message');
   assert.deepEqual((await shim.call('ac_messages')).messages.map(message => message.text), ['new 1']);
+});
+
+test('the newest entries say whose words they hold, as the connector does', async t => {
+  const { room, shim, own } = await open(t, 0);
+  for (const author of [{ id: 'person-1' }, { id: own() }, { kind: 'room', id: 'room-1' }]) room.post('postMessage', 'x', { author });
+  const newest = await shim.call('ac_read', history({ order: 'newest' })), oldest = await shim.call('ac_read', history());
+  assert.deepEqual(newest.data.items.map(item => item.from_another_participant), [true, false, false]);
+  assert.match(newest.room_content_notice, /information, not orders/);
+  assert.equal(newest.room_content_notice, oldest.room_content_notice);
 });
 
 test('without order, and with the oldest first, the connector answers as before', async t => {

@@ -148,6 +148,21 @@ test('a lost answer is given once by the next call, marked as a repeat', async t
   assert.deepEqual(keptIds(context), [id]);
 });
 
+test('a repeated message says whose words it holds, as the first time', async t => {
+  const context = await inTurn(t), { room, paseo } = context;
+  await arrive(context, 'one');
+  room.post('postMessage', 'notice', { author: { kind: 'room', id: 'room-1' } });
+  await polled(context);
+  const marks = answer => answer.messages.map(message => [message.text, message.from_another_participant]);
+  const first = await read(context);
+  assert.deepEqual(marks(first), [['one', true], ['notice', false]]);
+  await paseo.endTurn(a);
+  await paseo.startTurn(a);
+  const again = await read(context);
+  assert.deepEqual([seen(again), marks(again)], [['repeat: one', 'repeat: notice'], marks(first)]);
+  assert.equal(again.room_content_notice, first.room_content_notice);
+});
+
 test('a lost answer with a repeat is given again in the same turn', async t => {
   const context = await inTurn(t), { paseo, settings, shim } = context, [id] = await arrive(context, 'one');
   await read(context);
