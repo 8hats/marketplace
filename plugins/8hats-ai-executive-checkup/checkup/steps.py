@@ -869,6 +869,11 @@ def next_steps_text(out):
                         ('offer', 'uploading the file for the detailed report')):
         if _value(ans, step):
             lines.append(f"- {label}: {_value(ans, step)}")
+    if pkg:
+        import au_report
+        advice = au_report.advice_text(pkg)        # the same advice as in the chat; empty where the edition has no local page
+        if advice:
+            lines += ['', advice]
     return '\n'.join(lines) + '\n'
 
 

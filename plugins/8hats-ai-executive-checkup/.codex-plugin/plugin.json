@@ -1,6 +1,6 @@
 {
   "name": "8hats-ai-executive-checkup",
-  "version": "7.26.4",
+  "version": "7.26.5",
   "description": "Audit how you use AI agents on your computer with a local HTML report and optional summary upload to your 8Hats account.",
   "author": {
     "name": "8Hats Lab",

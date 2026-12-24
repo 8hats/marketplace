@@ -373,7 +373,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 if scope:
                     scope.readable |= bool(health.parsed and (ev or file.sidechains or not health.dropped_lines))
                     scope.partial |= bool(health.truncated_tail_lines)
-                    scope.job_gap |= bool(ev and interactive == 'sdk' and not (include_sdk and persons >= 2))
+                    unlabelled = bool(ev and interactive == 'sdk' and not (include_sdk and persons >= 2))
+                    scope.job_gap |= unlabelled
                     if prov == 'codex' and ev and not interactive and not file.automated and not file.worker:
                         # An observed root of unknown launch type has no eligible task labels.
                         scope.job_gap = True

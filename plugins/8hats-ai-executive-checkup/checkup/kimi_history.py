@@ -47,16 +47,60 @@ def roots(home, environ=None):
             (LEGACY, Path(share).expanduser() if share else home / '.kimi'))
 
 
-def _dirs(folder, failed):
+def _owned(path):
+    return not hasattr(os, 'getuid') or path.lstat().st_uid == os.getuid()
+
+
+class LinkedWire(str):
+    """Carry the linked root through discovery, including the reader's tail probe."""
+
+    def __new__(cls, path, root):
+        wire = super().__new__(cls, path)
+        wire.root = root
+        return wire
+
+    def open_checked(self):
+        import stat
+        path = Path(self)
+        for item in [self.root, *reversed(_way(path, self.root))]:
+            if item.is_symlink() or not _owned(item):
+                raise PermissionError(errno.EACCES, 'Unsafe linked Kimi store', str(item))
+        # Pin each directory while descending. Recheck the actual descriptors before reading.
+        parts = [self.root, *path.relative_to(self.root).parts]
+        parent = None
+        try:
+            for i, part in enumerate(parts):
+                last = i == len(parts) - 1
+                flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_NONBLOCK if last else os.O_DIRECTORY)
+                fd = os.open(part, flags, dir_fd=parent)
+                if parent is not None:
+                    os.close(parent)
+                parent = fd
+                info = os.fstat(fd)
+                if info.st_uid != os.getuid() or last and not stat.S_ISREG(info.st_mode):
+                    raise PermissionError(errno.EACCES, 'Unsafe linked Kimi store', self)
+            stream = os.fdopen(parent, 'rb')
+            parent = None
+            return stream
+        finally:
+            if parent is not None:
+                os.close(parent)
+
+
+def _dirs(folder, failed, linked=False):
     from history_sources import excluded
     if excluded(folder):
         return []
     try:
+        if linked and not _owned(folder):
+            raise PermissionError(errno.EACCES, 'Foreign Kimi folder', str(folder))
         with os.scandir(folder) as entries:
             out = []
             for entry in entries:
                 try:
                     if not entry.name.startswith('.') and not entry.is_symlink() and entry.is_dir(follow_symlinks=False):
+                        if linked and not _owned(Path(entry.path)):
+                            raise PermissionError(errno.EACCES, 'Foreign Kimi folder', entry.path)
                         out.append(Path(entry.path))
                 except OSError as error:
                     failed(error)
@@ -71,11 +115,11 @@ def _way(path, session):
     return [path, *path.parents][:len(path.relative_to(session).parts)]
 
 
-def _regular(path, session):
+def _regular(path, session, linked=False):
     """A file with no link on the way to it."""
     from history_sources import link
     try:
-        return not any(map(link, _way(path, session))) and path.is_file()
+        return all(not link(p) and (not linked or _owned(p)) for p in reversed(_way(path, session))) and path.is_file()
     except OSError:
         return False
 
@@ -86,6 +130,16 @@ def _has_files(folder):
         return not excluded(folder) and any(not entry.name.startswith('.') for entry in os.scandir(folder))
     except OSError:
         return False
+
+
+def _linked_store(root, home):
+    """The real folder of a store that is itself a link: only a folder of the same user inside the home folder, else None."""
+    try:
+        real, base = root.resolve(strict=True), Path(home).resolve(strict=True)
+        mine = hasattr(os, 'getuid') and os.open in os.supports_dir_fd and _owned(real)
+        return real if mine and real.is_dir() and base in real.parents else None
+    except (OSError, RuntimeError):
+        return None
 
 
 def log_files(home, errors=None, environ=None):
@@ -109,28 +163,34 @@ def log_files(home, errors=None, environ=None):
         stores = {(r['store'], Path(r['root'])): None for r in doc['rows']
                   if r['provider'] == 'kimi' and Path(r['path']) in selected}
     for store, root in stores:
-        if root.is_symlink():
-            continue
+        trees = [root / name for name in (('sessions',) if store == CODE else ('sessions', 'imported_sessions'))]
+        linked = history_sources.link(root)
+        if linked:
+            real = _linked_store(root, home)
+            # One link, the store itself. A tree inside it that is a link again, or that the person did not confirm, stays closed.
+            trees = [] if real is None else [tree for name in trees if not history_sources.link(tree := real / name.name)
+                                             and (doc is None or tree in selected)]
+        elif doc is not None and store == LEGACY:
+            trees = [tree for tree in trees if tree in selected]
         if store == CODE:
-            for workspace in _dirs(root / 'sessions', failed):
-                for session in _dirs(workspace, failed):
+            for workspace in [w for tree in trees for w in _dirs(tree, failed, linked)]:
+                for session in _dirs(workspace, failed, linked):
                     wire = session / 'agents' / 'main' / 'wire.jsonl'
                     if any(map(history_sources.excluded, _way(wire, session))):
                         continue                       # left out by the person: neither read nor an error
-                    if _regular(wire, session):
-                        files.append(str(wire))
+                    if _regular(wire, session, linked):
+                        files.append(LinkedWire(wire, real) if linked else str(wire))
                     elif _has_files(session):
                         unsupported(session)
         else:
             folders = []
-            if doc is None or root / 'sessions' in selected:
-                folders = [s for w in _dirs(root / 'sessions', failed) for s in _dirs(w, failed)]
-            if doc is None or root / 'imported_sessions' in selected:
-                folders += _dirs(root / 'imported_sessions', failed)
+            for tree in trees:
+                found = _dirs(tree, failed, linked)
+                folders += found if tree.name == 'imported_sessions' else [s for w in found for s in _dirs(w, failed, linked)]
             for session in folders:
                 wire = session / 'wire.jsonl'
-                if _regular(wire, session):
-                    files.append(str(wire))
+                if _regular(wire, session, linked):
+                    files.append(LinkedWire(wire, real) if linked else str(wire))
                 elif _has_files(session):
                     unsupported(session)            # e.g. only context.jsonl: no timestamps, so no measurement
     return files

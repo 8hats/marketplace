@@ -1,0 +1,151 @@
+{
+ "about": "The words of the advice for each main problem, letter for letter the texts accepted for the Cabinet (24.12.2026). Do not reword them here: the tests compare them with a saved copy of the Cabinet's own output.",
+ "words": {
+  "facts": {
+   "action": "write your facts down once",
+   "how": "Paste this once into Claude Code or Codex. Your AI writes the page with you, reads it in every new chat and shows you every change before saving it.",
+   "title": "Write your facts down once",
+   "prompt": "Help me write a short fact sheet, so that you know my facts in every chat.\n\n1. Collect the facts I had to add or correct: names, terms, prices, dates, rules, limits. If you can open my recent chats, look there first. Then ask me about what is missing, five questions at most.\n2. Write the facts that stay the same on one page, sorted by client or project, and save it as ~/ai-notes/facts.md. One page can cover several clients, so leave out passwords, private details about other people and anyone’s health, legal or money details.\n3. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n4. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you start a task, read ~/ai-notes/facts.md. If you need a fact that is neither there nor in my request, ask me. Never fill the gap with a guess. When I correct a fact, offer to update the page.”\n\n5. Leave everything else in the instructions file as it is. Show me the new page and the exact change, and wait for my OK before you save anything. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "every new chat starts with your facts, so you don’t have to type them again. When a fact is missing, AI asks you instead of guessing."
+  },
+  "goal": {
+   "action": "agree on the goal before the work starts",
+   "how": "Paste this once into Claude Code or Codex. Your AI adds the rule to its own instructions and shows you the change before saving it.",
+   "title": "Agree on the goal first",
+   "prompt": "Update my standing instructions so that we agree on the goal before you start.\n\n1. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n2. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you start a task, tell me in two sentences who the result is for, what it must achieve and what you will leave out. If my request doesn’t say, ask me first, three questions at most, and wait for my answer. For a quick question, just answer.”\n\n3. Leave everything else in the file as it is. Show me the exact change and wait for my OK before you save it. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "you see a misunderstanding before the work starts, not after the first version."
+  },
+  "check": {
+   "action": "make proof a standing rule",
+   "how": "Paste this once into Claude Code or Codex. Your AI adds the rule to its own instructions and shows you the change before saving it.",
+   "title": "Make proof a standing rule",
+   "prompt": "Update my standing instructions so that you show me proof before you say a task is done.\n\n1. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n2. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you start a task with several steps, say in one sentence what the finished result is and how you will check it. Before you say it is done, run that check. Then show me where the result is, what you checked, what you found and what you could not verify. Beside every number, date or claim, say where it came from. For health, money, law or a live system, your own check is not enough: name the outside source I must open myself.”\n\n3. Leave everything else in the file as it is. Show me the exact change and wait for my OK before you save it. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "the rule is there in every new chat, so you don’t have to ask each time. You review the evidence instead of checking from scratch."
+  },
+  "sources": {
+   "action": "ask for the source of every fact",
+   "how": "Paste this once into Claude Code or Codex. Your AI adds the rule to its own instructions and shows you the change before saving it.",
+   "title": "Ask for the source of every fact",
+   "prompt": "Update my standing instructions so that you never present a guess as a fact.\n\n1. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n2. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Work from the documents and facts I give you. If you need one that I haven’t given you, ask me before you write. Beside every name, number, date, quote and reference, say where it comes from: the file and page, or the link you opened. If you can’t find a source, write “not found”. You may go on with open background research, but mark a lead you haven’t confirmed “unverified”.”\n\n3. Leave everything else in the file as it is. Show me the exact change and wait for my OK before you save it. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "every fact comes with its source, so you can check the ones that matter. What AI couldn’t find is marked “not found”."
+  },
+  "style": {
+   "action": "write your style down once",
+   "how": "Paste this once into Claude Code or Codex. Your AI writes the page with you, reads it in every new chat and shows you every change before saving it.",
+   "title": "Write your style down once",
+   "prompt": "Help me write a short style note, so that your first version sounds and looks the way I want.\n\n1. Ask me for two or three results I was happy with and for the corrections I make most often. If you can open my recent chats, look there first.\n2. Write a note of ten lines at most: language, tone, length, layout, words to avoid, and one short example that is right. Save it as ~/ai-notes/style.md. One page can cover several clients, so leave out passwords, private details about other people and anyone’s health, legal or money details.\n3. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n4. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you write or format anything for me, read ~/ai-notes/style.md and follow it. Check your result against it before you show it to me. When I correct the style, offer to update the note.”\n\n5. Leave everything else in the instructions file as it is. Show me the new page and the exact change, and wait for my OK before you save anything. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "every new chat starts from your style, so you don’t have to repeat the same corrections."
+  },
+  "setup": {
+   "action": "write your setup down once",
+   "how": "Paste this once into Claude Code or Codex. Your AI writes the page with you, reads it in every new chat and shows you every change before saving it.",
+   "title": "Write your setup down once",
+   "prompt": "Help me write a short setup note, so that you know in every chat what works on my computer.\n\n1. Find out which tools and versions my projects use, which commands start and test them, and what you may not open. Look at the project files first, then ask me about what is missing.\n2. Write it on one page, sorted by project, with the errors we already solved, and save it as ~/ai-notes/setup.md. One page can cover several clients, so leave out passwords, private details about other people and anyone’s health, legal or money details.\n3. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n4. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you run anything in a project, read ~/ai-notes/setup.md and test that the tools you need work. If one is missing, tell me before you start. When we solve a setup error, offer to add it to the note.”\n\n5. Leave everything else in the instructions file as it is. Show me the new page and the exact change, and wait for my OK before you save anything. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "every new chat knows your tools and commands, and you hear about a missing one before the work starts."
+  },
+  "rewrites": {
+   "action": "let AI learn from what you rewrite",
+   "how": "Paste this once into Claude Code or Codex. Your AI writes the page with you, reads it in every new chat and shows you every change before saving it.",
+   "title": "Let AI learn from what you rewrite",
+   "prompt": "Help me turn my own corrections into rules, so that I don’t have to rewrite your next result.\n\n1. Ask me for two or three of your results and the versions I made from them. Compare them and tell me what I changed and why you think I changed it. Let me correct you.\n2. Write the reasons as short rules, ten at most, with one example each, and save them as ~/ai-notes/my-rules.md. One page can cover several clients, so leave out passwords, private details about other people and anyone’s health, legal or money details.\n3. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n4. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you start a task, read ~/ai-notes/my-rules.md and follow it. When I say that I will finish something myself, ask me for my version afterwards, compare it with yours and offer one new rule.”\n\n5. Leave everything else in the instructions file as it is. Show me the new page and the exact change, and wait for my OK before you save anything. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "AI sees what you change in its results, and every new chat starts from those rules."
+  },
+  "mixed": {
+   "action": "keep every correction you make",
+   "how": "Paste this once into Claude Code or Codex. Your AI writes the page with you, reads it in every new chat and shows you every change before saving it.",
+   "title": "Keep every correction",
+   "prompt": "Help me keep my corrections, so that I don’t have to make the same one twice.\n\n1. Collect the last corrections I gave you. If you can open my recent chats, look there first. Otherwise ask me for three examples.\n2. Write one short rule for each correction that could come up again, ten at most. Add the facts and checks these tasks need every time, and save it all as ~/ai-notes/my-rules.md. One page can cover several clients, so leave out passwords, private details about other people and anyone’s health, legal or money details.\n3. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n4. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you start a task, read ~/ai-notes/my-rules.md and follow it. If my request lacks one of the facts or checks listed there, ask me first. When I send a result back, say in one line what was wrong and offer one new rule for the page.”\n\n5. Leave everything else in the instructions file as it is. Show me the new page and the exact change, and wait for my OK before you save anything. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "a correction you make once is there in every new chat."
+  },
+  "finish": {
+   "action": "give every task a finish line",
+   "how": "Paste this once into Claude Code or Codex. Your AI adds the rule to its own instructions and shows you the change before saving it.",
+   "title": "Give every task a finish line",
+   "prompt": "Update my standing instructions so that every task has a clear end.\n\n1. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n2. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you start a task with several steps, say in one sentence what must exist at the end. Then keep working until it exists. If you need a decision from me, ask for it and say what is left. End every task with one line: “Finished”, where the result is and how you checked it, or “Not finished” and what is missing. Keep open tasks in ~/ai-notes/open.md, without passwords, private details about other people or anyone’s health, legal or money details, and in a new chat remind me of them once.”\n\n3. Leave everything else in the file as it is. Show me the exact change and wait for my OK before you save it. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "for every task you see whether it is finished, what is missing and what is still open."
+  },
+  "proof": {
+   "action": "make proof a standing rule",
+   "how": "Paste this once into Claude Code or Codex. Your AI adds the rule to its own instructions and shows you the change before saving it.",
+   "title": "Make proof a standing rule",
+   "prompt": "Update my standing instructions so that you show me proof before you say a task is done.\n\n1. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n2. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you start a task with several steps, say in one sentence what the finished result is and how you will check it. Before you say it is done, run that check. Then show me where the result is, what you checked, what you found and what you could not verify. Beside every number, date or claim, say where it came from. For health, money, law or a live system, your own check is not enough: name the outside source I must open myself.”\n\n3. Leave everything else in the file as it is. Show me the exact change and wait for my OK before you save it. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "the rule is there in every new chat, so you don’t have to ask each time. You review the evidence instead of checking from scratch."
+  },
+  "stops": {
+   "action": "get the questions at the start",
+   "how": "Paste this once into Claude Code or Codex. Your AI adds the rule to its own instructions and shows you the change before saving it.",
+   "title": "Get the questions at the start",
+   "prompt": "Update my standing instructions so that you stop less often during a larger task.\n\n1. Open the instructions file you load in all my projects: ~/.claude/CLAUDE.md in Claude Code, ~/.codex/AGENTS.md in Codex. Create it if it doesn’t exist.\n2. Add the rule below. If a similar rule is already there, improve it instead of adding a second one.\n\n“Before you start a task with several steps, ask me everything you need to know in one message. Then work until the result is ready. Where a step is easy to undo, decide yourself and list your choices at the end. Stop only for a decision that is mine. Always ask before you spend money, publish, contact anyone, delete or overwrite anything, or change live data or a live system.”\n\n3. Leave everything else in the file as it is. Show me the exact change and wait for my OK before you save it. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "AI asks its questions in one message at the start and doesn’t wait for you at every step."
+  },
+  "nothing": {
+   "action": "turn a good request into a template",
+   "how": "Paste this once into Claude Code or Codex. Your AI writes the template with you and shows it to you before saving it.",
+   "title": "Turn a good request into a template",
+   "prompt": "Help me turn a request that worked well into a template I can use again.\n\n1. Ask me for one request whose first result I could use as it was. If you can open my recent chats, suggest two or three and let me choose.\n2. Write a template from it: the goal, the facts you needed, the limits and how the result was checked. Mark what changes each time with [brackets]. Leave out passwords, private details about other people and anyone’s health, legal or money details.\n3. Show me the template and wait for my OK. Then save it as ~/ai-notes/template.md and tell me how to use it in a new chat. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "a request that already worked for you, ready to use again or to give to a colleague."
+  },
+  "unknown": {
+   "action": "turn a good request into a template",
+   "how": "Paste this once into Claude Code or Codex. Your AI writes the template with you and shows it to you before saving it.",
+   "title": "Turn a good request into a template",
+   "prompt": "Help me turn a request that worked well into a template I can use again.\n\n1. Ask me for one request whose first result I could use as it was. If you can open my recent chats, suggest two or three and let me choose.\n2. Write a template from it: the goal, the facts you needed, the limits and how the result was checked. Mark what changes each time with [brackets]. Leave out passwords, private details about other people and anyone’s health, legal or money details.\n3. Show me the template and wait for my OK. Then save it as ~/ai-notes/template.md and tell me how to use it in a new chat. If you can’t open or save files, give me the text and tell me where to paste it.",
+   "benefit": "a request that already worked for you, ready to use again or to give to a colleague."
+  }
+ },
+ "reasons": {
+  "facts": "AI had wrong facts, or some were missing.",
+  "goal": "AI understood the goal differently.",
+  "check": "AI hadn’t checked the result.",
+  "sources": "AI made something up.",
+  "style": "the tone or the format wasn’t what you wanted.",
+  "setup": "a tool or the setup didn’t work."
+ },
+ "sentences": {
+  "returned": "You sent back or took over {n} of your {total} tasks{kinds}.",
+  "kinds": " across all kinds of work",
+  "reason": "The reason we saw most often: {reason}",
+  "reason_tied": "One of the reasons we saw most often: {reason}",
+  "reason_none": "We saw no single reason behind it.",
+  "own_both": "You took over both yourself.",
+  "own_all": "You took over all {n} yourself.",
+  "own_some": "You took over {own} of them yourself.",
+  "finish": "For {n} of your {total} tasks{kinds}, AI never said it had finished.",
+  "finish_all": "AI never said it had finished any of your {total} tasks{kinds}.",
+  "finish_text": "They may still be finished. You just can’t tell from the chat.",
+  "stops": "Only {n} of your {total} requests kept AI working for 10 minutes or more.",
+  "stops_none": "None of your {total} requests kept AI working for 10 minutes or more.",
+  "stops_text": "That is fine for quick questions. In a larger task, every stop brings you back.",
+  "proof_one": "You had to check that result yourself or take AI’s word for it. One message is not a pattern yet.",
+  "proof_all": "Each time, you had to check the result yourself or take AI’s word for it.",
+  "proof_some": "In those {n}, you had to check the result yourself or take AI’s word for it.",
+  "nothing": "We found nothing that happens often enough to call a problem. There is nothing to fix here.",
+  "unknown": "There is not enough here to name a main problem.",
+  "heading": "What you can improve now: {action}",
+  "heading_try": "One thing to try: {action}",
+  "check": "Today it is {n} of {total}{unit}. The number should go {direction}.",
+  "last": "Last result: {n} of {total} {result}. Run Checkup again and compare."
+ },
+ "measures": {
+  "proof": {
+   "counts": "without evidence",
+   "result": "'done' messages had no evidence of a check",
+   "unit": ""
+  },
+  "finish": {
+   "counts": "tasks AI never said it finished",
+   "result": "tasks were never reported finished",
+   "unit": " tasks"
+  },
+  "stops": {
+   "counts": "requests with 10 minutes of AI work or more",
+   "result": "requests kept AI working for 10 minutes or more",
+   "unit": " requests"
+  },
+  "returned": {
+   "counts": "tasks sent back or taken over",
+   "result": "tasks were sent back or taken over",
+   "unit": " tasks"
+  }
+ }
+}
