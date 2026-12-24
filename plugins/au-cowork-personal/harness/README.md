@@ -1,6 +1,6 @@
 # Personal Cowork durable Host adapter
 
-`@au-cowork/harness-personal` 2.4.2 (updated packages; share folder for files, invitations from the usual server only, marked room content since 2.4.0; safer file sending and credential renewal since 2.3.1; `ac_ask` since 2.3.0; calm room watch health since 2.1.3) is a Cordis **Host** bundle for 8Hats/DeepSeek. Install this directory with the profile's plugin manager. Its generic patch only inserts `au-cowork-harness-personal`; it does not disable deployment-specific MCP/coordinator rows. The operator must disable the old competing bundle locally to avoid duplicate tools or connection leases.
+`@au-cowork/harness-personal` 2.5.0 (private default share folder; updated packages since 2.4.1; share folder for files, invitations from the usual server only, marked room content since 2.4.0; safer file sending and credential renewal since 2.3.1; `ac_ask` since 2.3.0; calm room watch health since 2.1.3) is a Cordis **Host** bundle for 8Hats/DeepSeek. Install this directory with the profile's plugin manager. Its generic patch only inserts `au-cowork-harness-personal`; it does not disable deployment-specific MCP/coordinator rows. The operator must disable the old competing bundle locally to avoid duplicate tools or connection leases.
 
 ## Deployment configuration
 
