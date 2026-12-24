@@ -295,6 +295,8 @@ node <shim> <grant.json> save <wire id> <new file>
 
 Call `ac_files` with no arguments to list files. Use `limit` only with `wire_ids` to receive a subset.
 Use `open_wire_id` alone to open one file.
+The list starts with the oldest files that the agent has not received, at most 100; for the newest ones call `ac_read` with
+`kind: "history"` and `order: "newest"`, and open a file by its id.
 
 The command is the shim itself. The agent finds it with the real paths in the descriptions of `ac_send_file` and
 `ac_files`, in the answer that refuses a `path`, and as `save_command` in the answers of `ac_files`. It prints one
