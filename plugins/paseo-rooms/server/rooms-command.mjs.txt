@@ -14,6 +14,9 @@ const usage = `Usage:
   rooms move <agent> <new agent>                      gives its connection and unread messages to another agent
   rooms disconnect <agent>
 
+"rooms move" needs a room service that can move connections. Until yours can, it answers move_not_supported and
+changes nothing: the old agent keeps its connection and its messages.
+
 Do not put the link in the command: other users can read the arguments of a process.`;
 
 const tools = {
