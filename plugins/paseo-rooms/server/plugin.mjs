@@ -7,7 +7,7 @@ import { Health } from './health.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
 import { hasLeft, Seats } from './seats.mjs';
-import { installShim, SERVER_NAME, shimSettings, socketFile } from './shims.mjs';
+import { installShim, SERVER_NAME, shareFolder, shimSettings, socketFile } from './shims.mjs';
 import { ShimSocket } from './socket.mjs';
 import { Bindings, prepareStorage, storageRoot } from './storage.mjs';
 import { Wakes } from './wakes.mjs';
@@ -41,7 +41,7 @@ export function createPlugin({ connectorSource, shimSource, commandSource, env =
       wakes.opened(request.agentId);
       if (!request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
-        const settings = shimSettings(root, shim, request.agentId, request.provider);
+        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env));
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);
         return { ...request, mcpServers: { ...request.mcpServers, [SERVER_NAME]: settings } };

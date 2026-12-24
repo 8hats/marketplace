@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
@@ -29,6 +30,9 @@ export function shimDirectory(root, agentId, options) {
   return directory;
 }
 
+/** The share folder as the connector names it by itself: AC_COWORK_SHARE_DIR, or `cowork-share` in the home folder. */
+export const shareFolder = env => ({ folder: env.AC_COWORK_SHARE_DIR ?? path.join(homedir(), 'cowork-share'), chosen: env.AC_COWORK_SHARE_DIR !== undefined });
+
 function readGrant(root, agentId) {
   const directory = shimDirectory(root, agentId);
   try {
@@ -41,12 +45,13 @@ function readGrant(root, agentId) {
  * The MCP server entry for an agent. After a plugin reload Paseo asks for it again and reopens the
  * agent if it differs, so it must stay the same. It names only the token's file, because providers
  * pass it on as process arguments, which other users can read. The token is made once for each agent.
- * The file also names the provider, because the shim believes only Codex about its sandbox.
+ * The file also names the provider, because the shim believes only Codex about its sandbox, and the only folder
+ * whose files an agent may send. It comes from the daemon, so that an agent does not choose it with its own shell.
  */
-export function shimSettings(root, shim, agentId, provider) {
+export function shimSettings(root, shim, agentId, provider, share) {
   const filename = path.join(shimDirectory(root, agentId, { create: true }), 'grant.json'), socket = socketFile(root), saved = readGrant(root, agentId);
-  if (saved?.socket !== socket || saved.provider !== provider) {
-    writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider })}\n`);
+  if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen) {
+    writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share })}\n`);
   }
   // In the desktop app Node is part of Electron, which runs a script only when told to.
   return { type: 'stdio', command: process.execPath, args: [shim, filename], env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {} };

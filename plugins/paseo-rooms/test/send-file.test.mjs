@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import fs, { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { shareFolder } from '../server/shims.mjs';
 import { seatDirectory } from '../server/storage.mjs';
 import { fakeCodex } from '../test-support/codex.mjs';
 import { allPoll, setup, shimSettings, start } from '../test-support/plugin.mjs';
@@ -16,11 +18,11 @@ const MiB = 1024 * 1024;
 
 /**
  * An open shim, started by a stand-in for Codex, and a folder that the agent's sandbox allows beside
- * one that it forbids.
+ * one that it forbids. The first is the share folder, unless `share` names another one.
  */
-async function running(t, { provider = 'codex', env, ...options } = {}) {
-  const { root, room, ids } = await setup(t), plugin = start(t, root, room);
-  const work = path.dirname(root), allowed = path.join(work, 'allowed'), forbidden = path.join(work, 'forbidden');
+async function running(t, { provider = 'codex', env, share, ...options } = {}) {
+  const { root, room, ids } = await setup(t), work = path.dirname(root), allowed = path.join(work, 'allowed'), forbidden = path.join(work, 'forbidden');
+  const plugin = start(t, root, room, { env: { AC_COWORK_SHARE_DIR: share?.(work) ?? allowed } });
   for (const directory of [allowed, forbidden]) mkdirSync(directory);
   const secret = path.join(forbidden, 'secret.txt'), report = path.join(allowed, 'report.txt');
   writeFileSync(secret, 'secret');
@@ -286,7 +288,7 @@ test('an agent whose sandbox closes the way to the plugin is told at once what t
       chmodSync(socket, 0o600);
       const grant = context.settings.args.at(-1);
       chmodSync(grant, 0);
-      assert.match((await act(context, 'send', report)).error.message, /If you are Codex, call ac_send_file with the full path of the file\. If that is refused and the file is small, call ac_send_file with data_base64/);
+      assert.match((await act(context, 'send', report)).error.message, /If you are Codex, call ac_send_file with the full path of the file\. If that is refused and the file is small and in the share folder, call ac_send_file with data_base64/);
       chmodSync(grant, 0o600);
       renameSync(grant, path.join(work, 'grant'));
       assert.equal((await act(context, 'send', report)).error.code, 'unknown_agent');
@@ -390,9 +392,9 @@ test('Codex sends nothing from the storage of the plugin either, also when its s
   assert.equal((await send({ path: report }, meta)).isError, undefined);
 });
 
-test('the command sends nothing from the folders where the connector keeps its connections by itself', async t => {
+test('the command sends nothing from the folders where the plugin and the connector keep their connections without settings', async t => {
   const context = await running(t, { provider: 'claude' }), { room, work } = context, home = path.join(work, 'home'), own = path.join(work, 'own');
-  const cases = [[path.join(home, '.local', 'share', 'au-cowork-central'), {}], [path.join(home, '.au-cowork-central'), {}], [own, { AC_COWORK_HOME: own }], [path.join(work, 'local', 'au-cowork-central'), { LOCALAPPDATA: path.join(work, 'local') }]];
+  const cases = [[path.join(home, '.local', 'share', 'paseo-rooms'), {}], [path.join(home, '.local', 'share', 'au-cowork-central'), {}], [path.join(home, '.au-cowork-central'), {}], [own, { AC_COWORK_HOME: own }], [path.join(work, 'local', 'au-cowork-central'), { LOCALAPPDATA: path.join(work, 'local') }]];
   for (const [folder, env] of cases) {
     const file = path.join(folder, 'nested', 'made-up.json');
     mkdirSync(path.dirname(file), { recursive: true });
@@ -414,13 +416,77 @@ require('node:module').syncBuiltinESMExports();`);
   assert.equal(room.files.length, 0);
 });
 
-test('files beside the storage are sent, also with a similar name', async t => {
-  const context = await running(t, { provider: 'claude' }), { root, room, work } = context, link = path.join(work, 'link');
-  mkdirSync(`${root}-notes`);
-  for (const file of [`${root}-notes/a.txt`, `${root}.txt`]) writeFileSync(file, 'beside');
-  symlinkSync(`${root}.txt`, link);
-  for (const file of [`${root}-notes/a.txt`, `${root}.txt`, link]) assert.equal((await act(context, 'send', file)).sent, true, file);
-  assert.equal(room.files.length, 3);
+// The share folder, as in the connector: only its files are sent.
+
+test('only files in the share folder are sent, whatever the path looks like, for every provider', async t => {
+  for (const provider of ['claude', 'codex']) {
+    await t.test(provider, async t => {
+      const context = await running(t, { provider }), { room, work, allowed, codex } = context, nested = path.join(allowed, 'a', 'b'), inside = path.join(nested, 'in.txt');
+      const outside = path.join(work, 'out.txt'), similar = path.join(`${allowed}-2`, 'x.txt'), out = path.join(allowed, 'out'), into = path.join(work, 'into'), hard = path.join(allowed, 'hard');
+      for (const folder of [nested, path.dirname(similar)]) mkdirSync(folder, { recursive: true });
+      for (const file of [inside, outside, similar]) writeFileSync(file, path.basename(file));
+      symlinkSync(outside, out);
+      symlinkSync(inside, into);
+      linkSync(outside, hard);
+      const meta = { ...codex.meta, 'codex/sandbox-state-meta': { allowed: work } };
+      const send = provider === 'codex' ? file => context.send({ path: file }, meta) : file => act(context, 'send', file);
+      for (const [file, code] of [[outside, 'file_outside_share_folder'], [similar, 'file_outside_share_folder'], [out, 'file_outside_share_folder'], [`${allowed}/../out.txt`, 'file_outside_share_folder'], [hard, 'file_has_other_names']]) {
+        const { error } = await send(file);
+        assert.equal(error?.code, code, file);
+        assert.ok(error.message.includes(allowed), 'the answer names the share folder');
+      }
+      assert.equal(room.files.length, 0);
+      for (const file of [inside, into]) assert.equal((await send(file)).error, undefined, file);
+      assert.deepEqual(room.files.map(item => String(item.bytes)), ['in.txt', 'in.txt']);
+    });
+  }
+});
+
+test('the daemon names the share folder, not the shell of the agent', async t => {
+  const context = await running(t, { provider: 'claude' }), { room, work, allowed, shim, settings } = context, file = path.join(work, 'out.txt');
+  writeFileSync(file, 'x');
+  assert.equal((await act({ ...context, env: { AC_COWORK_SHARE_DIR: work, HOME: work } }, 'send', file)).error.code, 'file_outside_share_folder');
+  assert.equal(room.files.length, 0);
+  assert.ok((await shim.tools()).find(tool => tool.name === 'ac_send_file').description.includes(allowed));
+  // Another folder reaches an agent that is open already.
+  await context.plugin.cleanup();
+  const next = start(t, context.root, room, { env: { AC_COWORK_SHARE_DIR: path.join(work, 'next') } }), { token } = JSON.parse(readFileSync(settings.args.at(-1), 'utf8'));
+  mkdirSync(path.join(work, 'next'));
+  assert.deepEqual(await shimSettings(next, 'agent-a', { provider: 'claude' }), settings);
+  assert.equal(JSON.parse(readFileSync(settings.args.at(-1), 'utf8')).token, token);
+  writeFileSync(path.join(work, 'next', 'x'), 'x');
+  assert.equal((await act(context, 'send', path.join(work, 'next', 'x'))).sent, true);
+});
+
+test('a folder that cannot be the share folder sends nothing', async t => {
+  for (const [name, share, home = 'home'] of [['with the storage in it', work => work], ['the disk', () => '/'], ['in the storage', work => path.join(work, 'storage', 'handover')], ['absent', work => path.join(work, 'absent')], ['a file', work => path.join(work, 'allowed', 'report.txt')], ['relative', () => 'allowed'], ['with the home folder in it', work => path.join(work, 'allowed'), 'allowed/home']]) {
+    await t.test(name, async t => {
+      const context = await running(t, { provider: 'claude', share }), { room, work, report } = context;
+      const { error } = await act({ ...context, env: { HOME: path.join(work, home) } }, 'send', report);
+      assert.equal(error.code, 'share_folder_refused');
+      assert.match(error.message, /nothing was sent.*AC_COWORK_SHARE_DIR/);
+      assert.equal(room.files.length, 0);
+      assert.equal(existsSync(path.join(work, 'absent')), false, 'a mistyped setting makes no folder');
+    });
+  }
+});
+
+test('without a setting the share folder is made in the home folder, private, and only a real one is used', async t => {
+  const context = await running(t, { provider: 'claude' }), { room, work, report, settings } = context, folder = path.join(work, 'cowork-share'), file = path.join(folder, 'x');
+  // As the daemon writes it without AC_COWORK_SHARE_DIR; its own home folder here is the real one.
+  const grant = settings.args.at(-1);
+  writeFileSync(grant, JSON.stringify({ ...JSON.parse(readFileSync(grant, 'utf8')), share: shareFolder({}) }).replaceAll(path.join(homedir(), 'cowork-share'), folder));
+  assert.equal((await act(context, 'send', report)).error.code, 'file_outside_share_folder');
+  assert.equal(statSync(folder).mode & 0o777, 0o700);
+  writeFileSync(file, 'x');
+  assert.equal((await act(context, 'send', file)).sent, true);
+  chmodSync(folder, 0o770);
+  assert.equal((await act(context, 'send', file)).error.code, 'share_folder_refused');
+  chmodSync(folder, 0o700);
+  renameSync(folder, `${folder}-real`);
+  symlinkSync(`${folder}-real`, folder);
+  assert.equal((await act(context, 'send', file)).error.code, 'share_folder_refused');
+  assert.equal(room.files.length, 1);
 });
 
 test('the command saves nothing into the storage of the plugin', async t => {
@@ -443,8 +509,10 @@ test('bytes with the credential of any open connection are not sent, whatever wa
     linkSync(recordFile(root, agent, ids[agent]), hard);
     writeFileSync(copy, text);
     const answers = [await act(context, 'send', hard), await act(context, 'send', copy), await shim.call('ac_send_file', { data_base64: Buffer.from(text).toString('base64'), filename: 'x' })];
+    // The connector may replace its record at any moment. Then the hard link is the only name of the old one.
+    assert.ok(['file_has_other_names', 'file_contains_credential'].includes(answers[0].error?.code), agent);
+    assert.deepEqual(answers.slice(1).map(answer => answer.error?.code), ['file_contains_credential', 'file_contains_credential'], agent);
     for (const answer of answers) {
-      assert.equal(answer.error?.code, 'file_contains_credential', agent);
       assert.ok(!JSON.stringify(answer).includes(readRecord(root, agent, ids[agent]).credential));
     }
   }

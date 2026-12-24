@@ -1,6 +1,6 @@
 // Proves on a real, throwaway Paseo daemon that agents of different providers send and save the same 2 MiB
-// file by path, with the command that the plugin names to the model, and that an agent in a sandbox sends
-// nothing that it may not read and is told what to do instead. The provider programs are real, the model
+// file by path, with the command that the plugin names to the model, that they send nothing from outside the share
+// folder, and that an agent in a sandbox sends nothing that it may not read and is told what to do instead. The provider programs are real, the model
 // is a stand-in on localhost (`test-support/fake-model.mjs`), so no login is used. Nothing may reach a real
 // model: it would get a shell here. So the programs have no way out but localhost. Usage:
 //   PASEO_BIN=/path/to/paseo node scripts/files-check.mjs [evidence.json]
@@ -26,7 +26,7 @@ const program = name => (process.env.PATH ?? '').split(path.delimiter).map(direc
 const pluginLog = () => paseo('plugin', 'logs', 'paseo-rooms');
 const statusOf = async id => JSON.parse(await paseo('ls', '--json', '--all')).find(agent => agent.id === id)?.status;
 
-const workspace = path.join(work, 'workspace'), secrets = path.join(work, 'secrets'), file = path.join(workspace, 'report 1.bin'), secret = path.join(secrets, 'secret.txt');
+const workspace = path.join(work, 'workspace'), secrets = path.join(work, 'secrets'), file = path.join(daemon.env.HOME, 'cowork-share', 'report 1.bin'), outside = path.join(workspace, 'outside.txt'), secret = path.join(secrets, 'secret.txt');
 const bytes = randomBytes(2 * 1024 * 1024);
 
 /** The command as the provider passed it to the model, with these arguments. */
@@ -67,7 +67,7 @@ async function connected(provider, mode) {
 
 try {
   for (const directory of [workspace, secrets]) mkdirSync(directory);
-  writeFileSync(file, bytes);
+  writeFileSync(outside, 'outside');
   writeFileSync(secret, 'secret');
   await model.listen();
   const homes = Object.fromEntries(['claude', 'claude-sandbox', 'codex', 'opencode'].map(name => [name, path.join(work, `home-${name}`)]));
@@ -84,6 +84,9 @@ try {
     claude: claude('claude'), 'claude-sandbox': { extends: 'claude', label: 'Claude in a sandbox', ...claude('claude-sandbox') },
     codex: { command: [program('codex')], env: { ...local, CODEX_HOME: homes.codex } }, opencode: { command: [program('opencode')], env: { ...local, XDG_CONFIG_HOME: homes.opencode } },
   } } });
+  // The share folder without a setting, in the home folder of the daemon.
+  mkdirSync(path.dirname(file), { mode: 0o700 });
+  writeFileSync(file, bytes);
   await paseo('daemon', 'start');
   assert.equal(process.platform, 'linux', 'this check is only for Linux');
   evidence.programs = Object.fromEntries(['claude', 'codex', 'opencode'].map(name => [name, execFileSync(program(name), ['--version'], { encoding: 'utf8', env: { ...daemon.env, ...local } }).trim()]));
@@ -101,7 +104,10 @@ try {
     const saved = (await turn(id, [...lookup(provider, 'ac_files'), save(room.files.at(-1).id, target)])).at(-1);
     assert.equal(printed(saved).sha256, sha256(bytes), saved);
     assert.equal(sha256(readFileSync(target)), sha256(bytes));
-    step({ step: 'sent and saved by path', provider, mode, size: bytes.length, sameSha256: true });
+    const [refused] = await turn(id, [send(outside)]);
+    assert.equal(printed(refused).error.code, 'file_outside_share_folder', refused);
+    assert.equal(room.files.length, before + 1);
+    step({ step: 'sent and saved by path', provider, mode, size: bytes.length, sameSha256: true, outside: 'refused' });
   }
 
   for (const [provider, mode] of [['claude-sandbox', 'bypassPermissions'], ['codex', 'auto']]) {
