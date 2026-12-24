@@ -96,7 +96,16 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     }
     throw reason;
   };
-  const node = choose(execPath, nodes, checkNode);
+  let node;
+  try { node = choose(execPath, nodes, checkNode); }
+  catch (error) {
+    // The plugin itself is already running. Polling, hooks and owner status
+    // use no child process. Do not hand out a launcher or fall back to PATH.
+    const unavailable = failure('node_not_found', error.message + ' No safe interpreter. Check the installation and reload the plugin.');
+    log(unavailable.message);
+    const reject = () => { throw unavailable; };
+    return { interpreter: null, launcherError: unavailable.message, checkNode: reject, checkCli: reject, checkSandbox: reject };
+  }
   const useElectron = isDesktop && node === execPath;
   const interpreter = useElectron ? '/usr/bin/env -S ELECTRON_RUN_AS_NODE=1 ' + node : node;
   // npm may nest the server inside the globally installed CLI package.
@@ -121,10 +130,13 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     } else if (entries.includes(file)) check(file, 'script', context);
     else throw failure('paseo_cli_not_found', (entry ?? 'Paseo worker') + ': Cannot identify the running CLI.');
   };
-  let script;
+  let script, launcherError;
   try { script = choose(runningCli, entries, checkScript); }
-  catch (error) { log('paseo_cli_not_found: ' + error.message + ' Wakes need the Paseo API.'); }
-  return { node, script, interpreter, electron: useElectron,
+  catch (error) {
+    launcherError = 'paseo_cli_not_found: ' + error.message + ' Wakes need the Paseo API.';
+    log(launcherError);
+  }
+  return { node, script, interpreter, launcherError, electron: useElectron,
     checkNode: () => checkNode(node),
     checkCli: () => { checkNode(node); checkScript(script); },
     checkSandbox(reader, provider) {

@@ -85,7 +85,12 @@ export class ShimSocket {
     if (line === null) { socket.destroy(); return; }
     const request = JSON.parse(line);
     // From the `rooms` command, which has its own token.
-    if (request?.op === 'rooms') { this.#end(socket, { result: await this.rooms.run(request) }); return; }
+    if (request?.op === 'rooms') {
+      const result = await this.rooms.run(request);
+      if (request.command === 'status' && this.programs?.launcherError) result.launcher_error = this.programs.launcherError;
+      this.#end(socket, { result });
+      return;
+    }
     const agentId = authenticate(this.root, request ?? undefined);
     if (this.programs && request.op === 'check_sandbox') {
       this.programs.checkSandbox(request.node, request.codex);

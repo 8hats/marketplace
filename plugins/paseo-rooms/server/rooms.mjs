@@ -30,13 +30,16 @@ function explain(error, name) {
  * that file next to itself, so it needs no setting when the storage folder is not the usual one.
  */
 export function installCommand(root, source, node) {
-  if (node) {
+  // undefined keeps the ordinary command. null means Cabinet found no safe
+  // interpreter. Replace any previous launcher with non-executable source,
+  // while keeping the authenticated owner socket available for status.
+  if (node !== undefined) {
     if (!source.startsWith('#!/usr/bin/env node\n')) throw failure('invalid_command', 'Unknown rooms interpreter.');
-    source = '#!' + node + source.slice(source.indexOf('\n'));
+    source = (node ? '#!' + node : '') + source.slice(source.indexOf('\n'));
   }
   const directory = path.join(root, 'runtime'), command = path.join(directory, 'rooms.mjs'), token = randomBytes(32).toString('base64url');
   writeFileAtomically(command, source);
-  chmodSync(command, 0o700);
+  if (node !== null) chmodSync(command, 0o700);
   writeFileAtomically(path.join(directory, 'owner.json'), `${JSON.stringify({ socket: socketFile(root), token })}\n`);
   return token;
 }

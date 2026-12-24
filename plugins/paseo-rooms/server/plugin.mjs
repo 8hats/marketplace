@@ -28,7 +28,8 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
     socketFile(root);
     prepareStorage(root);
     const bindings = new Bindings(root);
-    const filename = installConnector(root, connectorSource), shim = installShim(root, cabinet ? cabinetShim(shimSource, programs) : shimSource);
+    const filename = installConnector(root, connectorSource);
+    const shim = cabinet && !programs.node ? null : installShim(root, cabinet ? cabinetShim(shimSource, programs) : shimSource);
     const handover = new Handover({ root, bindings, log });
     const rooms = new Rooms({ root, bindings, handover, log, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
     const wakes = new Wakes({ bindings, handover, log, cli: PaseoCli.find({ root, env, cabinet, programs, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
@@ -45,7 +46,7 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
       if (request.purpose !== 'interactive') return request;
       // Paseo opens an archived agent only to show its history, so this one is in use.
       wakes.opened(request.agentId);
-      if (!request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
+      if (!shim || !request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
         const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env), programs);
         rooms.opened(request.agentId);

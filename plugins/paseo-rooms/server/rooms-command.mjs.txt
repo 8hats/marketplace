@@ -94,6 +94,7 @@ function print(command, result) {
       ...(agent.tools ? [`  ${tools[agent.tools]}`] : []),
     ])),
   }[command]();
+  if (command === 'status' && result.launcher_error) lines.push(plain(result.launcher_error));
   console.log(lines.join('\n'));
 }
 
