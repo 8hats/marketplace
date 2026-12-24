@@ -16,7 +16,7 @@ test('package, Claude, and Codex manifests agree', async () => {
   assert.equal(claude.name, 'au-cowork-moderator'); assert.equal(codex.name, claude.name);
   assert.equal(pkg.version, claude.version); assert.equal(codex.version, claude.version);
   assert.equal(pkg.dependencies['@ours.network/sdk'], undefined);
-  assert.equal(pkg.dependencies['@modelcontextprotocol/sdk'], '1.30.0');
+  assert.equal(pkg.dependencies['@modelcontextprotocol/sdk'], '1.32.0');
 });
 
 test('the advertised server version matches the package version', async () => {
