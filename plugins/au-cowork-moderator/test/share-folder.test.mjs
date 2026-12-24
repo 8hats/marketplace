@@ -7,7 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {ElicitRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {CentralClient,ConnectionStore} from '../src/central-client.mjs';
+import {CentralClient,ConnectionStore,shareDirectory} from '../src/central-client.mjs';
 import {createRuntime} from '../src/server.mjs';
 
 const origin='https://cowork.example',invite=origin+'/#/agent-invite/'+'a'.repeat(43);
@@ -19,8 +19,8 @@ const windows=process.platform==='win32';
 async function connected(run,{share}={}){
  const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'cowork-share-'))),home=path.join(base,'home'),root=path.join(base,'state'),uploads=[];
  await fs.mkdir(home);await fs.mkdir(path.join(base,'other'));
- const saved=Object.fromEntries(['HOME','USERPROFILE','AC_COWORK_SHARE_DIR','AC_COWORK_HOME','PASEO_ROOMS_HOME'].map(key=>[key,process.env[key]]));
- process.env.HOME=process.env.USERPROFILE=home;for(const key of ['AC_COWORK_SHARE_DIR','AC_COWORK_HOME','PASEO_ROOMS_HOME'])delete process.env[key];
+ const saved=Object.fromEntries(['HOME','USERPROFILE','LOCALAPPDATA','AC_COWORK_SHARE_DIR','AC_COWORK_HOME','PASEO_ROOMS_HOME'].map(key=>[key,process.env[key]]));
+ process.env.LOCALAPPDATA=path.join(home,'local-data');process.env.HOME=process.env.USERPROFILE=home;for(const key of ['AC_COWORK_SHARE_DIR','AC_COWORK_HOME','PASEO_ROOMS_HOME'])delete process.env[key];
  const chosen=share?.({base,home,root});if(chosen!==undefined)process.env.AC_COWORK_SHARE_DIR=chosen;
  const client=new CentralClient({origin,store:new ConnectionStore(root),fetchFn:async(url,request)=>{
   if(url.endsWith('/exchange'))return json(accepted);
@@ -32,7 +32,7 @@ async function connected(run,{share}={}){
  try{
   await client.connect({invite});
   const outside=path.join(base,'other','outside.txt');await fs.writeFile(outside,'outside');
-  await run({base,home,root,client,uploads,outside,folder:path.join(home,'cowork-share')});
+  await run({base,home,root,client,uploads,outside,legacy:path.join(home,'cowork-share'),folder:path.join(windows?process.env.LOCALAPPDATA:path.join(home,'.local','share'),'au-cowork-share')});
  }finally{
   await client.disconnect();
   for(const [key,value] of Object.entries(saved))if(value===undefined)delete process.env[key];else process.env[key]=value;
@@ -49,17 +49,57 @@ test('the default share folder is created for its owner only, and a file in it i
  assert.deepEqual(uploads,['inside']);
 }));
 
+test('an existing old folder stays in use until the new one exists, and a setting wins over both',()=>connected(async({client,uploads,folder,legacy,outside})=>{
+ await fs.mkdir(legacy,{mode:0o700});const file=path.join(legacy,'old.txt');await fs.writeFile(file,'old');
+ await client.sendFile({path:file});await assert.rejects(()=>fs.stat(folder),{code:'ENOENT'});
+ await fs.mkdir(folder,{recursive:true,mode:0o700});await refused(client,file,'file_outside_share_folder');
+ process.env.AC_COWORK_SHARE_DIR=path.dirname(outside);await client.sendFile({path:outside});
+ assert.deepEqual(uploads,['old','outside']);
+}));
+
+test('a refusal names the folder checked before asking, even if a new folder appears',()=>connected(async({client,legacy,folder,outside})=>{
+ await fs.mkdir(legacy,{mode:0o700});
+ await overMcp(client,{capabilities:{elicitation:{}},answer:async()=>{
+  await fs.mkdir(folder,{recursive:true,mode:0o700});return {action:'decline'};
+ }},async({send})=>{
+  const {error}=await send(outside);assert.equal(error.code,'file_not_approved');assert.ok(error.message.includes(legacy));
+ });
+}));
+
+test('a broken link at either default is refused without switching folders',()=>connected(async({client,uploads,folder,legacy,outside})=>{
+ await fs.symlink(path.join(legacy,'..','missing'),legacy,'junction');
+ await refused(client,outside,'share_folder_refused');await assert.rejects(()=>fs.stat(folder),{code:'ENOENT'});
+ await fs.unlink(legacy);await fs.mkdir(legacy,{mode:0o700});await fs.mkdir(path.dirname(folder),{recursive:true});
+ await fs.symlink(path.join(legacy,'missing'),folder,'junction');
+ await overMcp(client,{},async({send})=>{
+  const {error}=await send(outside);assert.equal(error.code,'share_folder_refused');assert.ok(error.message.includes(folder));
+ });
+ assert.deepEqual(uploads,[]);
+}));
+
+test('Windows uses local application data even outside the profile',()=>{
+ assert.equal(shareDirectory({platform:'win32',home:'C:\\Users\\test',env:{LOCALAPPDATA:'D:\\Local'}}),'D:\\Local\\au-cowork-share');
+});
+
+test('macOS refusal gives the full path and Finder shortcut',{skip:windows},()=>connected(async({client,folder,outside})=>{
+ const own=Object.getOwnPropertyDescriptor(process,'platform');
+ Object.defineProperty(process,'platform',{...own,value:'darwin'});
+ try{await overMcp(client,{},async({send})=>{
+  const {error}=await send(outside);assert.ok(error.message.includes(folder));assert.match(error.message,/Finder.*Shift.*Command.*G/);
+ });}finally{Object.defineProperty(process,'platform',own);}
+}));
+
 test('a link, "..", a neighbour with a similar name and a hard link do not bring a file into the share folder',()=>connected(async({client,uploads,folder,outside})=>{
- await fs.mkdir(folder);await fs.mkdir(folder+'-2');await fs.writeFile(path.join(folder+'-2','n.txt'),'neighbour');
+ await fs.mkdir(folder,{recursive:true,mode:0o700});await fs.mkdir(folder+'-2');await fs.writeFile(path.join(folder+'-2','n.txt'),'neighbour');
  await fs.symlink(outside,path.join(folder,'link.txt'));await fs.symlink(path.dirname(outside),path.join(folder,'dir'),'junction');
- for(const file of [path.join(folder,'link.txt'),path.join(folder,'dir','outside.txt'),folder+'/../../other/outside.txt',path.join(folder+'-2','n.txt')])await refused(client,file,'file_outside_share_folder');
+ for(const file of [path.join(folder,'link.txt'),path.join(folder,'dir','outside.txt'),folder+path.sep+path.relative(folder,outside),path.join(folder+'-2','n.txt')])await refused(client,file,'file_outside_share_folder');
  await fs.link(outside,path.join(folder,'hard.txt'));
  await refused(client,path.join(folder,'hard.txt'),'file_has_other_names',{confirm:async()=>true});
  assert.deepEqual(uploads,[]);
 }));
 
 test('a path swapped to a file in the share folder after opening is refused',()=>connected(async({client,uploads,folder,outside})=>{
- await fs.mkdir(folder);const link=path.join(folder,'link.txt'),harmless=path.join(folder,'harmless.txt');
+ await fs.mkdir(folder,{recursive:true,mode:0o700});const link=path.join(folder,'link.txt'),harmless=path.join(folder,'harmless.txt');
  await fs.writeFile(harmless,'harmless');await fs.symlink(outside,link);
  const realpath=fs.realpath;let swapped=false;
  fs.realpath=async(...args)=>{if(!swapped){swapped=true;await fs.unlink(link);await fs.symlink(harmless,link);}return realpath(...args);};
@@ -89,13 +129,13 @@ async function atEveryStep({platform,watched,prepare,change,send}){
 for(const platform of windows?['win32']:['linux','darwin']){
  test('no moment of a swap turns an outside file into one in the share folder ('+platform+')',{skip:platform==='linux'&&process.platform!=='linux'},()=>connected(async({base,client,uploads,folder})=>{
   const parent=path.join(base,'parent'),real=path.join(base,'parent-real'),file=path.join(parent,'a.txt');
-  await fs.mkdir(folder);await fs.writeFile(path.join(folder,'a.txt'),'harmless');await fs.mkdir(real);await fs.writeFile(path.join(real,'a.txt'),'secret');
+  await fs.mkdir(folder,{recursive:true,mode:0o700});await fs.writeFile(path.join(folder,'a.txt'),'harmless');await fs.mkdir(real);await fs.writeFile(path.join(real,'a.txt'),'secret');
   await atEveryStep({platform,watched:[parent,real,folder],prepare:async()=>{await fs.rm(parent,{force:true}).catch(()=>fs.rename(parent,real));if(await fs.stat(real).catch(()=>null))await fs.rename(real,parent);},
    change:async()=>{await fs.rename(parent,real);await fs.symlink(folder,parent,'junction');},send:()=>client.sendFile({path:file}).catch(()=>{})});
   assert.ok(!uploads.includes('secret'));
  }));
  test('no moment of removing a hard link hides the other name of the file ('+platform+')',{skip:platform==='linux'&&process.platform!=='linux'},()=>connected(async({client,uploads,folder,outside})=>{
-  await fs.mkdir(folder);const link=path.join(folder,'hard.txt');
+  await fs.mkdir(folder,{recursive:true,mode:0o700});const link=path.join(folder,'hard.txt');
   await atEveryStep({platform,watched:[link,path.dirname(outside),folder],prepare:async()=>{await fs.rm(link,{force:true});await fs.link(outside,link);},change:()=>fs.unlink(link),send:()=>client.sendFile({path:link}).catch(()=>{})});
   assert.deepEqual(uploads,[]);
  }));
@@ -110,13 +150,13 @@ for(const platform of windows?['win32']:['linux','darwin']){
 
 test('the default share folder must be a real folder of this user that nobody else can change',()=>connected(async({home,client,uploads,folder})=>{
  const documents=path.join(home,'Documents'),file=path.join(folder,'a.txt'),confirm=()=>assert.fail('no question');
- await fs.mkdir(documents);await fs.writeFile(path.join(documents,'a.txt'),'document');await fs.symlink(documents,folder,'junction');
+ await fs.mkdir(documents);await fs.writeFile(path.join(documents,'a.txt'),'document');await fs.mkdir(path.dirname(folder),{recursive:true});await fs.symlink(documents,folder,'junction');
  await refused(client,path.join(documents,'a.txt'),'share_folder_refused',{confirm});
  await overMcp(client,{},async({send})=>{const {error}=await send(file);assert.equal(error.code,'share_folder_refused');assert.match(error.message,/AC_COWORK_SHARE_DIR/);assert.match(error.message,/not a link/);});
  // The person may still choose that link by name.
  process.env.AC_COWORK_SHARE_DIR=folder;await client.sendFile({path:file});delete process.env.AC_COWORK_SHARE_DIR;
  assert.deepEqual(uploads.splice(0),['document']);
- await fs.unlink(folder);await fs.mkdir(folder);await fs.writeFile(file,'shared');
+ await fs.unlink(folder);await fs.mkdir(folder,{recursive:true,mode:0o700});await fs.writeFile(file,'shared');
  if(!windows){
   for(const mode of [0o777,0o775,0o722]){await fs.chmod(folder,mode);await refused(client,file,'share_folder_refused',{confirm});}
   await fs.chmod(folder,0o755);
@@ -136,10 +176,10 @@ test('the storage of every connector we ship is neither a share folder nor reada
  assert.deepEqual(uploads,[]);
 }));
 
-test('a folder that the person chose replaces the default one',()=>connected(async({base,home,client,uploads,outside})=>{
+test('a folder that the person chose replaces the default one',()=>connected(async({base,home,folder,client,uploads,outside})=>{
  await client.sendFile({path:outside});
  await fs.writeFile(path.join(home,'h.txt'),'home');await refused(client,path.join(home,'h.txt'),'file_outside_share_folder');
- assert.deepEqual(uploads,['outside']);await assert.rejects(()=>fs.stat(path.join(home,'cowork-share')),{code:'ENOENT'});
+ assert.deepEqual(uploads,['outside']);await assert.rejects(()=>fs.stat(folder),{code:'ENOENT'});await assert.rejects(()=>fs.stat(path.join(home,'cowork-share')),{code:'ENOENT'});
 },{share:({base})=>path.join(base,'other')}));
 
 const bad={

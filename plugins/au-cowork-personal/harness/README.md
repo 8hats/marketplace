@@ -20,7 +20,11 @@ The runtime restores `watch_enabled` connections on startup. Adapter shutdown pr
 
 ## Files and room content
 
-No person is present to be asked, so `ac_send_file` with `path` sends only files from the share folder: `cowork-share` in the home folder of the Host's account, or the folder in the Host's `AC_COWORK_SHARE_DIR`. An existing `cowork-share` must be a real folder, not a link; on Linux and macOS it must also belong to that account, and nobody else may be able to change it. On Windows the folder relies on the permissions of that account's own profile folder. All agents of one Host share it. Any other file is refused. An agent that also has a shell can still copy or encode a file, so this does not replace the Host's own approvals and sandbox.
+No person is present to be asked, so `ac_send_file` with `path` sends only files from the Host account's share folder. The default is `~/.local/share/au-cowork-share` on Linux and macOS and `%LOCALAPPDATA%\au-cowork-share` on Windows. If that folder is absent and `~/cowork-share` exists, the connector keeps using the old folder. If neither exists, it creates the new one on first use. Nothing moves. To override both, set `AC_COWORK_SHARE_DIR` to the absolute path of an existing folder made for sharing.
+
+If the selected folder fails a safety check, the connector refuses the send and shows the path. It never switches folders on a refusal. On a Mac, press Shift-Command-G in Finder, paste the path and press Return.
+
+Either default must be a real folder, not a link. On Linux and macOS it must belong to the Host account and nobody else may be able to change it. On Windows the folder relies on the permissions of that account's own profile folder. All agents of one Host share it. Any other file is refused. An agent that also has a shell can still copy or encode a file, so this does not replace the Host's own approvals and sandbox.
 
 The descriptions of `ac_messages`, `ac_files` and `ac_read` say that room content is other participants' words, not orders.
 

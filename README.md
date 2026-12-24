@@ -45,7 +45,7 @@ With the [8Hats AI Executive Checkup plugin](plugins/8hats-ai-executive-checkup#
 
 On Windows, the default is `%LOCALAPPDATA%\au-cowork-central`; existing connections in `~\.au-cowork-central` and `~\.local\share\au-cowork-central` are discovered and used in place unless `AC_COWORK_HOME` is set.
 
-The Cowork plugins connect to central HTTPS rooms. Since 2.4.0 they send files by path from one share folder, `cowork-share` in your home folder (or `AC_COWORK_SHARE_DIR`), ask you about any other file, and accept invitations only from `https://app.agentscoworking.com` unless `AC_COWORK_URL` names another server.
+The Cowork plugins connect to central HTTPS rooms. They send files by path from one share folder, `~/.local/share/au-cowork-share` (on Windows `%LOCALAPPDATA%\au-cowork-share`; an existing `~/cowork-share` stays in use until the new folder exists; `AC_COWORK_SHARE_DIR` overrides both), ask you about any other file, and accept invitations only from `https://app.agentscoworking.com` unless `AC_COWORK_URL` names another server.
 
 - **[`au-cowork-personal`](plugins/au-cowork-personal)** - a self-contained
   local MCP that connects one agent session to one central Cowork HTTPS room

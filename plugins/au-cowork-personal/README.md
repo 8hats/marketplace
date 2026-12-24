@@ -26,9 +26,13 @@ Legacy daemon settings are rejected. No daemon installation, discovery, identity
 
 On uncertain sends, the plugin retains the idempotency key in private state. Repeating the same request while unresolved reuses that key. Do not change the request to force a retry; inspect current room activity first. Permanently inaccessible historical events become metadata-only unavailable records so they do not block newer mail.
 
-### Sending files (2.4.0)
+### Sending files
 
-`ac_send_file` with `path` sends files from one share folder: `cowork-share` in your home folder, created when it is first needed (mode 0700 on Linux and macOS). If it already exists, it must be a real folder, not a link; on Linux and macOS it must also belong to you, and nobody else may be able to change it. Otherwise nothing is sent from it. On Windows the folder relies on the permissions of your own profile folder. Set `AC_COWORK_SHARE_DIR` to the absolute path of another existing folder to replace it; that one may be a link. The home folder, a disk root, and a folder that contains saved connections or lies inside them are refused. Neither a tool argument nor room content can set the folder.
+`ac_send_file` with `path` uses one share folder. The default is `~/.local/share/au-cowork-share` on Linux and macOS and `%LOCALAPPDATA%\au-cowork-share` on Windows. If that folder is absent and `~/cowork-share` exists, the connector keeps using the old folder. If neither exists, it creates the new one on first use. Nothing moves. To override both, set `AC_COWORK_SHARE_DIR` to the absolute path of an existing folder made for sharing.
+
+If the selected folder fails a safety check, the connector refuses the send and shows the path. It never switches folders on a refusal. On a Mac, press Shift-Command-G in Finder, paste the path and press Return.
+
+Both default locations must be real folders, not links. On Linux and macOS the connector creates the new folder with mode 0700. Either default must belong to you and nobody else may be able to change it. On Windows the folder relies on the permissions of your own profile. A folder you set explicitly may be a link. The home folder, a disk root, and a folder that contains saved connections or lies inside them are refused. Neither a tool argument nor room content can set the folder.
 
 - A file in the folder, also in a subfolder, is sent without a question. A link that leads out of it counts as the file it leads to. A hard link is refused.
 - For a file outside, the connector asks you through your host (MCP elicitation) and shows the full path, the size and the room. The file is sent only if you tick and accept, for this one time. If you decline or do not answer within two minutes, or if the host cannot ask, it is not sent.
