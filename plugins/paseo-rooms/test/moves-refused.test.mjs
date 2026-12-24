@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Bindings } from '../server/storage.mjs';
+import { connected, from, hasRecord, holder, killedCopy, moved, next, openShimOf, other, people, saved, to } from '../test-support/moves.mjs';
+import { allPoll, readHealth, runRooms } from '../test-support/plugin.mjs';
+import { readRecord, until } from '../test-support/storage.mjs';
+
+test('today\'s service cannot move a seat: the old agent keeps it and its messages', async t => {
+  const { root, room, connection, credential, paseo, plugin, move } = await connected(t, { agents: people({ [from]: { status: 'running' } }) });
+  room.canMove = false;
+  room.post();
+  await until(() => paseo.agent(from).queue.length === 1, 'the queued wake');
+  const { code, stdout, stderr } = await move();
+  assert.deepEqual([code, stdout], [1, '']);
+  assert.equal(stderr, 'move_not_supported: The room service cannot move connections yet, or it no longer has this one. The connection was not moved, and the old agent keeps it.\n');
+  assert.deepEqual([holder(root), hasRecord(root, to, connection), readRecord(root, from, connection).credential], [[from], false, credential]);
+  const [left] = saved(root).agents[from].connections;
+  assert.deepEqual([left.state, left.reason, left.move], ['active', undefined, undefined]);
+  await allPoll(room, [from]);
+  // Its wake was withdrawn, so it is told once more.
+  await until(() => paseo.accepted.filter(item => item.agent === from).length === 2 && paseo.agent(from).queue.length === 1, 'the next wake');
+  assert.ok(plugin.lines.some(line => line.includes('was given up code=move_not_supported')));
+  assert.deepEqual([paseo.reloaded, (await runRooms(root, ['status'])).code], [[], 0]);
+});
+
+test('without a network nothing is asked, and the old agent keeps the seat', async t => {
+  const { root, room, connection, paseo, move } = await connected(t);
+  room.offline = true;
+  assert.match((await move()).stderr, /The room service cannot be reached\. The connection was not moved, and the old agent keeps it\./);
+  assert.deepEqual([holder(root), hasRecord(root, to, connection)], [[from], false]);
+  room.offline = false;
+  await allPoll(room, [from]);
+  assert.deepEqual(paseo.accepted, []);
+  // The same command works later.
+  assert.equal((await move()).code, 0);
+});
+
+test('a refusal of the room gives the seat back', async t => {
+  const { root, room, connection, move } = await connected(t);
+  room.onMove = () => ({ status: 409, body: JSON.stringify({ error: { code: 'invalid_state', message: 'closed' } }) });
+  assert.match((await move()).stderr, /^invalid_state: .*The room service refused the move\. The connection was not moved/);
+  assert.deepEqual([holder(root), hasRecord(root, to, connection)], [[from], false]);
+});
+
+test('a lost answer costs nothing: the new credential asks whether the seat has moved', async t => {
+  const { root, room, connection, credential, move } = await connected(t);
+  let asked = 0;
+  room.onMove = carryOut => { const answer = carryOut(); if (++asked === 1) throw new Error('the line broke'); return answer; };
+  assert.equal((await move()).stdout, moved);
+  assert.deepEqual([asked, room.moves.length, room.accepts(credential), room.accepts(readRecord(root, to, connection).credential)], [2, 1, false, true]);
+});
+
+test('a lost request is sent again with the same new credential', async t => {
+  const { room, move } = await connected(t);
+  let asked = 0;
+  room.onMove = carryOut => { if (++asked === 1) throw new Error('the line broke'); return carryOut(); };
+  assert.equal((await move()).stdout, moved);
+  assert.deepEqual([asked, room.moves.length], [2, 1]);
+});
+
+test('an answer that is not a move proves nothing', async t => {
+  const { room, move } = await connected(t);
+  let asked = 0;
+  room.onMove = carryOut => { const answer = carryOut(); return ++asked === 1 ? { status: 200, body: JSON.stringify({ data: { move_id: 'x' } }) } : answer; };
+  assert.equal((await move()).stdout, moved);
+  assert.equal(asked, 2);
+});
+
+test('a seat that was lost before the move is not moved', async t => {
+  const { root, room, connection, move } = await connected(t);
+  room.revoke(from);
+  assert.match((await move()).stderr, /seat_lost: .*the connection was lost before the move/);
+  assert.deepEqual([holder(root), hasRecord(root, to, connection)], [[from], false]);
+});
+
+test('an agent that left the room has nothing to move', async t => {
+  const { root, paseo, move } = await connected(t);
+  assert.equal((await (await openShimOf(t, paseo)).call('disconnect_from_room')).isError, undefined);
+  assert.match((await move()).stderr, /left_by_agent: .*The old agent has left the room\. Nothing was moved\./);
+  assert.deepEqual(holder(root), [from]);
+});
+
+test('what cannot take the seat is refused before anything changes', async t => {
+  const { root, room, move } = await connected(t, { agents: people({ [to]: { archivedAt: '2026-01-01' }, '44444444-2222-4333-8444-555555555555': { capabilities: { supportsMcpServers: false } } }) });
+  const before = readFileSync(path.join(root, 'bindings.json'), 'utf8');
+  for (const [args, code] of [[[from, to], 'agent_archived'], [[from, '44444444'], 'tools_not_supported'], [[from, '5555'], 'agent_not_found'], [[from, from], 'same_agent'], [[other, to], 'not_connected']]) {
+    const { stderr } = await move(args);
+    assert.match(stderr, new RegExp(`^${code}: `));
+    assert.ok(!stderr.includes('link'));
+  }
+  assert.match((await runRooms(root, ['connect', other], room.invite())).stdout, /is connected/);
+  assert.match((await move([from, other])).stderr, /^connection_limit_reached: .*already connected to the room "Fake room"\. Nothing was moved\./);
+  assert.equal(JSON.stringify(saved(root).agents[from]), JSON.stringify(JSON.parse(before).agents[from]));
+  for (const args of [['move'], ['move', from], ['move', from, to, other], ['move', from, to, '--name', 'x']]) assert.match((await runRooms(root, args)).stderr, /^Usage:/);
+});
+
+test('a move that takes long goes on in the background, and status tells about it', async t => {
+  const { root, room, connection, paseo, move } = await connected(t, { patienceMs: 100 });
+  room.post();
+  await until(() => paseo.accepted.length === 1, 'the wake of the old agent');
+  room.onMove = () => ({ status: 503, body: '{}' });
+  const { code, stderr } = await move();
+  assert.equal(code, 1);
+  assert.match(stderr, /has not ended yet( \(central_unavailable\))?\. The plugin goes on with it by itself.*neither agent receives messages from the room "Fake room"; none is lost/);
+  await until(async () => (await runRooms(root, ['status'])).stdout.startsWith(`${from}  "Fake room"  paused, because it is being moved to agent ${to} (last attempt: central_unavailable); neither agent`), 'the status');
+  // Nobody takes part twice, and a link for the new agent is not burned.
+  assert.match((await move([from, other])).stderr, /^move_in_progress: /);
+  const link = room.invite();
+  assert.match((await runRooms(root, ['connect', to], link)).stderr, /^move_in_progress: .*Your invitation link was not used\./);
+  assert.ok(room.unused(link));
+  room.onMove = carryOut => carryOut();
+  await until(() => holder(root)[0] === to, 'the move');
+  await until(() => paseo.reloaded.includes(to) && paseo.accepted.some(item => item.agent === to), 'tools and wake');
+  assert.ok(room.accepts(readRecord(root, to, connection).credential));
+});
+
+test('an unfinished move is a seat that does not receive, for whoever watches the plugin', async t => {
+  const { root, room, move } = await connected(t, { patienceMs: 50, env: { PASEO_ROOMS_HEALTH_TICK_MS: '20' } });
+  room.onMove = () => ({ status: 503, body: '{}' });
+  await move();
+  const copy = killedCopy(t, root);
+  await next(t, copy, room, { hook: false });
+  const { seats } = await until(() => { try { return readHealth(copy); } catch { return null; } }, 'the health file');
+  assert.deepEqual(seats.map(({ seat, expected, reason }) => ({ seat, expected, reason })), [{ seat: from, expected: true, reason: 'watched' }]);
+});
+
+test('disconnect ends an unfinished move and deletes both credentials', async t => {
+  const { root, room, connection, move } = await connected(t, { patienceMs: 50 });
+  room.onMove = () => ({ status: 503, body: '{}' });
+  await move();
+  await until(() => hasRecord(root, to, connection), 'the prepared record');
+  assert.equal((await runRooms(root, ['disconnect', from])).code, 0);
+  assert.deepEqual([holder(root), hasRecord(root, from, connection), hasRecord(root, to, connection)], [[], false, false]);
+  room.onMove = carryOut => carryOut();
+  await delay(100);
+  assert.equal(room.moves.length, 0);
+  assert.match((await runRooms(root, ['connect', to], room.invite())).stdout, /is connected/);
+});
+
+test('an archived agent that is opened during a move given up later gets its seat back', async t => {
+  const { root, room, paseo, move } = await connected(t, { patienceMs: 50 });
+  await paseo.archive(from);
+  await until(() => saved(root).agents[from].connections[0].state === 'paused', 'the pause');
+  room.onMove = () => ({ status: 503, body: '{}' });
+  await move();
+  assert.equal(saved(root).agents[from].connections[0].move.was, 'agent_archived');
+  await paseo.open(from);
+  room.canMove = false;
+  await until(() => saved(root).agents[from].connections[0].state === 'active', 'the seat of the old agent');
+  await allPoll(room, [from]);
+});
+
+test('storage that cannot be written moves nothing', { skip: process.getuid?.() === 0 }, async t => {
+  const { root, room, move } = await connected(t);
+  chmodSync(root, 0o500);
+  const { stderr } = await move().finally(() => chmodSync(root, 0o700));
+  assert.match(stderr, /The plugin cannot write to its storage folder\. Nothing was moved\./);
+  assert.equal(room.moves.length, 0);
+  await allPoll(room, [from]);
+});
+
+test('a seat moves back and forth', async t => {
+  const { root, room, connection, move } = await connected(t);
+  for (const args of [[from, to], [to, from], [from, to]]) assert.equal((await move(args)).code, 0);
+  assert.deepEqual([holder(root), room.moves.length, hasRecord(root, from, connection), hasRecord(root, to, connection)], [[to], 3, false, true]);
+});
+
+test('bindings refuse a move that is not valid', async t => {
+  const { root, plugin } = await connected(t);
+  await plugin.cleanup();
+  const value = saved(root), [seat] = value.agents[from].connections, id = '99999999-2222-4333-8444-555555555555', file = path.join(root, 'bindings.json');
+  for (const change of [{ move: {} }, { move: { id, to, from } }, { move: { id: 'x', to } }, { move: { id, to: 5 } }, { move: { id, to } }, { state: 'paused', move: { id, to, was: 1 } }]) {
+    writeFileSync(file, JSON.stringify({ ...value, agents: { [from]: { connections: [{ ...seat, ...change }] } } }));
+    assert.throws(() => new Bindings(root), { code: 'invalid_bindings' });
+  }
+  writeFileSync(file, JSON.stringify({ ...value, agents: { [from]: { connections: [{ ...seat, state: 'paused', reason: 'moving', move: { id, to } }] } } }));
+  assert.throws(() => new Bindings(root).assertCanConnect(to), { code: 'move_in_progress' });
+});
