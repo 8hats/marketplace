@@ -52,10 +52,11 @@ export class Calls {
    * @param openMs longest wait for a seat that is still opening, for example after a restart.
    * @param handover keeps what the agent was given until it is proven that the agent has it.
    * @param fileShim the name of the only shim that may send files, null if there is none. undefined: any may.
+   * @param launcherError says why there is no such shim.
    * @param onRead called with the agent's id after it received messages or files.
    */
-  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, fileShim, onRead = () => {} }) {
-    Object.assign(this, { root, seats, bindings, handover, log, openMs, fileShim, onRead });
+  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, fileShim, launcherError, onRead = () => {} }) {
+    Object.assign(this, { root, seats, bindings, handover, log, openMs, fileShim, launcherError, onRead });
     this.names = new Set(tools.map(tool => tool.name));
   }
 
@@ -123,7 +124,9 @@ export class Calls {
       saved = key && replies.find(key);
       // An earlier shim may lack a check that the current one makes before it reads a file. This prevents mistakes, not a
       // forged request. A saved answer is still given: that file was sent before.
-      if (!saved && name === 'ac_send_file' && this.fileShim !== undefined && shim !== this.fileShim) {
+      if (!saved && name === 'ac_send_file' && this.fileShim !== undefined && (this.fileShim === null || shim !== this.fileShim)) {
+        // Then nothing shows whether this one is outdated. Opened again now, the agent would get no room tools at all.
+        if (this.fileShim === null) throw failure('launcher_unavailable', `The file was not sent, because the plugin started without a safe interpreter for the room tools. ${this.launcherError()} Ask the owner to repair this and to reload the plugin, and then send the file again. Do not have this agent opened again before that: it would lose the room tools that still work.`);
         throw failure('outdated_shim', 'The room tools were updated after this file command was given out, so this request sent nothing. Open the agent again, and send the file with the command that the description of ac_send_file names then.');
       }
     }

@@ -76,6 +76,8 @@ A shared parent of the storage folder prevents startup. Rooms storage itself mus
 If storage is safe but no interpreter passes, saved rooms keep polling and Paseo API hooks
 still work. Messages wait for tools, invitations stay unused and `rooms move` changes nothing
 until you repair the launcher.
+An agent whose room tools are still open keeps them, but cannot send files (`launcher_unavailable`): repair the launcher
+and reload the plugin before that agent is opened again, or it loses the tools that still work.
 No new room tools or executable command are installed. The plugin logs and the
 authenticated owner socket's `status` response give the first failure. Fix that path and
 reload the plugin before running the command directly.
