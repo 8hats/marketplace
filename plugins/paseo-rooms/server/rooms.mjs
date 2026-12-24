@@ -5,12 +5,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createConnect } from './connect.mjs';
 import { codeOf, failure } from './failure.mjs';
 import { writeFileAtomically } from './files.mjs';
-import { hasLeft } from './seats.mjs';
+import { hasLeft, usualServer } from './seats.mjs';
 import { sameToken, socketFile } from './shims.mjs';
 import { checkAgentDirectory, checkAgentId, seatDirectory } from './storage.mjs';
 
 /** Links are accepted only from this server, or from the one in AC_COWORK_URL. A link alone cannot choose who the agent talks to. */
-const usualServer = 'https://app.agentscoworking.com';
 const originOf = link => { try { return new URL(link).origin; } catch { return null; } };
 
 /** Paseo's own background items, such as a schedule. They outlive a reopened agent. */

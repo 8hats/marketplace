@@ -1,12 +1,12 @@
 import { Calls, listTools } from './calls.mjs';
 import { importConnector, installConnector } from './connector.mjs';
-import { codeOf } from './failure.mjs';
+import { codeOf, failure } from './failure.mjs';
 import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
 import { Handover } from './handover.mjs';
 import { Health } from './health.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
-import { hasLeft, Seats } from './seats.mjs';
+import { hasLeft, Seats, usualServer } from './seats.mjs';
 import { installShim, SERVER_NAME, shareFolder, shimSettings, socketFile } from './shims.mjs';
 import { ShimSocket } from './socket.mjs';
 import { Bindings, prepareStorage, storageRoot } from './storage.mjs';
@@ -16,8 +16,11 @@ import { Wakes } from './wakes.mjs';
  * Unsafe storage, an unreadable bindings file or a wrong connector throws here, so Paseo shows the
  * plugin as failed with the reason. The alternative is a running plugin that polls nothing.
  */
-export function createPlugin({ connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {} }) {
+export function createPlugin({ cabinet = false, connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {} }) {
   return function contribute(server) {
+    if (cabinet && env.AC_COWORK_URL && ![usualServer, usualServer + '/'].includes(env.AC_COWORK_URL)) {
+      throw failure('central_origin_mismatch', 'Remove AC_COWORK_URL from the daemon environment. Cabinet supports only the declared room service.');
+    }
     const root = storageRoot({ env });
     socketFile(root);
     prepareStorage(root);
@@ -94,7 +97,7 @@ export function createPlugin({ connectorSource, shimSource, commandSource, env =
     if (health.instance !== null) faults = new LocalFaults({ root: health.root, instance: health.instance, tickSeconds: health.tickSeconds, log });
     const started = importConnector(filename).then(async connector => {
       if (stopping) return;
-      seats = new Seats({ root, connector, log, ...seatOptions, onHistory: ({ agentId, connectionId, seq }) => { handover.dropHistory(agentId, connectionId, seq); wakes.dropHistory(agentId, connectionId, seq); }, onEvent: item => { wakes.hint(item); return seatOptions.onEvent?.(item); } });
+      seats = new Seats({ root, connector, log, ...seatOptions, cabinet, onHistory: ({ agentId, connectionId, seq }) => { handover.dropHistory(agentId, connectionId, seq); wakes.dropHistory(agentId, connectionId, seq); }, onEvent: item => { wakes.hint(item); return seatOptions.onEvent?.(item); } });
       rooms.seats = seats;
       wakes.start(seats);
       const opened = seats.list().length;
