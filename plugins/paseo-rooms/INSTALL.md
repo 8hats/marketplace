@@ -15,6 +15,17 @@ A release is one folder with these files:
 | `MANIFEST.json` | Plugin id, version, full Git commit, requirements, connector and contract pins, and the sha256 and size of every file. |
 | `SHA256SUMS` | The sha256 of every file, in the format of `sha256sum`. |
 
+If nobody gave you a release folder, build it from this repository. It needs Git, Node and GNU tar, and no npm packages:
+
+```sh
+git clone https://github.com/8hats/marketplace.git
+cd marketplace
+git checkout <commit>                        # the commit you were told to install
+node plugins/paseo-rooms/scripts/package-release.mjs --out <new folder outside the clone>
+```
+
+That new folder is the release folder.
+
 ## 1. Check the release
 
 ```sh
@@ -72,7 +83,22 @@ paseo plugin logs paseo-rooms                       # "started, saved seats: <n>
 The health file `~/.local/state/incidents/v1/producers/paseo-rooms/<server id>/health.json` has
 `"state": "active"`. The server id is in `<home>/server-id`. The README explains how to connect agents.
 
-## 4. Roll back or uninstall
+## 4. Update
+
+`paseo plugin install` refuses a plugin that is already there, and `paseo plugin reload` starts the old folder again. So
+check and unpack the new release as in part 1, into a folder of its own, and then:
+
+```sh
+paseo plugin disable paseo-rooms
+paseo plugin remove paseo-rooms
+paseo plugin install ~/.local/opt/paseo-rooms/<new version>-<commit>/paseo-rooms
+```
+
+Paseo itself keeps running. The connections stay, and nobody needs a new invitation. Until the new version runs, the room
+tools of the agents answer with an error; messages wait in the room. Check the result as in part 3. Keep the folder of the
+earlier version: to go back, do the same with that folder.
+
+## 5. Roll back or uninstall
 
 1. **Stop it.**
 
