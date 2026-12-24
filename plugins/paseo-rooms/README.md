@@ -43,11 +43,12 @@ JSON on stderr and exits 1. Only the helper may save a row after consent. It wri
 the same row to `daemon.json` and the index, with one row per storage. Use private
 directories (0700) and atomic file replacements (0600).
 
-Cabinet prefers the Node executable running the plugin and the CLI of that Paseo installation.
+Cabinet uses only the Node executable running the plugin and the CLI of that Paseo installation.
 The server can be beside the CLI package or nested inside it. Desktop in `/opt/Paseo` or
 unpacked under your home folder uses its own Electron in Node mode to read `app.asar`.
-The fallback locations under `/usr` and `/usr/local` are `bin/node` and
-`lib/node_modules/@getpaseo/cli/bin/paseo`. Neither `PATH` nor `PASEO_CLI` selects a program.
+This includes system installations under `/usr` and `/usr/local`. If a check fails, Cabinet
+reports the reason and stops that launch. It never tries another installation. Neither
+`PATH` nor `PASEO_CLI` selects a program.
 If the CLI is unavailable, wakes wait for Paseo's first API hook. Reading a file by path through
 the Codex sandbox requires a matching native `bin/codex` under one of the system prefixes. A Codex
 installed through npm starts with a script and is not accepted for this.
