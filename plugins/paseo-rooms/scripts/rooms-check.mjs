@@ -10,6 +10,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ThrowawayDaemon } from '../test-support/daemon.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
+import { filesWith } from '../test-support/files-with.mjs';
 import { leases, until } from '../test-support/storage.mjs';
 
 const daemon = new ThrowawayDaemon(), { work, root, paseo } = daemon;
@@ -60,8 +61,6 @@ async function connect(agent, ...more) {
   links.push(link.split('/').at(-1));
   return { link, ...await rooms(['connect', agent, ...more], link) };
 }
-const filesWith = text => readdirSync(work, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
-  .map(entry => path.join(entry.parentPath, entry.name)).filter(file => readFileSync(file).includes(text)).map(file => path.relative(work, file));
 
 try {
   // The daemon's most talkative log level, so that the search for the link sees all it can write.
@@ -163,11 +162,11 @@ try {
   await until(() => { look(); return seen.decoy; }, 'the decoy in the process list');
   child.kill();
   await paseo('send', later.id, `post ${decoy}`);
-  const decoyFiles = filesWith(decoy);
+  const decoyFiles = filesWith(work, decoy);
   assert.ok(decoyFiles.includes('paseo-home/daemon.log'), `the decoy in the daemon log, found in ${decoyFiles}`);
   assert.ok(seen.command > 0);
   assert.deepEqual(seen.link, [], 'a link in the process list');
-  const linkFiles = links.flatMap(filesWith);
+  const linkFiles = links.flatMap(link => filesWith(work, link));
   assert.deepEqual(linkFiles, [], 'a link in a file');
   const printed = [await pluginLog(), JSON.stringify(evidence.steps)];
   assert.ok(!links.some(link => printed.some(text => text.includes(link))), 'a link in the plugin log or an answer');
