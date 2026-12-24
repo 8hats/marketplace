@@ -28,7 +28,7 @@ async function fixture(run){
   if(route==='/credentials/rotate'){server.valid=next;return json({credential:next,credential_id:'renewed',expires_at:'2099-01-01T00:00:00.000Z'});}
   await delay(100000,undefined,{signal:request.signal});
  };
- const clients=[],client=()=>{const value=new CentralClient({store,fetchFn});clients.push(value);return value;};
+ const clients=[],client=()=>{const value=new CentralClient({origin,store,fetchFn});clients.push(value);return value;};
  try{await run({server,store,client});}
  finally{for(const value of clients)await value.disconnect();await fs.rm(base,{recursive:true,force:true});}
 }

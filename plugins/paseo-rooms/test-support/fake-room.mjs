@@ -150,6 +150,10 @@ export class FakeRoom {
       this.files.push({ agent, name: decodeURIComponent(headers['x-file-name']), mime: headers['content-type'], bytes: Buffer.from(body) });
       return this.#data({ id }, 201);
     }
+    if (route === '/files') {
+      const shared = this.#events.filter(event => event.resource.kind === 'attachment').map(({ resource: { id } }) => ({ id, author: this.#authors.get(id), attachment: { filename: 'file.txt', mime: 'text/plain', size: 1, hash: '0'.repeat(64) } }));
+      return this.#data({ files: shared, has_more: false });
+    }
     const message = /^\/(?:messages|files)\/(.+)$/.exec(route)?.[1];
     if (message) await this.onRead();
     if (this.unreadable.has(message)) return this.#error(503, 'central_unavailable');

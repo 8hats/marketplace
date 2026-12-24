@@ -36,7 +36,7 @@ test('runtime shutdown preserves watch intent and the next runtime automatically
   if(url.endsWith('/session'))return json({});
   return hold(options);
  };
- const first=await createRuntime({injectedServer:server(),clientOptions:{store,fetchFn}});
+ const first=await createRuntime({injectedServer:server(),clientOptions:{origin,store,fetchFn}});
  store.testCleanups.push(()=>first.shutdown());
  const connected=await first.client.connect({invite:origin+'/#/agent-invite/'+'b'.repeat(43)});
  assert.equal((await store.load(connected.connection_id)).watch_enabled,true);

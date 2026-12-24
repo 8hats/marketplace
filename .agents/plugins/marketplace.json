@@ -51,6 +51,30 @@
         "authentication": "ON_USE"
       },
       "category": "Productivity"
+    },
+    {
+      "name": "au-cowork-personal",
+      "source": {
+        "source": "local",
+        "path": "./plugins/au-cowork-personal"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "au-cowork-moderator",
+      "source": {
+        "source": "local",
+        "path": "./plugins/au-cowork-moderator"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools"
     }
   ]
 }
