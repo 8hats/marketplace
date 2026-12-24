@@ -35,7 +35,7 @@ test('legacy state keeps original files and leases; duplicate identities and sym
 });
 test('connector header uses this profile name and version for exchange, reads, mutations and binary requests',async()=>{
  const calls=[];
- const client=new CentralClient({store:{init:async()=>{},acquire:async()=>{},save:async()=>{},release:async()=>{}},fetchFn:async(url,options)=>{
+ const client=new CentralClient({origin,store:{init:async()=>{},acquire:async()=>{},save:async()=>{},release:async()=>{}},fetchFn:async(url,options)=>{
   calls.push({url,...options});return new Response(JSON.stringify({data:url.endsWith('/exchange')?{credential:'b'.repeat(43),room_id:'r',agent_id:'a'}:{room:{}}}));
  }});client.startMonitor=()=>{};
  try{

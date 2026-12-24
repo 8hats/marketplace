@@ -10,7 +10,7 @@ import { connectorSource, saveSeat, scratch } from '../test-support/storage.mjs'
 
 async function exchange(root, room, agentId, invite) {
   const { CentralClient, ConnectionStore } = await importConnector(installConnector(root, connectorSource));
-  const client = new CentralClient({ store: new ConnectionStore(seatDirectory(root, agentId)), origin: null, fetchFn: room.fetchFn });
+  const client = new CentralClient({ store: new ConnectionStore(seatDirectory(root, agentId)), origin: room.origin, fetchFn: room.fetchFn });
   try {
     return await client.connect({ invite, as_agent: agentId });
   } finally {

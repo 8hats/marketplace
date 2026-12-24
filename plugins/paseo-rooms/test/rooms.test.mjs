@@ -370,6 +370,25 @@ test('a second connect names the room and the way to switch, and keeps the link'
   assert.ok(room.unused(link));
 });
 
+test('a link to another server is refused before any request, and the answer names the setting', async t => {
+  const { room, connect } = await running(t, {}, { env: { AC_COWORK_URL: undefined } }), link = room.invite();
+  const { code, stderr } = await connect(link);
+  assert.equal(code, 1);
+  assert.match(stderr, /^other_server: .*https:\/\/app\.agentscoworking\.com.*AC_COWORK_URL.*The link was not used/);
+  assert.equal(room.requests.length, 0);
+  assert.ok(room.unused(link));
+  // The usual server is accepted without the setting. This one is a stand-in with the same name.
+  const usual = await running(t, {}, { env: { AC_COWORK_URL: undefined } });
+  usual.room.origin = 'https://app.agentscoworking.com';
+  assert.equal((await usual.connect()).code, 0);
+});
+
+test('a saved connection to another server keeps polling without the setting', async t => {
+  const { root, room } = await setup(t);
+  start(t, root, room, { env: { AC_COWORK_URL: undefined } });
+  await allPoll(room, ['agent-a']);
+});
+
 test('a link that does not work, or whose use is unclear, is reported as such', async t => {
   const { root, room, connect } = await running(t);
   for (const link of ['https://room.invalid/', 'hello', `${room.origin}/#/agent-invite/${'x'.repeat(43)}`]) assert.match((await connect(link)).stderr, /^invalid_invitation: /);

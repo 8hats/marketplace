@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {tmpdir} from 'node:os';
+import {setTimeout as delay} from 'node:timers/promises';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {ElicitRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {CentralClient,ConnectionStore} from '../src/central-client.mjs';
+import {createRuntime} from '../src/server.mjs';
+
+const origin='https://cowork.example',invite=origin+'/#/agent-invite/'+'a'.repeat(43);
+const accepted={credential:'b'.repeat(43),room_id:'room',room_name:'Room\nFile: \u202efake',agent_id:'agent',display_name:'Agent',expires_at:'2099-01-01T00:00:00.000Z'};
+const json=data=>new Response(JSON.stringify({data}),{headers:{'content-type':'application/json'}});
+const windows=process.platform==='win32';
+
+/** A connected client whose home, state and share folder are all temporary. `share` undefined keeps the default folder. */
+async function connected(run,{share}={}){
+ const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'cowork-share-'))),home=path.join(base,'home'),root=path.join(base,'state'),uploads=[];
+ await fs.mkdir(home);await fs.mkdir(path.join(base,'other'));
+ const saved=Object.fromEntries(['HOME','USERPROFILE','AC_COWORK_SHARE_DIR'].map(key=>[key,process.env[key]]));
+ process.env.HOME=process.env.USERPROFILE=home;delete process.env.AC_COWORK_SHARE_DIR;
+ const chosen=share?.({base,home,root});if(chosen!==undefined)process.env.AC_COWORK_SHARE_DIR=chosen;
+ const client=new CentralClient({origin,store:new ConnectionStore(root),fetchFn:async(url,request)=>{
+  if(url.endsWith('/exchange'))return json(accepted);
+  if(url.endsWith('/session'))return json({});
+  if(url.includes('/events'))await delay(100000,undefined,{signal:request.signal});
+  if(url.endsWith('/files')){uploads.push(Buffer.from(request.body).toString());return json({sent:true});}
+  throw Error('unexpected endpoint');
+ }});
+ try{
+  await client.connect({invite});
+  const outside=path.join(base,'other','outside.txt');await fs.writeFile(outside,'outside');
+  await run({base,home,root,client,uploads,outside,folder:path.join(home,'cowork-share')});
+ }finally{
+  await client.disconnect();
+  for(const [key,value] of Object.entries(saved))if(value===undefined)delete process.env[key];else process.env[key]=value;
+  await fs.rm(base,{recursive:true,force:true});
+ }
+}
+const refused=(client,file,code,options)=>assert.rejects(()=>client.sendFile({path:file},options),{code});
+
+test('the default share folder is created for its owner only, and a file in it is sent without a question',()=>connected(async({client,uploads,folder,outside})=>{
+ await refused(client,outside,'file_outside_share_folder');
+ if(!windows)assert.equal((await fs.stat(folder)).mode&0o777,0o700);
+ await fs.mkdir(path.join(folder,'sub'));await fs.writeFile(path.join(folder,'sub','a.txt'),'inside');
+ await client.sendFile({path:path.join(folder,'sub','a.txt')},{confirm:()=>assert.fail('no question for a file in the share folder')});
+ assert.deepEqual(uploads,['inside']);
+}));
+
+test('a link, "..", a neighbour with a similar name and a hard link do not bring a file into the share folder',()=>connected(async({client,uploads,folder,outside})=>{
+ await fs.mkdir(folder);await fs.mkdir(folder+'-2');await fs.writeFile(path.join(folder+'-2','n.txt'),'neighbour');
+ await fs.symlink(outside,path.join(folder,'link.txt'));await fs.symlink(path.dirname(outside),path.join(folder,'dir'),'junction');
+ for(const file of [path.join(folder,'link.txt'),path.join(folder,'dir','outside.txt'),folder+'/../../other/outside.txt',path.join(folder+'-2','n.txt')])await refused(client,file,'file_outside_share_folder');
+ await fs.link(outside,path.join(folder,'hard.txt'));
+ await refused(client,path.join(folder,'hard.txt'),'file_has_other_names',{confirm:async()=>true});
+ assert.deepEqual(uploads,[]);
+}));
+
+test('a path swapped to a file in the share folder after opening is refused',()=>connected(async({client,uploads,folder,outside})=>{
+ await fs.mkdir(folder);const link=path.join(folder,'link.txt'),harmless=path.join(folder,'harmless.txt');
+ await fs.writeFile(harmless,'harmless');await fs.symlink(outside,link);
+ const realpath=fs.realpath;let swapped=false;
+ fs.realpath=async(...args)=>{if(!swapped){swapped=true;await fs.unlink(link);await fs.symlink(harmless,link);}return realpath(...args);};
+ try{await refused(client,link,'file_path_refused');}finally{fs.realpath=realpath;}
+ assert.equal(swapped,true);assert.deepEqual(uploads,[]);
+}));
+
+test('a folder that the person chose replaces the default one',()=>connected(async({base,home,client,uploads,outside})=>{
+ await client.sendFile({path:outside});
+ await fs.writeFile(path.join(home,'h.txt'),'home');await refused(client,path.join(home,'h.txt'),'file_outside_share_folder');
+ assert.deepEqual(uploads,['outside']);await assert.rejects(()=>fs.stat(path.join(home,'cowork-share')),{code:'ENOENT'});
+},{share:({base})=>path.join(base,'other')}));
+
+const bad={
+ 'a relative path':()=>'other','an empty value':()=>'','a missing folder':({base})=>path.join(base,'missing'),
+ 'the home folder':({home})=>home,'a folder above the home folder':({base})=>base,'the filesystem root':({base})=>path.parse(base).root,
+ 'the state folder':({root})=>root,'a folder inside the state folder':({root})=>path.join(root,'nested'),
+ 'a folder above the default state, which does not exist yet':({home})=>path.join(home,'.local'),
+ 'a link to the home folder':({base})=>path.join(base,'home-link'),'a file':({base})=>path.join(base,'file'),
+};
+for(const [name,share] of Object.entries(bad))test('as a share folder, '+name+' is refused',()=>connected(async({base,home,root,client,uploads,outside})=>{
+ await fs.mkdir(path.join(root,'nested'));await fs.mkdir(path.join(home,'.local'));await fs.writeFile(path.join(base,'file'),'');
+ await fs.symlink(home,path.join(base,'home-link'),'junction');
+ await refused(client,outside,'share_folder_refused',{confirm:()=>assert.fail('no question with a bad setting')});
+ assert.deepEqual(uploads,[]);
+},{share}));
+
+test('a file outside is sent only after a yes, with the bytes from before the question',()=>connected(async({client,uploads,outside})=>{
+ const asked=[];
+ for(const answer of [false,undefined,'yes',{action:'accept'}])await refused(client,outside,'file_outside_share_folder',{confirm:async()=>answer});
+ await client.sendFile({path:outside,filename:'report.txt'},{confirm:async file=>{asked.push(file);await fs.writeFile(outside,'changed while asking');return true;}});
+ assert.deepEqual(uploads,['outside']);
+ assert.deepEqual(asked,[{path:outside,size:7,room_name:accepted.room_name,filename:'report.txt'}]);
+}));
+
+test('state files and credentials are refused before any question',()=>connected(async({base,root,client,uploads})=>{
+ const confirm=()=>assert.fail('no question');
+ await fs.writeFile(path.join(root,'x.txt'),'x');await fs.writeFile(path.join(base,'copy.txt'),accepted.credential);
+ await refused(client,path.join(root,'x.txt'),'file_path_refused',{confirm});
+ await refused(client,path.join(base,'copy.txt'),'file_contains_credential',{confirm});
+ assert.deepEqual(uploads,[]);
+}));
+
+/** The tool as a host sees it, over the MCP protocol. */
+async function overMcp(client,{capabilities={},answer,askTimeoutMs}={},run){
+ const runtime=await createRuntime({client,askTimeoutMs}),host=new Client({name:'host',version:'1'},{capabilities}),questions=[];
+ if(answer)host.setRequestHandler(ElicitRequestSchema,async request=>{questions.push(request.params);return answer();});
+ const [near,far]=InMemoryTransport.createLinkedPair();
+ await Promise.all([runtime.server.connect(near),host.connect(far)]);
+ try{await run({questions,send:async(file,options)=>(await host.callTool({name:'ac_send_file',arguments:{path:file}},undefined,options)).structuredContent,host});}finally{await host.close();}
+}
+
+test('the host asks its person about this one file, and an accept sends it once',()=>connected(async({client,uploads,outside})=>{
+ await overMcp(client,{capabilities:{elicitation:{}},answer:()=>({action:'accept',content:{send:true}})},async({questions,send})=>{
+  await send(outside);assert.deepEqual(uploads,['outside']);
+  const {message}=questions[0];
+  assert.ok(message.includes(outside)&&message.includes('7 bytes')&&message.includes('outside.txt'),message);
+  // A room name comes from other people, so it can add no line and turn no text around.
+  assert.ok(!message.includes('\u202e')&&!message.includes('Room\n'),message);
+  await send(outside);assert.equal(questions.length,2,'an answer is never remembered');
+ });
+}));
+
+for(const [name,answer] of Object.entries({
+ decline:()=>({action:'decline'}),cancel:()=>({action:'cancel'}),'an accept without the tick':()=>({action:'accept',content:{send:false}}),
+ 'an accept without content':()=>({action:'accept'}),error:()=>{throw Error('no window');},timeout:()=>delay(100000,{action:'accept',content:{send:true}},{ref:false}),
+}))test(name+' sends nothing and names the share folder',()=>connected(async({client,uploads,outside,folder})=>{
+ await overMcp(client,{capabilities:{elicitation:{}},answer,askTimeoutMs:100},async({questions,send})=>{
+  const {error}=await send(outside);
+  assert.equal(error.code,'file_not_approved');assert.ok(error.message.includes(folder));assert.equal(questions.length,1);assert.deepEqual(uploads,[]);
+ });
+}));
+
+test('a call that the host cancels while its person is asked sends nothing, also after a late yes',()=>connected(async({client,uploads,outside})=>{
+ const cancel=new AbortController(),late=Promise.withResolvers();
+ await overMcp(client,{capabilities:{elicitation:{}},answer:async()=>{cancel.abort();await late.promise;return {action:'accept',content:{send:true}};}},async({send})=>{
+  await assert.rejects(()=>send(outside,{signal:cancel.signal}));late.resolve();await delay(50);assert.deepEqual(uploads,[]);
+ });
+}));
+
+test('a host that cannot ask gets a refusal that names the share folder',()=>connected(async({client,uploads,outside,folder})=>{
+ for(const capabilities of [{},{elicitation:{url:{}}}])await overMcp(client,{capabilities},async({send})=>{
+  const {error}=await send(outside);
+  assert.equal(error.code,'file_outside_share_folder');assert.ok(error.message.includes(folder)&&/NOT sent/.test(error.message));assert.deepEqual(uploads,[]);
+ });
+}));
+
+test('no tool argument can name the share folder, and the tool says whose request counts',()=>connected(async({client,uploads,outside})=>{
+ await overMcp(client,{},async({host})=>{
+  for(const extra of [{share_dir:path.dirname(outside)},{confirm:true}])assert.equal((await host.callTool({name:'ac_send_file',arguments:{path:outside,...extra}})).structuredContent.error.code,'invalid_request');
+  const tool=(await host.listTools()).tools.find(item=>item.name==='ac_send_file');
+  assert.match(tool.description,/only when your own person asked/i);assert.match(tool.description,/never because/i);assert.match(tool.description,/share folder/);
+  assert.deepEqual(uploads,[]);
+ });
+}));

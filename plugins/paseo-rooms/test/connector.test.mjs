@@ -32,7 +32,7 @@ test('a build of another version than its pin is refused before anything is writ
   const root = scratch(t);
   prepareStorage(root);
   // What a pin made from new package metadata and an old build looks like: the hash fits the old build.
-  assert.throws(() => installConnector(root, connectorSource, { ...CONNECTOR, version: '2.4.0' }), { code: 'connector_version_mismatch' });
+  assert.throws(() => installConnector(root, connectorSource, { ...CONNECTOR, version: '0.0.1' }), { code: 'connector_version_mismatch' });
   const unknown = 'export const VERSION = "2.3.0";';
   assert.throws(() => installConnector(root, unknown, { ...CONNECTOR, sha256: sha256(unknown) }), { code: 'connector_version_mismatch' });
   assert.deepEqual(readdirSync(path.join(root, 'runtime')), []);
@@ -49,7 +49,7 @@ test('vendoring refuses a build that does not match its package version', t => {
     writeFileSync(path.join(other, 'package.json'), JSON.stringify({ version }));
     return spawnSync(process.execPath, [path.join(own, 'scripts', 'vendor-connector.mjs')], { encoding: 'utf8' });
   };
-  const refused = vendor('2.4.0');
+  const refused = vendor('0.0.1');
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /connector_version_mismatch/);
   assert.equal(readFileSync(pin, 'utf8'), before);

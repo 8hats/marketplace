@@ -23,6 +23,19 @@ export function stateDirectories({platform=process.platform,env=process.env,home
   ? {root:paths.join(env.LOCALAPPDATA||paths.join(home,'AppData','Local'),'au-cowork-central'),legacy:[paths.join(home,'.au-cowork-central'),paths.join(home,'.local','share','au-cowork-central')]}
   : {root:paths.join(home,'.local','share','au-cowork-central'),legacy:[]};
 }
+/** The one folder whose files ac_send_file sends without a question. Only the person sets it, never a tool argument. */
+export const shareDirectory=()=>process.env.AC_COWORK_SHARE_DIR??path.join(homedir(),'cowork-share');
+const sameFile=(left,right)=>left!==undefined&&left.dev===right.dev&&left.ino===right.ino;
+const statIfAny=target=>fs.stat(target,{bigint:true}).catch(error=>{if(['ENOENT','ENOTDIR','EACCES','EPERM'].includes(error.code))return undefined;throw error;});
+/** Whether `folder` (a stat) is `target` or one of the folders above it. Compares identities, not text. */
+async function holds(folder,target){
+ for(let current=target;;current=path.dirname(current)){
+  if(sameFile(await statIfAny(current),folder))return true;
+  if(current===path.dirname(current))return false;
+ }
+}
+/** The real path of a folder that may not exist yet. */
+const realFolder=target=>fs.realpath(target).catch(async error=>{if(error.code!=='ENOENT'||target===path.dirname(target))throw error;return path.join(await realFolder(path.dirname(target)),path.basename(target));});
 function cancelBestEffort(stream){try{void stream?.cancel().catch(()=>{});}catch{}}
 const transientStatus=status=>[408,425,429].includes(status)||(status>=500&&status<=599&&![501,505].includes(status));
 export function retryAfterMillis(value,now=Date.now()){
@@ -58,11 +71,14 @@ export function centralOrigin(value){
  if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.pathname!=='/')throw failure('invalid_central_url');
  return url.origin;
 }
+/** The production service. Another server needs AC_COWORK_URL, so that a link alone cannot choose who the agent talks to. */
+export const CENTRAL_ORIGIN='https://app.agentscoworking.com';
 export function invitation(value,configured){
  const invalid=()=>Object.assign(failure('invalid_invitation'),{input_format:true});
  if(typeof value!=='string'||value.length>8192||/[\u0000-\u0020\u007f]/.test(value))throw invalid();
  let url;try{url=new URL(value);}catch{throw invalid();}
- if(url.protocol!=='https:'||url.username||url.password||url.search||(configured&&url.origin!==centralOrigin(configured)))throw invalid();
+ if(url.protocol!=='https:'||url.username||url.password||url.search)throw invalid();
+ if(url.origin!==(configured?centralOrigin(configured):CENTRAL_ORIGIN))throw Object.assign(invalid(),{foreign_origin:true});
  const canonical=url.pathname==='/'&&url.hash.match(/^#\/agent-invite\/([A-Za-z0-9_-]{43})$/);
  if(canonical)return {origin:url.origin,token:canonical[1]};
  if(url.pathname!=='/agent-instructions')throw invalid();
@@ -452,6 +468,8 @@ export class CentralClient {
    error.operation_id=key;throw error;
   }finally{if(!--this.inflight)for(const event of this.held.splice(0))this.wake(event);}
  }
+ // The room's own notices are the service's words. Anything without a known author counts as another participant's.
+ fromAnother(author){return author?.kind!=='room'&&(author?.id===undefined||author.id!==this.row?.agent_id);}
  async messages(input={}){
   if(!this.row)throw failure('not_connected');
   const current=await this.pruneHeartbeats();
@@ -461,10 +479,10 @@ export class CentralClient {
    try{
    if(event.resource.kind==='message'){
     const message=await this.request('/messages/'+encodeURIComponent(event.resource.id));
-    messages.push({wire_id:message.id,from:message.author,direction:'in',message_kind:'text',body:message.text,text:message.text,at:message.at,...(message.structure?{structure:message.structure}:{}),...(message.reply_to?{reply_to:{wire_id:message.reply_to.id,...(message.reply_to_sentence?{sentence:message.reply_to_sentence}:{})}}:{})});
+    messages.push({wire_id:message.id,from:message.author,direction:'in',message_kind:'text',body:message.text,text:message.text,at:message.at,from_another_participant:this.fromAnother(message.author),...(message.structure?{structure:message.structure}:{}),...(message.reply_to?{reply_to:{wire_id:message.reply_to.id,...(message.reply_to_sentence?{sentence:message.reply_to_sentence}:{})}}:{})});
    }else if(event.resource.kind==='command'){
     const command=await this.request('/commands/'+encodeURIComponent(event.resource.id));command_results.push({request_wire_id:command.command_id,wire_id:event.event_id,result:command.result});
-   }else messages.push({wire_id:event.event_id,message_kind:'room_event',direction:'in',body:JSON.stringify(event),from:{id:this.row.room_id,name:this.row.room_name}});
+   }else messages.push({wire_id:event.event_id,message_kind:'room_event',direction:'in',body:JSON.stringify(event),from:{id:this.row.room_id,name:this.row.room_name},from_another_participant:false});
    consumed.push(event);
    }catch(error){
     if(['not_found','forbidden','result_visibility_changed'].includes(error.code)){messages.push({wire_id:event.event_id,message_kind:'unavailable',code:error.code});consumed.push(event);}
@@ -480,13 +498,14 @@ export class CentralClient {
  }
  async files(input={}){
   if(!this.row)throw failure('not_connected');
+  const sender=file=>({from:file.author??{id:this.row.room_id,name:this.row.room_name},from_another_participant:this.fromAnother(file.author)});
   if(input.open_wire_id){
    const metadata=await this.request('/files/'+encodeURIComponent(input.open_wire_id));
    const downloaded=await this.request('/files/'+encodeURIComponent(input.open_wire_id)+'?content=1',{raw:true});
    if(downloaded.bytes.length!==metadata.attachment.size||createHash('sha256').update(downloaded.bytes).digest('hex')!==metadata.attachment.hash)throw failure('invalid_version_hash');
-   return {file:metadata,data_base64:downloaded.bytes.toString('base64')};
+   return {file:metadata,...sender(metadata),data_base64:downloaded.bytes.toString('base64')};
   }
-  const project=file=>({...file,wire_id:file.id,from:file.author??{id:this.row.room_id,name:this.row.room_name},direction:'in',filename:file.attachment.filename,mime:file.attachment.mime,size:file.attachment.size,sha256:file.attachment.hash});
+  const project=file=>({...file,wire_id:file.id,...sender(file),direction:'in',filename:file.attachment.filename,mime:file.attachment.mime,size:file.attachment.size,sha256:file.attachment.hash});
   if(!input.wire_ids){
    for(let attempt=0;attempt<50;attempt++){
     const after=this.row.files_cursor??0,page=await this.request('/files'+(after?'?after='+after:''));
@@ -509,28 +528,57 @@ export class CentralClient {
   return [this.store.root,...this.store.protectedRoots,...this.store.legacy.map(store=>store.root),root,...legacy];
  }
  // Compare directory identities rather than path text, so links, "..", junctions and case variants resolve alike.
- // The handle is what gets read: a path that no longer names the opened file is refused.
+ // The handle is what gets read: a path that no longer names the opened file is refused. Returns the real path.
  async refuseStatePath(filename,opened){
-  const same=(left,right)=>left!==undefined&&left.dev===right.dev&&left.ino===right.ino;
-  const stat=target=>fs.stat(target,{bigint:true}).catch(error=>{if(['ENOENT','ENOTDIR','EACCES','EPERM'].includes(error.code))return undefined;throw error;});
   const real=await fs.realpath(filename);
   // Both sides are handle stats: Windows can report path and handle identities differently.
   const named=await fs.open(real,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-  try{if(!same(await named.stat({bigint:true}),opened))throw failure('file_path_refused');}finally{await named.close();}
-  const roots=(await Promise.all(this.stateRoots().map(stat))).filter(Boolean);
-  for(let directory=path.dirname(real);;directory=path.dirname(directory)){
-   const info=await stat(directory);
-   if(info&&roots.some(root=>same(info,root)))throw failure('file_path_refused');
-   if(directory===path.dirname(directory))return;
-  }
+  try{if(!sameFile(await named.stat({bigint:true}),opened))throw failure('file_path_refused');}finally{await named.close();}
+  if(await this.isStatePath(path.dirname(real)))throw failure('file_path_refused');
+  return real;
  }
- async sendFile(input){
-  let bytes,filename=input.filename,mime=input.mime??'application/octet-stream';
-  if(input.path){const handle=await fs.open(input.path,constants.O_RDONLY);try{const stat=await handle.stat({bigint:true});if(!stat.isFile()||stat.size>2097152n)throw failure('file_too_large');await this.refuseStatePath(input.path,stat);const buffer=Buffer.alloc(2097153);let size=0;while(size<buffer.length){const result=await handle.read(buffer,size,buffer.length-size,null);if(!result.bytesRead)break;size+=result.bytesRead;}bytes=buffer.subarray(0,size);filename??=path.basename(input.path);}finally{await handle.close();}}
-  else bytes=Buffer.from(input.data_base64,'base64');
+ async isStatePath(directory){
+  const roots=(await Promise.all(this.stateRoots().map(statIfAny))).filter(Boolean);
+  for(const root of roots)if(await holds(root,directory))return true;
+  return false;
+ }
+ /** The share folder's stat. A folder so wide that it holds the home folder or saved credentials is no choice of files. */
+ async shareFolder(){
+  const folder=shareDirectory();
+  try{
+   if(!path.isAbsolute(folder))throw failure('share_folder_refused');
+   // Only the default folder is created: a mistyped setting must not become a new folder.
+   if(process.env.AC_COWORK_SHARE_DIR===undefined)await fs.mkdir(folder,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});
+   const real=await fs.realpath(folder),info=await fs.stat(real,{bigint:true});
+   if(!info.isDirectory()||real===path.dirname(real)||await this.isStatePath(real))throw failure('share_folder_refused');
+   for(const kept of [homedir(),...this.stateRoots()])if(await holds(info,await realFolder(kept)))throw failure('share_folder_refused');
+   return info;
+  }catch{throw failure('share_folder_refused');}
+ }
+ /** Reads the opened file itself. `outside` is its real path when it is not in the share folder. */
+ async readFile(filename){
+  const handle=await fs.open(filename,constants.O_RDONLY|constants.O_NONBLOCK);
+  try{
+   const stat=await handle.stat({bigint:true});if(!stat.isFile()||stat.size>2097152n)throw failure('file_too_large');
+   const real=await this.refuseStatePath(filename,stat);
+   const inside=await holds(await this.shareFolder(),path.dirname(real));
+   // Another name of the same file may be anywhere, so its place in the folder proves nothing.
+   if(inside&&(await handle.stat({bigint:true})).nlink>1n)throw failure('file_has_other_names');
+   const buffer=Buffer.alloc(2097153);let size=0;
+   while(size<buffer.length){const result=await handle.read(buffer,size,buffer.length-size,null);if(!result.bytesRead)break;size+=result.bytesRead;}
+   return {bytes:buffer.subarray(0,size),outside:inside?null:real};
+  }finally{await handle.close();}
+ }
+ /** @param confirm asks the person about one file outside the share folder; anything but `true` means no. */
+ async sendFile(input,{confirm}={}){
+  if(!this.row)throw failure('not_connected');
+  const {bytes,outside}=input.path?await this.readFile(input.path):{bytes:Buffer.from(input.data_base64,'base64')};
+  const filename=input.filename??path.basename(input.path),mime=input.mime??'application/octet-stream';
   if(bytes.length>2097152)throw failure('file_too_large');
   // A hard link or copy of the saved connection passes the location check.
-  if(this.row&&bytes.includes(this.row.credential))throw failure('file_contains_credential');
+  if(bytes.includes(this.row.credential))throw failure('file_contains_credential');
+  // The bytes are already read, so a change during the question is not sent.
+  if(outside&&await confirm?.({path:outside,size:bytes.length,room_name:this.row.room_name,filename})!==true)throw failure('file_outside_share_folder');
   return this.mutation('/files',{bytes,headers:{'content-type':mime,'x-file-name':encodeURIComponent(filename),...(input.reply_to_wire_id?{'x-reply-to-wire-id':input.reply_to_wire_id}:{}),...(input.reply_to_sentence?{'x-reply-to-sentence':String(input.reply_to_sentence)}:{})}});
  }
 }
