@@ -36,3 +36,8 @@ test('submission field details keep their published codes and messages',()=>{
   {path:'reply_to_sentence',code:'too_small',message:'Number must be greater than 0'}
  ]);
 });
+
+test('a long string in place of a list has one error and overflowing numbers keep all failed bounds',()=>{
+ assert.deepEqual(fields({...node,relations:'a'.repeat(65)}),[{path:'relations',code:'invalid_type',message:'Expected array, received string'}]);
+ assert.deepEqual(fields({...reply,reply_to_sentence:-Infinity}).map(field=>field.code),['invalid_type','too_small','too_small']);
+});

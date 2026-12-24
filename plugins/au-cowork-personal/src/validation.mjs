@@ -66,10 +66,22 @@ function describe(issue){
 }
 
 export function submissionFields(issues){
- return issues.slice(0,30).map(issue=>{
+ const fields=[];
+ for(const issue of issues){
+  // A string can trigger the array length check as well as the type error.
   const code=({invalid_format:'invalid_string',invalid_union:'invalid_union_discriminator'})[issue.code]??issue.code;
   const path=issue.path.join('.');
-  const message=describe(issue);
-  return {path,code,message:message.slice(0,512)};
- });
+  if(code==='too_big'&&fields.at(-1)?.code==='invalid_type'&&fields.at(-1).path===path&&issue.origin!=='number')continue;
+  fields.push({path,code,message:describe(issue).slice(0,512)});
+  // JSON exponents can overflow. Zod 3 reported the failed bounds too.
+  if(issue.expected==='number'&&typeof issue.input==='number'&&Math.abs(issue.input)===Infinity){
+   const bound=(code,limit,inclusive=true)=>fields.push({path,code,message:describe({code,minimum:limit,maximum:limit,inclusive})});
+   if(path==='reply_to_sentence'){
+    if(issue.input<0){bound('too_small',0,false);bound('too_small',Number.MIN_SAFE_INTEGER);}
+    else bound('too_big',Number.MAX_SAFE_INTEGER);
+   }else if(issue.input<0)bound('too_small',1);
+  }
+  if(fields.length>=30)break;
+ }
+ return fields.slice(0,30);
 }
