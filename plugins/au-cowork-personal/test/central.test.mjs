@@ -13,7 +13,7 @@ import {createRuntime} from '../src/server.mjs';
 test('expired invitation is explained through MCP without exchange retry or saved credentials',async()=>{
  const root=path.join(await fs.mkdtemp(path.join(tmpdir(),'cowork-expired-')),'private');
  let exchanges=0;
- const client=new CentralClient({store:new ConnectionStore(root),fetchFn:async()=>{exchanges++;return new Response(JSON.stringify({error:{code:'expired'}}),{status:401});}});
+ const client=new CentralClient({origin,store:new ConnectionStore(root),fetchFn:async()=>{exchanges++;return new Response(JSON.stringify({error:{code:'expired'}}),{status:401});}});
  const handlers=new Map();
  const runtime=await createRuntime({client,injectedServer:{registerTool:(name,descriptor,handler)=>handlers.set(name,handler)}});
  try{
@@ -56,7 +56,7 @@ test('credential renewal persists before use and a lost rotation response stops 
    throw Error('unexpected endpoint');
   };
   try{
-   client=new CentralClient({store:new ConnectionStore(root),fetchFn});const connection=await client.connect({invite});
+   client=new CentralClient({origin,store:new ConnectionStore(root),fetchFn});const connection=await client.connect({invite});
    for(let attempt=0;attempt<400&&(lost?client.monitorState!=='credential_rotation_uncertain':polls!==1);attempt++)await delay(25);
    const saved=await client.store.load(connection.connection_id);assert.equal(rotations,1);
    if(lost){assert.equal(client.monitorState,'credential_rotation_uncertain');assert.equal(saved.rotation_pending,true);await client.disconnect();await assert.rejects(()=>client.connect({connection_id:connection.connection_id}),{code:'credential_rotation_uncertain'});}
@@ -82,7 +82,7 @@ test('durable staged inbox survives reconnect without consuming on wake; writes 
   if(url.endsWith('/messages'))return json({result:{status:'committed',data:{id:'outgoing'}}});
   throw Error('unexpected endpoint');
  };
- const client=new CentralClient({store,fetchFn,onEvent:event=>wakes.push(event)});
+ const client=new CentralClient({origin,store,fetchFn,onEvent:event=>wakes.push(event)});
  try{
   const connected=await client.connect({invite,as_agent:'Agent'});
   for(let attempt=0;attempt<400&&!wakes.length;attempt++)await delay(25);
@@ -92,7 +92,7 @@ test('durable staged inbox survives reconnect without consuming on wake; writes 
   assert.equal(calls.some(call=>call.url.endsWith('/ack')),false);
   const tools=centralTools(client);assert.deepEqual(await tools.find(tool=>tool.name==='ac_message').execute({text:'Outgoing'}),{sent:true,wire_id:'outgoing'});
   await client.disconnect();
-  const restarted=new CentralClient({store,fetchFn});await restarted.connect({connection_id:connected.connection_id});
+  const restarted=new CentralClient({origin,store,fetchFn});await restarted.connect({connection_id:connected.connection_id});
   assert.equal((await restarted.wait(1000)).status,'event');
   const messages=await restarted.messages();assert.equal(messages.messages[0].text,'Hello');assert.equal((await store.load(connected.connection_id)).staged.length,0);
   const abort=new AbortController(),pending=restarted.wait(50000,abort.signal);abort.abort();assert.equal((await pending).status,'cancelled');
@@ -132,7 +132,7 @@ test('file consumption before polling and interrupted acknowledgement reconcile 
   }
   throw Error('unexpected endpoint');
  };
- const client=new CentralClient({store,fetchFn});let restarted;
+ const client=new CentralClient({origin,store,fetchFn});let restarted;
  try{
   const connection=await client.connect({invite});
   assert.equal((await client.files({wire_ids:['file']})).files.length,1);
@@ -141,7 +141,7 @@ test('file consumption before polling and interrupted acknowledgement reconcile 
   for(let attempt=0;attempt<400&&!client.row.staged.length;attempt++)await delay(25);
   assert.equal(client.row.staged.length,1);
   await client.disconnect();failAck=false;
-  restarted=new CentralClient({store,fetchFn});await restarted.connect({connection_id:connection.connection_id});
+  restarted=new CentralClient({origin,store,fetchFn});await restarted.connect({connection_id:connection.connection_id});
   for(let attempt=0;attempt<400&&restarted.row.staged.length;attempt++)await delay(25);
   assert.equal(restarted.row.staged.length,0);
   assert.deepEqual(acknowledged,['file-event']);
@@ -161,13 +161,13 @@ test('unavailable commands do not block mail and uncertain sends reuse durable k
   if(url.endsWith('/messages')){keys.push(JSON.parse(options.body).idempotency_key);if(failSend)throw Error('lost response');return json({sent:true});}
   throw Error('unexpected endpoint');
  };
- let client=new CentralClient({store,fetchFn});
+ let client=new CentralClient({origin,store,fetchFn});
  try{
   const connection=await client.connect({invite});
   await client.update(row=>{row.staged=[{event_id:'old-event',resource:{kind:'command',id:'old'}},{event_id:'new-event',resource:{kind:'message',id:'new'}}];});
   const result=await client.messages();assert.equal(result.messages[0].message_kind,'unavailable');assert.equal(result.messages[1].text,'Allowed');assert.equal(client.row.staged.length,0);
   await assert.rejects(()=>client.mutation('/messages',{body:{text:'Once'}}),error=>error.code==='central_unavailable'&&error.operation_id===keys[0]);
-  await client.disconnect();client=new CentralClient({store,fetchFn});await client.connect({connection_id:connection.connection_id});failSend=false;
+  await client.disconnect();client=new CentralClient({origin,store,fetchFn});await client.connect({connection_id:connection.connection_id});failSend=false;
   await client.mutation('/messages',{body:{text:'Once'}});assert.equal(keys[0],keys[1]);assert.deepEqual(client.row.pending_operations,{});
  }finally{await client.disconnect();await fs.rm(path.dirname(root),{recursive:true,force:true});}
 });

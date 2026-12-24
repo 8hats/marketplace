@@ -1,6 +1,6 @@
 // Written by scripts/vendor-connector.mjs. Do not edit by hand.
 export const CONNECTOR = Object.freeze({
   package: 'au-cowork-personal',
-  version: '2.3.0',
-  sha256: '13d58eb96b673937648763b8b26c1a8d9a5085aeb5f32b8246dbcb8e7a9e99d9',
+  version: '2.4.0',
+  sha256: '5860261d8e801752397573f2e4a794bc20b6493941c3af6bd39251615e4316e8',
 });

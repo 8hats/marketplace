@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createCoordinator, stateDirectory, CoworkToolError } from '../harness/index.js';
-import { mkdtemp, rm, cp } from 'node:fs/promises';
+import { createCoordinator, stateDirectory, CoworkToolError, ROOM_TRUST } from '../harness/index.js';
+import { mkdtemp, mkdir, realpath, rm, cp, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createRuntime, CentralClient, ConnectionStore } from '../src/server.mjs';
+import { createRuntime, CentralClient, ConnectionStore, TRUST } from '../src/server.mjs';
 
 test('copied Host package loads its own bundled runtime without a parent checkout', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'cowork-host-install-'));
@@ -201,4 +201,32 @@ test('real marketplace runtime supplies strict model schemas and preserves envir
     assert.equal(status.structuredContent.host_watch.session_id, 'real');
     assert.deepEqual({ ...process.env }, before);
   } finally { await coordinator.dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('the Host adapter tells its agent whose words room content is, and never sends a file from outside the share folder', async () => {
+  const base = await realpath(await mkdtemp(path.join(tmpdir(), 'cowork-host-share-'))), tools = new Map(), uploads = [];
+  const saved = process.env.AC_COWORK_SHARE_DIR, share = path.join(base, 'share'), outside = path.join(base, 'outside.txt');
+  await mkdir(share); await writeFile(outside, 'outside'); await writeFile(path.join(share, 'in.txt'), 'inside');
+  process.env.AC_COWORK_SHARE_DIR = share;
+  const agent = { id: 'unattended', async steer() {} }; let client;
+  agent.ctx = { get: name => name === 'tools' ? { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name); } } : undefined };
+  const ctx = { agents: { get: () => agent, withoutInitiator: fn => fn() } };
+  const coordinator = createCoordinator(ctx, { stateRoot: path.join(base, 'state') }, { loadModules: async () => ({ ConnectionStore, createScope: () => ({ ctx: { tools: agent.ctx.get('tools') }, async dispose() {} }),
+    createRuntime: async options => { const runtime = await createRuntime(options); client = runtime.client; return runtime; } }) });
+  try {
+    await coordinator.attach(agent);
+    for (const name of ['ac_messages', 'ac_files', 'ac_read']) assert.ok(tools.get('mcp__au-cowork__' + name).description.endsWith(ROOM_TRUST), name);
+    assert.equal(ROOM_TRUST, TRUST);
+    client.fetchFn = async (_url, { body }) => { uploads.push(String(Buffer.from(body))); return new Response('{"data":{}}'); };
+    client.store = { root: client.store.root, protectedRoots: client.store.protectedRoots, legacy: [], async save() {}, async release() {} };
+    client.row = { origin: 'https://cowork.example', credential: 'b'.repeat(43), connection_id: 'x', staged: [], consumed_files: [] };
+    const send = file => tools.get('mcp__au-cowork__ac_send_file').execute({ path: file }, { signal: new AbortController().signal });
+    await assert.rejects(() => send(outside), { code: 'file_outside_share_folder' });
+    await send(path.join(share, 'in.txt'));
+    assert.deepEqual(uploads, ['inside']);
+  } finally {
+    await coordinator.dispose();
+    if (saved === undefined) delete process.env.AC_COWORK_SHARE_DIR; else process.env.AC_COWORK_SHARE_DIR = saved;
+    await rm(base, { recursive: true, force: true });
+  }
 });

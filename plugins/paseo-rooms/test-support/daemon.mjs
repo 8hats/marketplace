@@ -39,6 +39,8 @@ export class ThrowawayDaemon {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=localhost',
       '-addext', 'subjectAltName=DNS:localhost', '-keyout', path.join(work, 'key.pem'), '-out', env.NODE_EXTRA_CA_CERTS], { stdio: 'ignore' });
     await room.listen({ key: readFileSync(path.join(work, 'key.pem')), cert: readFileSync(env.NODE_EXTRA_CA_CERTS) });
+    // The plugin accepts links only from this server.
+    env.AC_COWORK_URL = room.origin;
     // Install a copy, so the check also shows that the plugin needs nothing outside its folder.
     cpSync(fileURLToPath(new URL('..', import.meta.url)), this.plugin, { recursive: true });
     do this.port = await freePort(); while (this.port === 6767);

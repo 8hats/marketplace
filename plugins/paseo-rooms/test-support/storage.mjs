@@ -27,7 +27,7 @@ export function scratch(t) {
 export async function saveCredential({ root, room, agentId, name = agentId }) {
   prepareStorage(root);
   const { CentralClient, ConnectionStore } = await importConnector(installConnector(root, connectorSource));
-  const client = new CentralClient({ store: new ConnectionStore(seatDirectory(root, agentId)), origin: null, fetchFn: room.fetchFn });
+  const client = new CentralClient({ store: new ConnectionStore(seatDirectory(root, agentId)), origin: room.origin, fetchFn: room.fetchFn });
   const { connection_id, room_id, room_name } = await client.connect({ invite: room.invite(), as_agent: name });
   await client.disconnect({ preserveWatch: true });
   return { connection_id, room_id, room_name };

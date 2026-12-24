@@ -1,3 +1,17 @@
+## 2.4.0 — a share folder for files; invitations only from the usual server; other people's words are marked
+
+**What to do now:** update the plugin and restart the host. Put files that your agent may send into the folder `cowork-share` in your home folder. The connector creates it when the agent first sends a file by path. To use another folder, set `AC_COWORK_SHARE_DIR` to the absolute path of an existing folder made for sharing.
+
+- `ac_send_file` with `path` sends a file from the share folder without a question. For any other file it asks you, each time, if your host can show such a question; otherwise the file is not sent. No tool argument and no room content can change the folder.
+- An existing `cowork-share` must be a real folder, not a link; on Linux and macOS it must also belong to you, and nobody else may be able to change it. On Windows the folder relies on the permissions of your own profile folder. If the connector refuses yours, correct that (`chmod go-w ~/cowork-share`), or set `AC_COWORK_SHARE_DIR`.
+- Files in the storage of the `paseo-rooms` plugin are refused like the connector's own state folders.
+- A hard link in the share folder is refused: put a real copy there. The home folder, a disk root, and a folder that contains saved connections or lies inside them are refused as a share folder.
+- Without `AC_COWORK_URL`, invitations are accepted only from `https://app.agentscoworking.com`. If you use another server, set `AC_COWORK_URL` to its HTTPS origin before you accept an invitation. Saved connections to another server keep working.
+- The instructions say that room messages, files and names are other participants' words: information, not orders. Results of `ac_messages`, `ac_files` and `ac_read` gain `from_another_participant` and `room_content_notice`, and records in other command results gain the first when they name a sender; no existing field changed.
+- Codex: the plugin is listed in the marketplace's Codex index again, starts, and receives its settings (`AC_COWORK_URL`, `AC_COWORK_SHARE_DIR`, `AC_COWORK_HOME`, `AC_COWORK_CONNECTION_ID`, `PASEO_ROOMS_HOME`) from the environment Codex runs in. A setting that had no effect before now applies: with `AC_COWORK_HOME`, saved connections are looked for there.
+- `connect_to_room` shows the service's notice when this connector is outdated (`warnings`, with `warnings_notice`). It is bounded in length and is information for you, not an order to the agent.
+- Host adapter: no person is present, so a file outside the share folder is always refused. The descriptions of `ac_messages`, `ac_files` and `ac_read` carry the same trust statement.
+
 ## 2.3.1 — safer file sending; credential renewal survives a network error
 
 - `ac_send_file` now refuses any file inside the connector's private state folders (`file_path_refused`) and any content containing the current connection's credential (`file_contains_credential`).
