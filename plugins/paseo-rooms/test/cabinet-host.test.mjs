@@ -25,13 +25,13 @@ function host({ base = prefix, execPath = node, electron = false } = {}) {
     lstatSync(file) {
       if (!files.has(file) && ![...files].some(item => item.startsWith(file === '/' ? '/' : file + '/'))) return undefined;
       const personal = file === home || file.startsWith(home + '/');
-      return { uid: personal ? 1000 : 0, gid: personal ? 2000 : 0, mode: file.startsWith(local) ? 0o775 : file === archive ? 0o644 : 0o755,
+      return { uid: personal ? 1000 : 0, gid: personal ? 2000 : 0, mode: file === archive ? 0o644 : 0o755,
         isFile: () => files.has(file), isDirectory: () => !files.has(file), ...permissions.get(file) };
     },
     readFileSync(file) { if (!data[file]) throw new Error('unreadable'); return data[file]; },
     openSync: () => 1, closeSync() {}, readSync(_fd, buffer) { return buffer.write('\x7fELF'); },
   };
-  return { files, permissions, data, logs, io, options: { aclFree: () => true, entry: base + worker, execPath, electron, io, account, log: line => logs.push(line) } };
+  return { files, permissions, data, logs, io, options: { entry: base + worker, execPath, electron, io, account, log: line => logs.push(line) } };
 }
 
 test('the user installation wins over system programs, changed PATH and PASEO_CLI', t => {
@@ -78,29 +78,12 @@ test('system fallback ignores an unrelated worker and keeps the first reason if 
   assert.match(logs.join(' '), /daemon\.js/);
 });
 
-test('private group proof covers primary and supplementary membership and fails closed', () => {
-  for (const change of [
-    data => { data['/etc/group'] += 'other:x:2000:other\n'; },
-    data => { data['/etc/group'] = 'owner:x:2000:owner,other\n'; },
-    data => { data['/etc/passwd'] += 'other:x:1001:2000::/:/bin/sh\n'; },
-    data => { delete data['/etc/passwd']; },
-    data => { data['/etc/nsswitch.conf'] = 'passwd: files sss\ngroup: files\n'; },
-  ]) {
-    const { options, data } = host();
-    change(data);
-    assert.throws(() => cabinetPrograms(options), error => error.message.includes(local) && error.message.includes('chmod g-w'));
-  }
-});
-
-test('shared .local can be repaired, while private .local permits ordinary private Rooms storage', () => {
-  const { options, data, files } = host();
+test('private storage is allowed and a group-writable .local names the repair', () => {
+  const { options, permissions } = host();
   const root = local + '/share/paseo-rooms';
-  files.add(root + '/runtime/placeholder');
-  const storage = host();
-  // Only the existing .local is shared with the running installation. Missing storage is created privately.
-  checkRuntime(root, storage.options);
-  data['/etc/group'] = 'owner:x:2000:someone\n';
-  assert.throws(() => checkRuntime(root, options), error => error.message.includes(local) && error.message.includes('chmod g-w'));
+  checkRuntime(root, options);
+  permissions.set(local, { mode: 0o775 });
+  assert.throws(() => checkRuntime(root, options), error => error.message.includes("chmod g-w -- '" + local + "'"));
 });
 
 test('unsafe installation paths disable the CLI with the original reason, without trusting arbitrary npm resolution', () => {
@@ -124,17 +107,19 @@ test('Electron checks the physical archive even if its virtual filesystem report
   assert.equal(process.noAsar, previous);
 });
 
-test('the installation exception does not authorize an arbitrary shared storage path', () => {
+test('shared storage parents are refused', () => {
   const { options, files } = host();
   const root = local + '/other/storage';
   files.add(root + '/runtime/placeholder');
+  const stat = options.io.lstatSync;
+  options.io.lstatSync = file => file === local + '/other' ? { ...stat(file), mode: 0o775 } : stat(file);
   assert.throws(() => checkRuntime(root, options), /other.*chmod g-w/);
 });
 
 test('Cabinet reports a shared parent before using the fallback, with quoted repair advice', () => {
   const { options, files, permissions, logs } = host();
   files.add('/usr/lib' + cli);
-  permissions.set(prefix, { gid: 555 });
+  permissions.set(prefix, { mode: 0o775, gid: 555 });
   assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
   assert.ok(logs.some(line => line.includes("chmod g-w -- '" + prefix + "'")));
 });
@@ -182,36 +167,35 @@ test('unpacked home Desktop always pairs the archive CLI with its own Electron',
   assert.equal(fallback.script, undefined, 'system Node cannot run an archive member');
 });
 
-test('files systemd still permits a private primary group, never another member', () => {
-  const { options, data } = host();
-  data['/etc/nsswitch.conf'] = 'passwd: files systemd\ngroup: files  systemd\n';
-  assert.equal(cabinetPrograms(options).node, node);
-  checkRuntime(local + '/share/paseo-rooms', options);
-  data['/etc/group'] = 'owner:x:2000:another\n';
-  assert.throws(() => checkRuntime(local + '/share/paseo-rooms', options), /chmod g-w/);
+test('private groups are refused equally with files and files systemd', () => {
+  for (const sources of ['files', 'files systemd']) {
+    const { options, data, permissions, logs } = host();
+    data['/etc/nsswitch.conf'] = 'passwd: ' + sources + '\ngroup: ' + sources + '\n';
+    assert.equal(cabinetPrograms(options).node, node);
+    permissions.set(local, { mode: 0o775 });
+    assert.equal(cabinetPrograms(options).node, undefined);
+    assert.ok(logs.some(line => line.includes("chmod g-w -- '" + local + "'")));
+    assert.throws(() => checkRuntime(local + '/share/paseo-rooms', options), /chmod g-w/);
+  }
 });
 
-test('an ACL or an unreadable ACL blocks the exception on files and parents', () => {
+test('reject a writable ACL mask on files and parents even after selection', () => {
   for (const target of [node, prefix + cli, prefix, local]) {
-    const { options } = host();
-    let blocked;
-    options.aclFree = paths => !paths.includes(blocked);
+    const { options, permissions } = host();
     const programs = cabinetPrograms(options);
-    blocked = target;
-    assert.throws(() => programs.checkCli(), /chmod g-w/, target);
+    permissions.set(target, { mode: 0o775 });
+    assert.throws(() => programs.checkCli(), error => error.message.includes("chmod g-w -- '" + target + "'"));
   }
-  const { options } = host();
-  options.aclFree = () => { throw new Error('unreadable'); };
-  assert.throws(() => checkRuntime(local + '/share/paseo-rooms', options), /chmod g-w/);
 });
 
 test('real Linux access ACL on a private-group directory prevents reuse', async t => {
+  if (process.platform !== 'linux' || !fs.existsSync('/usr/bin/python3')) return t.skip('Linux Python ACL fixture unavailable');
   const { execFileSync } = await import('node:child_process');
   const { chmodSync } = await import('node:fs');
   const { userInfo } = await import('node:os');
   const root = scratch(t, true), account = { ...userInfo(), homedir: root }, folder = root + '/.local';
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  chmodSync(folder, 0o775);
+  chmodSync(folder, 0o755);
   const own = account.username + ':x:';
   const io = { ...fs, readFileSync(file, encoding) {
     if (file === '/etc/nsswitch.conf') return 'passwd: files\ngroup: files\n';
@@ -226,6 +210,7 @@ import os, struct, sys
 entries = [(1,7,-1),(2,7,65534),(4,5,-1),(16,7,-1),(32,5,-1)]
 os.setxattr(sys.argv[1], 'system.posix_acl_access', struct.pack('<I',2) + b''.join(struct.pack('<HHi',*e) for e in entries))
 `, folder]);
+  assert.equal(fs.statSync(folder).mode & 0o777, 0o775);
   assert.throws(verify, /chmod g-w/);
 });
 
@@ -239,7 +224,13 @@ test('saved seats poll and API hooks work when no interpreter can be launched', 
   await allPoll(room, ['agent-a']);
   assert.ok(plugin.lines.some(line => line.includes('node_not_found')));
   assert.equal(await shimSettings(plugin, 'agent-a'), undefined);
-  assert.equal(fs.existsSync(root + '/runtime/rooms.mjs'), false);
+  const { loseAnswer } = await import('../test-support/shim.mjs');
+  const owner = { args: [root + '/runtime/owner.json'] };
+  const { result } = await loseAnswer(owner, { op: 'rooms', command: 'status' });
+  assert.ok(result.agents.some(agent => agent.agent_id === 'agent-a'));
+  assert.ok(result.launcher_error.includes(process.execPath));
+  assert.equal(fs.statSync(root + '/runtime/rooms.mjs').mode & 0o111, 0);
+  assert.ok(!fs.readFileSync(root + '/runtime/rooms.mjs', 'utf8').startsWith('#!'));
   const paseo = new FakePaseo(plugin, { other: {} });
   await paseo.endTurn('other');
   assert.deepEqual(plugin.exits, []);
