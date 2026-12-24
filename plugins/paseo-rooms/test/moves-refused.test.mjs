@@ -207,6 +207,25 @@ test('an agent that left the room has nothing to move', async t => {
   assert.deepEqual(holder(root), [from]);
 });
 
+test('a connection that replaced the old one while the new agent was looked up is not moved', async t => {
+  const { root, room, connection, paseo, move } = await connected(t);
+  const asked = Promise.withResolvers(), answer = Promise.withResolvers(), { ref } = paseo.api.agents;
+  paseo.api.agents.ref = name => (name !== to ? ref(name) : { ...ref(name), refresh: async () => { asked.resolve(); await answer.promise; return ref(name).refresh(); } });
+  const moving = move();
+  await asked.promise;
+  assert.equal((await runRooms(root, ['disconnect', from])).code, 0);
+  assert.equal((await runRooms(root, ['connect', from], room.invite())).code, 0);
+  const [{ connection_id: replacement }] = saved(root).agents[from].connections;
+  assert.notEqual(replacement, connection);
+  answer.resolve();
+  const { code, stderr } = await moving;
+  assert.deepEqual([code, holder(root), room.requests.some(item => item.route === '/seat/move')], [1, [from], false]);
+  assert.match(stderr, /^connection_replaced: .*Nothing was moved\. .*"rooms status"/);
+  const [left] = saved(root).agents[from].connections;
+  assert.deepEqual([left.connection_id, left.state, left.move, hasRecord(root, to, replacement)], [replacement, 'active', undefined, false]);
+  await allPoll(room, [`Paseo agent ${from.slice(0, 8)}`]);
+});
+
 test('what cannot take the seat is refused before anything changes', async t => {
   const { root, room, move } = await connected(t, { agents: people({ [to]: { archivedAt: '2026-01-01' }, '44444444-2222-4333-8444-555555555555': { capabilities: { supportsMcpServers: false } } }) });
   const before = readFileSync(path.join(root, 'bindings.json'), 'utf8');
