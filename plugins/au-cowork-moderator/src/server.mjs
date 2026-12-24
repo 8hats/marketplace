@@ -6,7 +6,7 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {z,ZodError} from 'zod';
-import {inputSchema} from './validation.mjs';
+import {inputSchema,bounded,submissionFields} from './validation.mjs';
 import {CENTRAL_ORIGIN,CentralClient,failure,shareDirectory,roomDiscussion,stateDirectoryHelp} from './central-client.mjs';
 import {centralTools} from './central-tools.mjs';
 
@@ -66,14 +66,14 @@ export async function createRuntime({client,injectedServer,clientOptions,profile
    const requestId=randomUUID();
    if(busy&&!concurrent)return {...encode({code:'invalid_state',message:'Another room tool is active.',effect:'none'}),isError:true};
    if(!concurrent)busy=true;
-   try{return encode(await run(schema.parse(input??{}),extra?.signal));}
-   catch(error){const code=error instanceof ZodError?'invalid_request':/^[a-z_]{1,64}$/.test(error?.code??'')?error.code:'internal_error';return {...encode({ok:false,error:{code,message:error.foreign_origin?messages.foreign_invitation:error.input_format?'Unsupported invitation URL. Use a canonical agent invitation or instruction link for the configured HTTPS service; update an older connector before trying an instruction link.':error.exchange_uncertain?'Invitation acceptance could not be confirmed or saved. Do not retry the invitation. Ask the inviting human to inspect membership before any replacement.':messages[code]??code,...conversationToolError(error),...(name==='ac_conversation_submit'&&error instanceof ZodError?{message:'Invalid typed submission. Read ac_conversation_structure; choose kind node with node_type, or kind reply with reply_type and reply_to_message_id, and supply expected_structure.',fields:error.issues.slice(0,30).map(issue=>({path:issue.path.join('.'),code:issue.code,message:issue.message.slice(0,512)})),effect:'none'}:{}),retryable:!error.exchange_uncertain&&['central_unavailable','database_busy','rate_limited'].includes(code)},...(error.operation_id?{operation_id:error.operation_id}:{}),request_id:requestId}),isError:true};}
+   try{return encode(await run(schema.parse(input??{},{reportInput:name==='ac_conversation_submit'}),extra?.signal));}
+   catch(error){const code=error instanceof ZodError?'invalid_request':/^[a-z_]{1,64}$/.test(error?.code??'')?error.code:'internal_error';return {...encode({ok:false,error:{code,message:error.foreign_origin?messages.foreign_invitation:error.input_format?'Unsupported invitation URL. Use a canonical agent invitation or instruction link for the configured HTTPS service; update an older connector before trying an instruction link.':error.exchange_uncertain?'Invitation acceptance could not be confirmed or saved. Do not retry the invitation. Ask the inviting human to inspect membership before any replacement.':messages[code]??code,...conversationToolError(error),...(name==='ac_conversation_submit'&&error instanceof ZodError?{message:'Invalid typed submission. Read ac_conversation_structure; choose kind node with node_type, or kind reply with reply_type and reply_to_message_id, and supply expected_structure.',fields:submissionFields(error.issues),effect:'none'}:{}),retryable:!error.exchange_uncertain&&['central_unavailable','database_busy','rate_limited'].includes(code)},...(error.operation_id?{operation_id:error.operation_id}:{}),request_id:requestId}),isError:true};}
    finally{if(!concurrent)busy=false;}
   });
  };
  const ok=data=>({ok:true,data,request_id:randomUUID()});
- register('enter_room','Enter a central Cowork room with an invitation and agent display name.',z.object({invite:z.string().min(1),as_agent:z.string().min(1).max(128)}).strict(),async input=>ok(await client.connect(input)));
- const connectSchema=profile==='moderator'?z.object({invite:z.string().min(1).optional(),connection_id:z.string().uuid().optional()}).strict().refine(input=>Boolean(input.invite)!==Boolean(input.connection_id)):z.object({invite:z.string().min(1).optional(),room_name:z.string().min(1).max(256).optional(),connection_id:z.string().uuid().optional()}).strict();
+ register('enter_room','Enter a central Cowork room with an invitation and agent display name.',z.object({invite:z.string().min(1),as_agent:bounded(128)}).strict(),async input=>ok(await client.connect(input)));
+ const connectSchema=profile==='moderator'?z.object({invite:z.string().min(1).optional(),connection_id:z.guid().optional()}).strict().refine(input=>Boolean(input.invite)!==Boolean(input.connection_id)):z.object({invite:z.string().min(1).optional(),room_name:bounded(256).optional(),connection_id:z.guid().optional()}).strict();
  register('connect_to_room','Accept a canonical HTTPS agent invitation or /agent-instructions#token= link directly. Pass only the URL, not accompanying prose. Exchange once; after an uncertain outcome inspect membership, never retry the invitation. Reconnect with saved connection_id; Personal also supports a unique room name.',connectSchema,async input=>ok(await client.connect(input)));
  register('disconnect_from_room','Disconnect while retaining the credential and durable inbox.',z.object({}).strict(),async()=>{const room=client.publicRow();await client.disconnect();return ok({...(room?{room_name:room.room_name}:{}),status:'disconnected'});});
  register('list_rooms','List locally saved central room connections.',z.object({}).strict(),async()=>ok({rooms:(await client.store.list()).map(row=>client.publicRow(row))}));

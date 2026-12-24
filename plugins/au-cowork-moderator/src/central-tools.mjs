@@ -1,12 +1,12 @@
 import {z} from 'zod';
-import {inputSchema} from './validation.mjs';
+import {inputSchema,sentence} from './validation.mjs';
 import {randomUUID} from 'node:crypto';
 import {consumerCommands,consumerToolName,schemas,id,limits} from './product/contracts.mjs';
 import {failure,recordFromAnother} from './central-client.mjs';
 
 const empty=z.object({}).strict();
 const metadata=z.string().min(1).refine(value=>Buffer.byteLength(value)<=limits.metadata_bytes);
-const reply={reply_to_wire_id:id.optional(),reply_to_sentence:z.number().int().positive().safe().optional()};
+const reply={reply_to_wire_id:id.optional(),reply_to_sentence:sentence.optional()};
 const validReply=value=>value.reply_to_sentence===undefined||value.reply_to_wire_id!==undefined;
 const moderatorOnly=new Set(['ac_room_status_set','ac_room_heartbeat_set','ac_request_route','ac_review_publish','ac_publication_propose','ac_intervention_record','ac_stage_explain','ac_result_create']);
 const descriptions={
