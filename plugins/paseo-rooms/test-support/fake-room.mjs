@@ -42,7 +42,7 @@ export class FakeRoom {
   /** Ids of messages and commands that were deleted, so that nobody can read them. */
   gone = new Set();
   #texts = new Map();
-  #authors = new Map();
+  #senders = new Map();
   /** The length of what a command returns. */
   commandSize = 10;
   /** Whether commands answer before their result is ready, so that only the event leads to it. */
@@ -68,12 +68,13 @@ export class FakeRoom {
 
   /**
    * Posts a message as another participant and returns its id. As in the room service, every agent gets
-   * the event, also the author. `resource` can be `attachment`, for a file.
+   * the event, also the author. `resource` can be `attachment`, for a file. `senders` are all fields of the message
+   * that name people, instead of `author` alone.
    */
-  post(kind = 'postMessage', text = 'Hello', { author = { id: 'person-1', name: 'Person' }, resource = 'message' } = {}) {
+  post(kind = 'postMessage', text = 'Hello', { author = { id: 'person-1', name: 'Person' }, senders = { author }, resource = 'message' } = {}) {
     const seq = this.#events.length + 1, id = randomUUID();
     this.#texts.set(id, text);
-    this.#authors.set(id, author);
+    this.#senders.set(id, senders);
     this.#events.push({ seq, event_id: randomUUID(), kind, resource: { kind: resource, id }, at: new Date().toISOString() });
     return id;
   }
@@ -163,7 +164,7 @@ export class FakeRoom {
       const limit = Number(searchParams.get('limit') ?? 80), before = Number(searchParams.get('cursor') ?? Infinity);
       if (Number.isNaN(before)) return this.#error(400, 'invalid_request');
       const all = this.#events.filter(event => ['message', 'attachment'].includes(event.resource.kind) && event.seq < before), page = all.slice(-limit);
-      return this.#data({ items: page.map(event => ({ id: event.resource.id, author: this.#authors.get(event.resource.id), text: this.#texts.get(event.resource.id), at: event.at })), ...(all.length > limit ? { next_cursor: String(page[0].seq) } : {}) });
+      return this.#data({ items: page.map(event => ({ id: event.resource.id, ...this.#senders.get(event.resource.id), text: this.#texts.get(event.resource.id), at: event.at })), ...(all.length > limit ? { next_cursor: String(page[0].seq) } : {}) });
     }
     if (route === '/commands' && method === 'POST') {
       // As in the room service: each command, also a read, is an event for the agent that sent it.
@@ -180,7 +181,7 @@ export class FakeRoom {
     if (route === '/files' && method === 'GET') {
       // As in the room service: the oldest first, at most 100.
       const all = this.#events.filter(event => event.resource.kind === 'attachment'), files = all.filter(event => event.seq > after).slice(0, 100), cursor = files.at(-1)?.seq ?? after;
-      return this.#data({ files: files.map(({ resource: { id } }) => ({ id, author: this.#authors.get(id), attachment: { filename: this.#texts.get(id), mime: 'text/plain', size: 1, hash: 'x' } })), cursor, has_more: cursor < (all.at(-1)?.seq ?? 0) });
+      return this.#data({ files: files.map(({ resource: { id } }) => ({ id, ...this.#senders.get(id), attachment: { filename: this.#texts.get(id), mime: 'text/plain', size: 1, hash: 'x' } })), cursor, has_more: cursor < (all.at(-1)?.seq ?? 0) });
     }
     if (route === '/files' && method === 'POST') {
       const id = randomUUID();
@@ -194,7 +195,7 @@ export class FakeRoom {
     if (message) await this.onRead();
     if (this.unreadable.has(message)) return this.#error(503, 'central_unavailable');
     if (this.gone.has(message)) return this.#error(404, 'not_found');
-    if (message && this.#texts.has(message)) return this.#data({ id: message, author: this.#authors.get(message), text: this.#texts.get(message), at: this.#events.find(event => event.resource.id === message).at });
+    if (message && this.#texts.has(message)) return this.#data({ id: message, ...this.#senders.get(message), text: this.#texts.get(message), at: this.#events.find(event => event.resource.id === message).at });
     return this.#error(404, 'not_found');
   }
 

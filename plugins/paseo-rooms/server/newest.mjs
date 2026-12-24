@@ -2,7 +2,7 @@
 // and its cursor ends with every new entry. The room service also has a list of messages and files for agents that
 // starts at the newest page and whose cursor stays valid. Only this argument uses it.
 import { failure } from './failure.mjs';
-import { markAuthors, ROOM_CONTENT_NOTICE } from './marks.mjs';
+import { markPage, ROOM_CONTENT_NOTICE } from './marks.mjs';
 
 /** The page size of the history that starts at the oldest entry. */
 const PAGE = 20;
@@ -37,6 +37,6 @@ export async function readInOrder(client, handler, { order, ...args }) {
   if (!client.row) throw failure('not_connected', 'This agent has no open room connection.');
   const data = await client.request(`/messages?${new URLSearchParams({ limit: PAGE, ...(args.cursor && { cursor: args.cursor }) })}`);
   if (!Array.isArray(data?.items)) throw failure('invalid_central_response', 'The room answered with something else than a list of messages.');
-  const answer = { status: 'ok', data: markAuthors(data, client.row?.agent_id), room_content_notice: ROOM_CONTENT_NOTICE };
+  const answer = { status: 'ok', data: markPage(data, client.row.agent_id), room_content_notice: ROOM_CONTENT_NOTICE };
   return { content: [{ type: 'text', text: JSON.stringify(answer) }], structuredContent: answer };
 }

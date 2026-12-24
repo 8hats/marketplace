@@ -53,6 +53,27 @@ test('the newest entries say whose words they hold, as the connector does', asyn
   assert.equal(newest.room_content_notice, oldest.room_content_notice);
 });
 
+test('every one of the newest entries has the mark that the connector gives it, whatever fields name the sender', async t => {
+  const { room, shim, staged, own } = await open(t, 0), me = { id: own(), kind: 'agent' }, other = { id: 'person-1', kind: 'human' }, notice = { id: 'system:room', kind: 'room' };
+  const cases = [
+    [{ author: notice, recorded_by: other }, true], [{ author: me, recorded_by: other }, true], [{}, true], [{ author: null }, true],
+    [{ author: { kind: 'human', name: 'No id' } }, true], [{ author: notice }, false], [{ author: me, recorded_by: me }, false],
+    [{ requester: me, reviewer: other }, false], [{ reviewer: other }, true],
+  ];
+  for (const [senders] of cases) room.post('postMessage', 'x', { senders });
+  room.post('postFile', 'x.txt', { senders: {}, resource: 'attachment' });
+  await until(() => staged().length === cases.length + 1, 'the messages');
+  const marks = items => items.map(item => item.from_another_participant), expected = cases.map(([, mark]) => mark);
+  const { data } = await shim.call('ac_read', history({ order: 'newest' }));
+  assert.deepEqual(marks(data.items), [...expected, true]);
+  // The connector's own marks of the same entries.
+  assert.deepEqual([marks((await shim.call('ac_messages')).messages), marks((await shim.call('ac_files')).incoming)], [expected, [true]]);
+  // A record inside an entry has a mark of its own.
+  room.post('postMessage', 'x', { senders: { author: me, answer: { author: other, text: 'y' } } });
+  const last = (await shim.call('ac_read', history({ order: 'newest' }))).data.items.at(-1);
+  assert.deepEqual([last.from_another_participant, last.answer.from_another_participant], [false, true]);
+});
+
 test('without order, and with the oldest first, the connector answers as before', async t => {
   const { shim, sent } = await open(t, 3);
   for (const args of [history(), history({ order: 'oldest' }), history({ order: 'oldest', cursor: 'c' }), { kind: 'members' }]) {

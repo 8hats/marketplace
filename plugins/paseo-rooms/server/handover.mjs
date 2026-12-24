@@ -46,11 +46,14 @@ const isItem = item => typeof item?.id === 'string' && (item.sha256 === null || 
 const isUnconfirmed = item => !item.unavailable && item.unproven >= MAX_UNPROVEN;
 
 /** A message in the form in which the connector returns it to the agent `own`. */
-const project = ({ id, author, text, at, structure, reply_to, reply_to_sentence }, own) => ({
-  wire_id: id, from: author, direction: 'in', message_kind: 'text', body: text, text, at, from_another_participant: isFromAnother(author, own),
-  ...(structure ? { structure } : {}),
-  ...(reply_to ? { reply_to: { wire_id: reply_to.id, ...(reply_to_sentence ? { sentence: reply_to_sentence } : {}) } } : {}),
-});
+const project = (message, own) => {
+  const { id, author, text, at, structure, reply_to, reply_to_sentence } = message;
+  return {
+    wire_id: id, from: author, direction: 'in', message_kind: 'text', body: text, text, at, from_another_participant: isFromAnother(message, own),
+    ...(structure ? { structure } : {}),
+    ...(reply_to ? { reply_to: { wire_id: reply_to.id, ...(reply_to_sentence ? { sentence: reply_to_sentence } : {}) } } : {}),
+  };
+};
 
 /** Every room message inside a tool call's details. Providers nest the answer differently, some as JSON text. */
 function messagesIn(value, found = []) {
@@ -188,7 +191,7 @@ export class Handover {
     let cut = 0;
     for (const event of events) {
       const list = event.resource.kind === 'command' && lists.command[0]?.wire_id === event.event_id ? 'command' : 'message', value = lists[list].shift(), { id } = event.resource;
-      const own = value.from !== undefined && value.from.id === client.row?.agent_id, kept = event.resource.kind === 'message' && !own;
+      const own = value.from?.id !== undefined && value.from.id === client.row?.agent_id, kept = event.resource.kind === 'message' && !own;
       const entry = { list, event, value: kept && known.has(id) ? { ...value, repeat: true } : value };
       if (kept) Object.assign(entry, { id, seq: event.seq, at: event.at, sha256: typeof value.text === 'string' ? hash(value.text) : null, unavailable: value.message_kind === 'unavailable' ? value.code : undefined });
       if (!take(entry)) cut++;

@@ -163,6 +163,20 @@ test('a repeated message says whose words it holds, as the first time', async t 
   assert.equal(again.room_content_notice, first.room_content_notice);
 });
 
+test('a repeated message keeps the mark of the connector, whatever fields name the sender', async t => {
+  const context = await inTurn(t), { room, paseo } = context, person = { id: 'person-1', kind: 'human' };
+  // The agent's own messages are not repeated, so none is here.
+  const cases = { notice: { author: { id: 'system:room', kind: 'room' }, recorded_by: person }, nobody: {}, nothing: { author: null }, 'no id': { author: { kind: 'human', name: 'No id' } } };
+  for (const [text, senders] of Object.entries(cases)) room.post('postMessage', text, { senders });
+  await polled(context);
+  const marks = answer => answer.messages.map(message => [message.text, message.from_another_participant]), first = await read(context);
+  assert.deepEqual(marks(first), Object.keys(cases).map(text => [text, true]));
+  await paseo.endTurn(a);
+  await paseo.startTurn(a);
+  const again = await read(context);
+  assert.deepEqual([seen(again), marks(again)], [Object.keys(cases).map(text => `repeat: ${text}`), marks(first)]);
+});
+
 test('a lost answer with a repeat is given again in the same turn', async t => {
   const context = await inTurn(t), { paseo, settings, shim } = context, [id] = await arrive(context, 'one');
   await read(context);
