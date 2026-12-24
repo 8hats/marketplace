@@ -14,7 +14,10 @@ const quoted = file => "'" + file.replaceAll("'", "'\\''") + "'";
 
 // Exception for a private primary group. Local files cannot prove membership for a remote
 // directory service. Check primary groups as well as /etc/group's explicit list.
-function privateGroup(info, { io, account }) {
+function privateGroup(file, info, { io, account, storage }) {
+  // ~/.local can be the common parent of the running installation and storage.
+  // Never extend this exception down into the storage tree.
+  if (storage && file !== path.join(account.homedir, '.local')) return false;
   if (info.uid !== account.uid || info.gid !== account.gid) return false;
   try {
     const lines = file => io.readFileSync(file, 'utf8').split('\n').map(line => line.split('#')[0].trim()).filter(Boolean);
@@ -48,7 +51,8 @@ function inspect(file, kind, context, personal = false, missing = false) {
   if (!info) reject('Not found.');
   if (kind === 'folder' ? !info.isDirectory() : !info.isFile()) reject('A link or unexpected file type is not allowed.');
   if (info.uid !== 0 && !(personal && info.uid === account.uid)) reject('Unexpected owner.');
-  if ((info.mode & 0o002) || ((info.mode & 0o020) && !(personal && privateGroup(info, context)))) {
+  if ((info.mode & 0o002) || ((info.mode & 0o020) && !(personal && privateGroup(file, info, context)))) {
+    if (info.uid !== account.uid) reject('Shared write access. Choose a private installation or storage folder.');
     const mode = info.mode & 0o002 ? 'go-w' : 'g-w';
     reject('Shared write access or unverified group. To remove it run chmod ' + mode + ' -- ' + quoted(file) + '.');
   }
@@ -65,7 +69,7 @@ function folders(directory, context, personal, storage = false) {
 }
 
 export function checkRuntime(root, { io = fs, account = userInfo() } = {}) {
-  folders(path.join(root, 'runtime'), { io, account }, true, true);
+  folders(path.join(root, 'runtime'), { io, account, storage: true }, true, true);
 }
 
 function check(file, kind, context, personal = false) {
@@ -109,7 +113,10 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
   const choose = (first, fallback, verify) => {
     let reason;
     for (const file of new Set([first, ...fallback])) {
-      try { verify(file); return file; } catch (error) { reason ??= error; }
+      try { verify(file); }
+      catch (error) { reason ??= error; continue; }
+      if (reason) log(reason.message + ' Using ' + file + ' instead.');
+      return file;
     }
     throw reason;
   };
@@ -121,8 +128,15 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     if (isDesktop && useElectron && file === runningCli) {
       // The CLI and plugin worker are virtual members. Verify the actual archive
       // and its parents, not permissions synthesized for files inside it.
-      check(archive, 'archive', context);
-      if (!io.lstatSync(file).isFile()) throw failure('paseo_cli_not_found', file + ': Missing Desktop CLI.');
+      const previous = process.noAsar;
+      try {
+        process.noAsar = true;
+        check(archive, 'archive', context);
+      } finally {
+        if (previous === undefined) delete process.noAsar;
+        else process.noAsar = previous;
+      }
+      if (!io.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw failure('paseo_cli_not_found', file + ': Missing Desktop CLI.');
     } else if (file === runningCli && (homeInstall || entries.includes(file))) {
       check(entry, 'script', context, homeInstall);
       check(file, 'script', context, homeInstall);

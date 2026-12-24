@@ -20,13 +20,20 @@ Package producers pass `--cabinet` to `scripts/package-release.mjs` and check fo
 Only `https://app.agentscoworking.com` is allowed. A different `AC_COWORK_URL` blocks startup.
 Saved connections to other servers stay closed. Redirects are refused.
 
-Cabinet looks under `/usr` and `/usr/local` only. It needs native `bin/node` (Node 22 or newer).
-Before the first hook, wakes need `lib/node_modules/@getpaseo/cli/bin/paseo` under one of those prefixes.
-An explicit `PASEO_CLI` must name one of those entries exactly. Without it, automatic lookup uses the same
-two entries. Sandbox reads by path require a native `bin/codex` there matching the parent process.
-Otherwise use the absolute file command shown by the tool. System programs and their parent directories
-must be root-owned. Keep both programs and Rooms storage outside Git repositories and free of links
-and group or other write access along the path.
+Cabinet prefers the Node executable running the plugin and the CLI beside the Paseo server.
+It supports a user installation and Desktop in `/opt/Paseo` (Electron in Node mode).
+The fallback locations under `/usr` and `/usr/local` are `bin/node` and
+`lib/node_modules/@getpaseo/cli/bin/paseo`. Neither `PATH` nor `PASEO_CLI` selects a program.
+If the CLI is unavailable, wakes wait for Paseo's first API hook. Reading a file by path through
+the Codex sandbox requires a matching native `bin/codex` under one of the system prefixes.
+Otherwise use the absolute file command shown by the tool.
+
+Keep programs and storage outside repositories and free of links. Only root or the current user
+may own the running installation and its parents. Cabinet accepts group write access there and
+on `~/.local` only if local account records prove the user's primary group is private.
+If that check fails, the error names the folder and gives a command such as
+`chmod g-w -- "$HOME/.local"`. Check whether others need write access before changing it.
+Rooms storage itself must stay private (mode 0700).
 
 ## The `rooms` command
 
