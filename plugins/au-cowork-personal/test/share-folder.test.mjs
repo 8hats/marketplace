@@ -185,7 +185,7 @@ test('the host asks its person about this one file, and an accept sends it once'
  await overMcp(client,{capabilities:{elicitation:{}},answer:()=>({action:'accept',content:{send:true}})},async({questions,send})=>{
   await send(outside);assert.deepEqual(uploads,['outside']);
   const {message}=questions[0];
-  assert.ok(message.includes(outside)&&message.includes('7 bytes')&&message.includes('outside.txt'),message);
+  assert.ok(message.includes(JSON.stringify(outside))&&message.includes('7 bytes')&&message.includes('outside.txt'),message);
   // A room name comes from other people, so it can add no line and turn no text around.
   assert.ok(!message.includes('\u202e')&&!message.includes('Room\n'),message);
   await send(outside);assert.equal(questions.length,2,'an answer is never remembered');
