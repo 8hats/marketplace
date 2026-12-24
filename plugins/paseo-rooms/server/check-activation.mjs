@@ -1,10 +1,11 @@
 // Read-only entry for the package helper, under its registration lock.
-import { checkActivation } from './daemon-storage.mjs';
+import { cabinetSettings, checkActivation } from './daemon-storage.mjs';
 import { codeOf } from './failure.mjs';
 import { storageRoot } from './storage.mjs';
 
 try {
-  const proposed = checkActivation(storageRoot(), process.env);
+  const env = cabinetSettings(process.env);
+  const proposed = checkActivation(storageRoot({ env }), env);
   console.log(JSON.stringify(proposed));
 } catch (error) {
   console.error(JSON.stringify({ code: codeOf(error), message: error.message }));

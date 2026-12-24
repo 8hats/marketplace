@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { Calls, listTools } from './calls.mjs';
 import { importConnector, installConnector } from './connector.mjs';
-import { checkDaemonStorage, checkSend } from './daemon-storage.mjs';
+import { cabinetSettings, checkDaemonStorage, checkSend } from './daemon-storage.mjs';
 import { codeOf, failure } from './failure.mjs';
 import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
 import { Handover } from './handover.mjs';
@@ -26,9 +26,10 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       throw failure('central_origin_mismatch', 'Remove AC_COWORK_URL from the daemon environment. Cabinet supports only the declared room service.');
     }
     const programs = cabinet ? cabinetPrograms({ log }) : null;
-    const root = storageRoot({ env });
-    const { daemon, share } = cabinet ? checkDaemonStorage(root, env, cabinetHome) : { daemon: null };
-    const checkShare = cabinet ? () => checkSend(daemon, storageRoot({ env }), env, cabinetHome) : undefined;
+    const folders = () => cabinet ? cabinetSettings(env) : env;
+    const root = storageRoot({ env: folders() });
+    const { daemon, share } = cabinet ? checkDaemonStorage(root, folders(), cabinetHome) : { daemon: null };
+    const checkShare = cabinet ? () => checkSend(daemon, storageRoot({ env: folders() }), folders(), cabinetHome) : undefined;
     socketFile(root);
     prepareStorage(root);
     const bindings = new Bindings(root);

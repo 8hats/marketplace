@@ -23,6 +23,14 @@ function fixture(t, legacy = false) {
   return { root, home, a, b, env, room, launch, index };
 }
 
+const folderSettings = ['PASEO_HOME', 'PASEO_ROOMS_HOME', 'AC_COWORK_SHARE_DIR'];
+/** The refusal names the setting and does not advise an activation, which would refuse it too. */
+function assertNamed({ code, message }, name) {
+  assert.equal(code, 'invalid_folder_setting');
+  assert.ok(message.includes(`${name} must be the absolute path of a folder`), message);
+  assert.doesNotMatch(message, /activate/);
+}
+
 test('activation checks all retained shares and stores in both directions before binding', async t => {
   const { root, home, a, b, env, index } = fixture(t);
   const preload = home + '/home.cjs';
@@ -30,12 +38,14 @@ test('activation checks all retained shares and stores in both directions before
 const os = require('node:os'), account = os.userInfo();
 os.userInfo = () => ({ ...account, homedir: process.env.HOME });
 require('node:module').syncBuiltinESMExports();`);
-  const run = () => spawnSync(process.execPath, ['--require', preload, fileURLToPath(new URL('../server/check-activation.mjs', import.meta.url))],
-    { env: { ...env, HOME: home }, encoding: 'utf8' });
+  const run = change => spawnSync(process.execPath, ['--require', preload, fileURLToPath(new URL('../server/check-activation.mjs', import.meta.url))],
+    { env: { ...env, HOME: home, ...change }, encoding: 'utf8' });
   index(b);
   const ok = run();
   assert.equal(ok.status, 0, ok.stderr);
   assert.deepEqual(JSON.parse(ok.stdout), a);
+  assert.deepEqual(run(Object.fromEntries(folderSettings.map(name => [name, env[name] + '/']))).stdout, ok.stdout);
+  for (const name of folderSettings) assertNamed(JSON.parse(run({ [name]: 'send' }).stderr), name);
   const { checkActivation } = await import('../server/daemon-storage.mjs');
   assert.deepEqual(checkActivation(root, env, home), a);
   assert.equal(fs.existsSync(root), false);
@@ -296,4 +306,28 @@ test('activation goes on choosing between the default share folders as they are 
   const current = home + '/.local/share/au-cowork-share';
   fs.mkdirSync(current, { recursive: true });
   assert.deepEqual(checkActivation(root, env, home), { ...a, share_folder: current });
+});
+
+test('another spelling of a folder setting is the same folder, and a relative or empty one is named', async t => {
+  const { root, home, a, env, room, launch } = fixture(t), plain = { ...env };
+  fs.mkdirSync(a.share_folder);
+  bind(home, a);
+  await saveSeat({ root, room, agentId: 'agent-a' });
+  const first = launch(), settings = await shimSettings(first, 'agent-a'), file = a.share_folder + '/x.txt';
+  await first.cleanup();
+  fs.writeFileSync(file, 'example');
+  for (const spell of [folder => folder + '/', folder => path.dirname(folder) + '/./' + path.basename(folder)]) {
+    for (const name of folderSettings) env[name] = spell(plain[name]);
+    const plugin = launch(), since = Date.now();
+    await allPoll(room, ['agent-a'], since);
+    assert.deepEqual(await shimSettings(plugin, 'agent-a'), settings);
+    assert.equal((await send(settings, file, home)).sent, true);
+    await plugin.cleanup();
+  }
+  for (const name of folderSettings) {
+    for (const value of ['', 'send', './send', '~/send']) {
+      Object.assign(env, plain, { [name]: value });
+      assert.throws(launch, error => { assertNamed(error, name); return true; });
+    }
+  }
 });

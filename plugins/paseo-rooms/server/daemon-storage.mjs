@@ -13,6 +13,22 @@ const mismatch = () => failure('storage_owner_mismatch', 'The Paseo home, server
 const overlap = () => failure('share_folder_refused', 'A share folder contains saved Rooms storage or lies inside it. Choose a separate folder. ' + activate);
 const absolute = value => typeof value === 'string' && path.isAbsolute(value) && path.resolve(value) === value && !value.includes('\0');
 
+/**
+ * The daemon's settings with each folder in one form. The records hold that form, so a slash at the end does not count
+ * as another folder.
+ */
+export function cabinetSettings(env) {
+  const folders = {};
+  for (const name of ['PASEO_HOME', 'PASEO_ROOMS_HOME', 'AC_COWORK_SHARE_DIR']) {
+    if (env[name] === undefined) continue;
+    if (!path.isAbsolute(env[name])) {
+      throw failure('invalid_folder_setting', `${name} must be the absolute path of a folder, but it is "${env[name]}". Correct or remove it in the environment of the Paseo daemon, and restart the daemon.`);
+    }
+    folders[name] = path.resolve(env[name]);
+  }
+  return { ...env, ...folders };
+}
+
 // The helper replaces each JSON file atomically. Check the descriptor we read,
 // including that the same file cannot also be reached through a hard link.
 function privateRecord(file, optional = false) {

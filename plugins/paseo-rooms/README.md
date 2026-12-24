@@ -30,6 +30,8 @@ Restore the daemon's settings or activate again. Without `AC_COWORK_SHARE_DIR`, 
 chooses one of the two default share folders, and that one stays the share folder until the next
 activation, even if the other one appears. If `~/cowork-share` was registered and is gone, the plugin
 starts and receives, and only refuses to send a file by path (`share_folder_refused`).
+Set `PASEO_HOME`, `PASEO_ROOMS_HOME` and `AC_COWORK_SHARE_DIR` to absolute paths. A slash at the end
+makes no difference; a relative or empty value stops the start (`invalid_folder_setting`).
 
 Keep every share folder separate from every registered storage folder, including those
 kept after a change. Neither can contain the other. The plugin checks this at startup
