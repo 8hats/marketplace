@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -206,6 +207,34 @@ test('an earlier shim that repeats a file sent before the update gets the saved 
   await restart();
   assert.deepEqual(await loseAnswer(settings, file), sent);
   assert.equal(room.files.length, 1);
+});
+
+test('a start deletes the shims of earlier versions and nothing else', async t => {
+  const { root, home, a, room, launch } = fixture(t), runtime = path.join(root, 'runtime'), name = digit => `shim-${digit.repeat(64)}.mjs`;
+  bind(home, a);
+  await saveSeat({ root, room, agentId: 'agent-a' });
+  const outside = path.join(home, 'outside.mjs'), others = ['shim-1.mjs', `${name('a')}.tmp`, name('A'), 'wake-1.txt'];
+  for (const file of [outside, ...[name('a'), name('0'), ...others].map(item => path.join(runtime, item))]) fs.writeFileSync(file, 'old');
+  fs.symlinkSync(outside, path.join(runtime, name('b')));
+  fs.mkdirSync(path.join(runtime, name('c')));
+  const connector = fs.readdirSync(runtime).find(item => item.startsWith('cowork-mcp-'));
+  const { args: [shim] } = await shimSettings(launch(), 'agent-a');
+  assert.deepEqual(fs.readdirSync(runtime).sort(), [...others, name('b'), name('c'), connector, path.basename(shim), 'rooms.mjs', 'owner.json'].sort());
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'old');
+});
+
+test('an old shim that cannot be deleted is named in the log and does not stop the plugin', async t => {
+  const { root, home, a, room, launch } = fixture(t), old = path.join(root, 'runtime', `shim-${'a'.repeat(64)}.mjs`), remove = fs.rmSync;
+  bind(home, a);
+  await saveSeat({ root, room, agentId: 'agent-a' });
+  fs.writeFileSync(old, 'old');
+  t.mock.method(fs, 'rmSync', (file, options) => { if (file === old) throw Object.assign(new Error('no'), { code: 'EACCES' }); return remove(file, options); });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const plugin = launch();
+  await allPoll(room, ['agent-a']);
+  assert.ok(plugin.lines.includes('could not delete an old shim code=EACCES'));
+  assert.ok(await shimSettings(plugin, 'agent-a'));
 });
 
 test('the appearance of a new default share invalidates an open grant for the legacy folder', async t => {

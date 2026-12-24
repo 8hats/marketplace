@@ -34,7 +34,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
     const bindings = new Bindings(root);
     const filename = installConnector(root, connectorSource);
     const shim = cabinet && !programs.node ? null : installShim(root, cabinet ? cabinetShim(shimSource, programs) : shimSource);
-    if (shim) retireShims(shim, log);
+    if (cabinet && shim) retireShims(shim, log);
     // The start has already logged why there is no launcher.
     let toolsError = shim ? null : programs.launcherError;
     // An interpreter or a folder can become unsafe, or be repaired, while the plugin runs.

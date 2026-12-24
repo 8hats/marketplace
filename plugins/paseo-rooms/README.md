@@ -161,7 +161,7 @@ each use: if it is a link or open to others, only that agent has no room tools (
 | --- | --- |
 | `bindings.json` | Which agent holds which connection. No secrets. |
 | `seats/<sha256 of agent id>/` | The connector's own store: credential, unread events, lease. |
-| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. The shims of other versions are deleted then. `owner.json` holds the command's token for the socket, a new one at each start. |
+| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. The Cabinet edition then deletes the shims of other versions; the ordinary one keeps them, so that commands which agents still have go on working. `owner.json` holds the command's token for the socket, a new one at each start. |
 | `shims/<sha256 of agent id>/` | `grant.json`, the agent's token for the socket and its provider, and answers that did not arrive. |
 | `handover/<connection id>.json` | Ids and hashes of messages that the agent was given but may not have; see "Handover". No texts. |
 | `plugin.sock` | The socket between the plugin and the shims and the `rooms` command. |

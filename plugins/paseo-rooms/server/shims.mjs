@@ -27,7 +27,8 @@ export function installShim(root, source) {
 
 /**
  * Deletes the shims of other versions, so that a command which an agent kept from one does not run any more. A shim
- * that is already running goes on.
+ * that is already running goes on. Only for Cabinet: an ordinary shim makes no check that an older one lacks, so there
+ * this would only break the commands that agents still have.
  */
 export function retireShims(shim, log) {
   const directory = path.dirname(shim), report = error => log(`could not delete an old shim code=${codeOf(error)}`);
