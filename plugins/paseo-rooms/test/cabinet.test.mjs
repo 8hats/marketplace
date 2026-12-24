@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { agents, allPoll, setup, start } from '../test-support/plugin.mjs';
+import { changeRecord, expiresSoon, until } from '../test-support/storage.mjs';
+
+const origin = 'https://app.agentscoworking.com';
+
+test('Cabinet rejects a daemon override before opening any seat', async t => {
+  const { root, room } = await setup(t, { origin });
+  room.requests.length = 0;
+  for (const value of ['https://else.invalid', origin + '@else.invalid', origin + ':444', 'invalid']) {
+    assert.throws(() => start(t, root, room, { cabinet: true, env: { AC_COWORK_URL: value } }), { code: 'central_origin_mismatch' });
+  }
+  assert.equal(room.requests.length, 0);
+});
+
+test('Cabinet refuses foreign saved seats before polling or renewal, other seats still poll without redirects', async t => {
+  const { root, room, ids } = await setup(t, { origin });
+  changeRecord(root, agents[0], ids[agents[0]], { origin: 'https://else.invalid', ...expiresSoon() });
+  changeRecord(root, agents[1], ids[agents[1]], { origin: origin + ':444' });
+  const calls = [];
+  const { lines } = start(t, root, room, { cabinet: true, env: { AC_COWORK_URL: undefined }, fetchFn(url, init) {
+    calls.push([new URL(url).origin, init.redirect]);
+    return room.fetchFn(url, init);
+  } });
+  await allPoll(room, [agents[2]]);
+  assert.ok(calls.length);
+  for (const call of calls) assert.deepEqual(call, [origin, 'error']);
+  await until(() => lines.filter(line => line.includes('central_origin_mismatch')).length >= 2, 'two blocked seats');
+});
+
+test('ordinary plugin keeps custom servers', async t => {
+  const { root, room } = await setup(t);
+  start(t, root, room);
+  await allPoll(room, agents);
+});
