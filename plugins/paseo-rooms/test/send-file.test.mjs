@@ -4,7 +4,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import fs, { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { shareFolder } from '../server/shims.mjs';
@@ -488,12 +487,14 @@ test('a folder that cannot be the share folder sends nothing', async t => {
   }
 });
 
-test('without a setting the share folder is made in the home folder, private, and only a real one is used', async t => {
-  const context = await running(t, { provider: 'claude' }), { room, work, report, settings } = context, folder = path.join(work, 'cowork-share'), file = path.join(folder, 'x');
-  // As the daemon writes it without AC_COWORK_SHARE_DIR; its own home folder here is the real one.
+test('without a setting the share folder is made under local data, private, and only a real one is used', async t => {
+  const context = await running(t, { provider: 'claude' }), { room, work, report, settings } = context, folder = path.join(work, '.local', 'share', 'au-cowork-share'), file = path.join(folder, 'x');
   const grant = settings.args.at(-1);
-  writeFileSync(grant, JSON.stringify({ ...JSON.parse(readFileSync(grant, 'utf8')), share: shareFolder({}) }).replaceAll(path.join(homedir(), 'cowork-share'), folder));
-  assert.equal((await act(context, 'send', report)).error.code, 'file_outside_share_folder');
+  writeFileSync(grant, JSON.stringify({ ...JSON.parse(readFileSync(grant, 'utf8')), share: shareFolder({}, { home: work }) }));
+  const { error } = await act(context, 'send', report);
+  assert.equal(error.code, 'file_outside_share_folder');
+  assert.ok(error.message.includes(folder));
+  if (process.platform === 'darwin') assert.match(error.message, /Finder.*Shift.*Command.*G/);
   assert.equal(statSync(folder).mode & 0o777, 0o700);
   writeFileSync(file, 'x');
   assert.equal((await act(context, 'send', file)).sent, true);

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs, { linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { shareFolder } from '../server/shims.mjs';
 import { scratch } from '../test-support/storage.mjs';
 
 const source = readFileSync(new URL('../server/shim.mjs.txt', import.meta.url), 'utf8');
@@ -106,4 +107,42 @@ test('without a change the file is sent, and every file that was opened is close
   assert.equal(checks.read(context.at('storage', 'a.txt'), 100, share).error, 'file_path_refused');
   assert.deepEqual([...open], share.handle === undefined ? [] : [share.handle]);
   if (share.handle !== undefined) fs.closeSync(share.handle);
+});
+
+test('the daemon prefers a setting, then the new location, then an existing old folder', t => {
+  const home = path.dirname(scratch(t)), folder = path.join(home, '.local', 'share', 'au-cowork-share'), legacy = path.join(home, 'cowork-share');
+  const select = (env = {}) => shareFolder(env, { home, platform: 'linux' });
+  assert.equal(select().folder, folder);
+  assert.equal(fs.existsSync(folder), false);
+  symlinkSync(path.join(home, 'missing'), legacy);
+  assert.equal(select().folder, legacy);
+  assert.throws(() => fileChecks(fs, path, []).openShare(select(), [home]));
+  assert.equal(fs.existsSync(folder), false);
+  unlinkSync(legacy);
+  mkdirSync(legacy, { mode: 0o700 });
+  assert.equal(select().folder, legacy);
+  mkdirSync(path.dirname(folder), { recursive: true });
+  symlinkSync(path.join(home, 'missing'), folder);
+  assert.equal(select().folder, folder, 'even a dangling link must go through the checks');
+  assert.equal(select().chosen, false);
+  assert.throws(() => fileChecks(fs, path, []).openShare(select(), [home]));
+  assert.deepEqual(select({ AC_COWORK_SHARE_DIR: '' }), { folder: '', chosen: true });
+  assert.deepEqual(select({ AC_COWORK_SHARE_DIR: legacy }), { folder: legacy, chosen: true });
+  unlinkSync(folder);
+  mkdirSync(folder, { mode: 0o700 });
+  assert.equal(select().folder, folder);
+});
+
+test('Windows uses the daemon’s local application data', () => {
+  assert.equal(shareFolder({ LOCALAPPDATA: 'D:\\Local' }, { home: 'C:\\Users\\test', platform: 'win32' }).folder, 'D:\\Local\\au-cowork-share');
+});
+
+test('the shim makes missing parents and a private share folder on first use', t => {
+  const home = path.dirname(scratch(t)), folder = path.join(home, '.local', 'share', 'au-cowork-share');
+  const share = fileChecks(fs, path, []).openShare(shareFolder({}, { home, platform: 'darwin' }), [home]);
+  try {
+    assert.equal(share.real, realpathSync(folder));
+    assert.equal(fs.statSync(folder).mode & 0o777, 0o700);
+    assert.equal(fs.existsSync(path.join(home, 'cowork-share')), false);
+  } finally { if (share.handle !== undefined) fs.closeSync(share.handle); }
 });

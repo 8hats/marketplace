@@ -146,13 +146,13 @@ function fileChecks(fs, path, folders) {
    * The share folder, open where the kernel can name it; the caller closes `handle`. A folder so wide that it holds one
    * of `homes` or of `folders` is no choice of files. Throws when it cannot be the share folder.
    */
-  const openShare = ({ folder, chosen }, homes) => {
+  const openShare = ({ folder, chosen, create }, homes) => {
     let handle;
     const need = condition => { if (!condition) throw new Error('Not a share folder'); };
     try {
       need(path.isAbsolute(folder));
       // Only the default folder is made: a mistyped setting must not become a new folder.
-      if (!chosen) try { fs.mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      if (!chosen && create) fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
       const real = fs.realpathSync.native(folder);
       if (process.platform === 'linux') handle = fs.openSync(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
       const info = handle === undefined ? fs.lstatSync(real, big) : fs.fstatSync(handle, big);
@@ -212,10 +212,12 @@ function fileChecks(fs, path, folders) {
   return { isPrivate, openShare, reopenShare, read };
 }
 
+const finderHint = process.platform === 'darwin' ? ' In Finder, press Shift-Command-G, paste the folder path and press Return.' : '';
+
 /** The refusal of a share folder that cannot be one. */
 function shareRefused() {
   const { folder, chosen } = readGrant().share ?? {};
-  return refusal('share_folder_refused', `The share folder ${folder} cannot be used, so nothing was sent. ${chosen ? '' : 'It must be a real folder of this user that nobody else can change. '}Tell your person: they can correct it, or set AC_COWORK_SHARE_DIR in the environment of the Paseo daemon to the full path of a folder made only for sharing. It must not contain the home folder or saved connections, or lie inside saved connections.`);
+  return refusal('share_folder_refused', `The share folder ${folder} cannot be used, so nothing was sent. ${chosen ? '' : 'It must be a real folder of this user that nobody else can change. '}Tell your person: they can correct it, or set AC_COWORK_SHARE_DIR in the environment of the Paseo daemon to the full path of a folder made only for sharing. It must not contain the home folder or saved connections, or lie inside saved connections.${finderHint}`);
 }
 
 /** The share folder, the only one whose files are sent, open. Unlike the connector alone, nobody can be asked about another file. */
@@ -246,8 +248,8 @@ if (share) try {
 /** Why a file was not read, from `fileChecks` or as an error of the system. `share` is the path of the share folder. */
 function notRead(reason, share) {
   if (reason === 'share_folder_refused') return shareRefused();
-  if (reason === 'file_outside_share_folder') return refusal(reason, `The file is outside the share folder ${share}, so nothing was sent. Ask your person to put the file there if they want it sent. Do not copy it there yourself unless they ask you to, and do not send its content in another way.`);
-  if (reason === 'file_has_other_names') return refusal(reason, `The file is a hard link, so it also has a name elsewhere. Nothing was sent. Your person can put a real copy into the share folder ${share}.`);
+  if (reason === 'file_outside_share_folder') return refusal(reason, `The file is outside the share folder ${share}, so nothing was sent. Ask your person to put the file there if they want it sent. Do not copy it there yourself unless they ask you to, and do not send its content in another way.${finderHint}`);
+  if (reason === 'file_has_other_names') return refusal(reason, `The file is a hard link, so it also has a name elsewhere. Nothing was sent. Your person can put a real copy into the share folder ${share}.${finderHint}`);
   if (reason === 'file_too_large') return refusal(reason, 'The file is larger than 2 MiB, the most that the room takes. Nothing was sent.');
   if (reason === 'not_a_file') return refusal(reason, 'The path is not a regular file. Nothing was sent.');
   if (reason === 'file_path_refused') return refusal(reason, 'The file is in the private storage of the room connections, or its path changed while it was opened. Nothing was sent. Never send or copy files from there.');
@@ -274,7 +276,7 @@ function ownProvider(launcher) {
  */
 async function readForAgent({ path: file, ...rest }, meta, signal) {
   if (typeof file !== 'string' || !file || file.includes('\0')) throw refusal('invalid_path', 'Pass the full path of the file.');
-  const instead = `Nothing was sent. Run this in your shell, which reads the file with your own rights: ${command('send', quoted(file), ...(Object.keys(rest).length ? [quoted(JSON.stringify(rest))] : []))} . If you have no shell, pass data_base64 and filename, only for a small file in the share folder ${readGrant().share?.folder}.`;
+  const instead = `Nothing was sent. Run this in your shell, which reads the file with your own rights: ${command('send', quoted(file), ...(Object.keys(rest).length ? [quoted(JSON.stringify(rest))] : []))} . If you have no shell, pass data_base64 and filename, only for a small file in the share folder ${readGrant().share?.folder}.${finderHint}`;
   const state = meta?.[sandboxState], launcher = meta?.[sandboxLauncher]?.codexExecutable;
   if (readGrant().provider !== 'codex' || state === null || typeof state !== 'object' || typeof launcher !== 'string' || !path.isAbsolute(launcher)) {
     throw refusal('path_not_supported', `The room tools open no files for you. ${instead}`);

@@ -32,8 +32,20 @@ export function shimDirectory(root, agentId, options) {
   return directory;
 }
 
-/** The share folder as the connector names it by itself: AC_COWORK_SHARE_DIR, or `cowork-share` in the home folder. */
-export const shareFolder = env => ({ folder: env.AC_COWORK_SHARE_DIR ?? path.join(homedir(), 'cowork-share'), chosen: env.AC_COWORK_SHARE_DIR !== undefined });
+// Only absence permits fallback. A broken link or inaccessible path must face the usual safety checks.
+function present(folder) {
+  try { lstatSync(folder); return true; } catch (error) { return error.code !== 'ENOENT'; }
+}
+
+/** Resolve the same folder as the connector, using only the daemon's settings. */
+export function shareFolder(env, { home = homedir(), platform = process.platform } = {}) {
+  if (env.AC_COWORK_SHARE_DIR !== undefined) return { folder: env.AC_COWORK_SHARE_DIR, chosen: true };
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const data = platform === 'win32' ? env.LOCALAPPDATA || paths.join(home, 'AppData', 'Local') : paths.join(home, '.local', 'share');
+  const folder = paths.join(data, 'au-cowork-share'), legacy = paths.join(home, 'cowork-share');
+  if (!present(folder) && present(legacy)) return { folder: legacy, chosen: false };
+  return { folder, chosen: false, create: true };
+}
 
 function readGrant(root, agentId) {
   const directory = shimDirectory(root, agentId);
@@ -64,7 +76,7 @@ export function checkShim(root, shim, programs) {
 export function shimSettings(root, shim, agentId, provider, share, programs) {
   if (programs) checkShim(root, shim, programs);
   const filename = path.join(shimDirectory(root, agentId, { create: true }), 'grant.json'), socket = socketFile(root), saved = readGrant(root, agentId);
-  if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen) {
+  if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen || saved.share.create !== share.create) {
     writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share })}\n`);
   }
   if (programs) return { type: 'stdio', command: programs.node, args: [shim, filename], env: { NODE_OPTIONS: '', NODE_PATH: '', PATH: '/dev/null', ...(programs.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } };

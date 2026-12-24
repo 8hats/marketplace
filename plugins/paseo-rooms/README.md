@@ -239,9 +239,16 @@ does not support MCP servers opens without it.
 
 ### Files on disk
 
-An agent sends files from one folder, the **share folder**: `cowork-share` in the home folder of the daemon's user, or
-the folder in `AC_COWORK_SHARE_DIR` in the daemon's environment. The owner puts there what may be sent. The connector by
-itself asks about any other file; here nobody can be asked, so it is refused (`file_outside_share_folder`).
+The daemon selects one **share folder** for sending files. Put only files you want to share there.
+The plugin refuses files outside it (`file_outside_share_folder`) because it cannot ask you to approve them.
+
+1. If you set `AC_COWORK_SHARE_DIR` in the daemon's environment, it takes priority. Use the absolute path of an existing folder.
+2. Otherwise the daemon uses `~/.local/share/au-cowork-share` on Linux and macOS or `%LOCALAPPDATA%\au-cowork-share` on Windows if it exists.
+3. If the new folder is absent, the daemon keeps using an existing `~/cowork-share`.
+4. If neither exists, the first send creates the new folder.
+
+Nothing moves. If the selected folder fails a safety check, the plugin refuses the send and shows the path.
+It never switches folders on a refusal. On a Mac, press Shift-Command-G in Finder, paste the path and press Return.
 
 An agent also sends only what its own command line can read. So it sends and saves files with a command that it runs in
 its own shell, the same for every provider:
@@ -269,7 +276,7 @@ with where to look.
   and sends what it opened, so a file, a folder or a link that is swapped meanwhile does not bring another file in. On
   Linux it asks the kernel for the path of the open file. macOS and Windows have no such answer, so there somebody who
   renames folders and renames them back between two looks, both times, is not noticed; the connector has the same gap.
-- The default folder is made at the first `send`, private (mode 0700). It must be a real folder of this user that nobody
+- The new folder is private (mode 0700). Either default must be a real folder of this user that nobody
   else can change. A folder that holds the home folder or saved connections, or lies inside saved connections, is
   refused (`share_folder_refused`), and so is one in `AC_COWORK_SHARE_DIR` that does not exist.
 - The daemon tells the shim which folder it is, so a setting in the agent's own shell changes nothing.
