@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
+import { destination } from './incidents.mjs';
 import { checkRuntime } from './programs.mjs';
 import { checkAgentDirectory } from './storage.mjs';
 
@@ -52,14 +53,19 @@ function present(folder) {
   try { lstatSync(folder); return true; } catch (error) { return error.code !== 'ENOENT'; }
 }
 
-/** Resolve the same folder as the connector, using only the daemon's settings. */
-export function shareFolder(env, { home = homedir(), platform = process.platform } = {}) {
+/**
+ * Resolve the same folder as the connector, using only the daemon's settings. If one of the two default folders is
+ * `registered`, it stays the choice, whichever of them exists now.
+ */
+export function shareFolder(env, { home = homedir(), platform = process.platform, registered } = {}) {
   if (env.AC_COWORK_SHARE_DIR !== undefined) return { folder: env.AC_COWORK_SHARE_DIR, chosen: true };
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const data = platform === 'win32' ? env.LOCALAPPDATA || paths.join(home, 'AppData', 'Local') : paths.join(home, '.local', 'share');
   const folder = paths.join(data, 'au-cowork-share'), legacy = paths.join(home, 'cowork-share');
-  if (!present(folder) && present(legacy)) return { folder: legacy, chosen: false };
-  return { folder, chosen: false, create: true };
+  const current = { folder, chosen: false, create: true }, old = { folder: legacy, chosen: false };
+  // A link may have taken the place of one of them. Then it is the registered folder only if it leads there.
+  const isRegistered = item => { try { return destination(item.folder) === registered; } catch { return false; } };
+  return (registered && [current, old].find(isRegistered)) ?? (!present(folder) && present(legacy) ? old : current);
 }
 
 /** Where the daemon's settings put saved connections. The agent's shell may have other settings or none. */

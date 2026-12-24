@@ -117,9 +117,9 @@ export function checkDaemonStorage(root, env, home) {
   checkRuntime(root);
   const binding = privateRecord(path.join(root, 'daemon.json'), true);
   if (binding === undefined) throw failure('storage_unbound', 'This storage has no Rooms registration. ' + activate);
-  const share = shareFolder(env, { home });
+  const share = shareFolder(env, { home, registered: validate(binding).share_folder });
   const actual = current(root, env, share);
-  if (!matches(validate(binding), actual)) throw mismatch();
+  if (!matches(binding, actual)) throw mismatch();
   const rows = records(home ?? userInfo().homedir);
   if (!rows.some(row => matches(row, actual))) throw mismatch();
   return { daemon: actual, share, folders: checkShares(rows) };
@@ -131,5 +131,9 @@ export function checkSend(started, root, env, home) {
   if (root !== started.storage) throw mismatch();
   const { daemon, folders, share } = checkDaemonStorage(root, env, home);
   if (!matches(daemon, started)) throw mismatch();
+  // Only the first send makes the current default folder. The old one is never made.
+  if (!share.chosen && !share.create && !fs.lstatSync(share.folder, { throwIfNoEntry: false })) {
+    throw failure('share_folder_refused', `The registered share folder ${share.folder} is missing. Make it again, or stop Rooms for this daemon and choose a share folder anew. ${activate}`);
+  }
   return { folders, real: daemon.share_folder, share };
 }

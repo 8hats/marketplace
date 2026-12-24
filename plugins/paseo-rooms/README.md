@@ -26,8 +26,10 @@ starting its Cabinet plugin. Give each daemon separate private storage. The plug
 the real Paseo home, server ID, storage and share folder against `daemon.json` in the
 storage and the account's `~/.8hats-packages/paseo-rooms-records/index.json`. If a record
 is missing or no longer matches, the plugin stops before writing, listening or polling.
-Restore the daemon's settings or activate again. This also applies if a new default
-share folder takes precedence over the old one.
+Restore the daemon's settings or activate again. Without `AC_COWORK_SHARE_DIR`, activation
+chooses one of the two default share folders, and that one stays the share folder until the next
+activation, even if the other one appears. If `~/cowork-share` was registered and is gone, the plugin
+starts and receives, and only refuses to send a file by path (`share_folder_refused`).
 
 Keep every share folder separate from every registered storage folder, including those
 kept after a change. Neither can contain the other. The plugin checks this at startup
@@ -283,6 +285,8 @@ The plugin refuses files outside it (`file_outside_share_folder`) because it can
 2. Otherwise the daemon uses `~/.local/share/au-cowork-share` on Linux and macOS or `%LOCALAPPDATA%\au-cowork-share` on Windows if it exists.
 3. If the new folder is absent, the daemon keeps using an existing `~/cowork-share`.
 4. If neither exists, the first send creates the new folder.
+
+In the Cabinet edition, activation makes the choice in 2 to 4, and it stays until the next activation.
 
 Nothing moves. If the selected folder fails a safety check, the plugin refuses the send and shows the path.
 It never switches folders on a refusal. On a Mac, press Shift-Command-G in Finder, paste the path and press Return.

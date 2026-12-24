@@ -237,18 +237,63 @@ test('an old shim that cannot be deleted is named in the log and does not stop t
   assert.ok(await shimSettings(plugin, 'agent-a'));
 });
 
-test('the appearance of a new default share invalidates an open grant for the legacy folder', async t => {
-  const { root, home, a, room, launch } = fixture(t, true);
+test('the registered default share folder stays when the other one appears or it goes away itself', async t => {
+  for (const legacy of [true, false]) {
+    const { root, home, a, room, env, launch } = fixture(t), other = home + (legacy ? '/.local/share/au-cowork-share' : '/cowork-share');
+    a.share_folder = home + (legacy ? '/cowork-share' : '/.local/share/au-cowork-share');
+    env.AC_COWORK_SHARE_DIR = undefined;
+    if (legacy) fs.mkdirSync(a.share_folder, { mode: 0o700 });
+    bind(home, a);
+    await saveSeat({ root, room, agentId: 'agent-a' });
+    const first = launch(), settings = await shimSettings(first, 'agent-a');
+    await allPoll(room, ['agent-a']);
+    fs.mkdirSync(other, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(other + '/x.txt', 'another folder');
+    // The first send makes the new default folder.
+    assert.equal((await send(settings, other + '/x.txt', home)).error?.code, 'file_outside_share_folder');
+    const file = a.share_folder + '/x.txt';
+    fs.writeFileSync(file, 'example');
+    assert.equal((await send(settings, file, home)).sent, true);
+    await first.cleanup();
+    const since = Date.now(), second = launch();
+    await allPoll(room, ['agent-a'], since);
+    assert.deepEqual(await shimSettings(second, 'agent-a'), settings);
+    assert.equal((await send(settings, file, home)).sent, true);
+    await second.cleanup();
+    fs.renameSync(a.share_folder, home + '/moved');
+    const third = launch(), later = Date.now();
+    await allPoll(room, ['agent-a'], later);
+    const { error } = await send(await shimSettings(third, 'agent-a'), home + '/moved/x.txt', home);
+    if (legacy) {
+      assert.equal(error.code, 'share_folder_refused');
+      assert.ok(error.message.includes(`The registered share folder ${a.share_folder} is missing.`));
+      assert.match(error.message, /Nothing was sent/);
+    } else assert.equal(error.code, 'file_outside_share_folder');
+    assert.equal(fs.existsSync(a.share_folder), !legacy, 'only the new default folder is made again');
+    assert.deepEqual(room.files.map(item => item.bytes.toString()), ['example', 'example']);
+  }
+});
+
+test('a registered default share folder does not hide a changed setting, a link in its place or another registration', t => {
+  const { home, a, env, launch } = fixture(t, true), refused = { code: 'storage_owner_mismatch' };
+  fs.mkdirSync(home + '/elsewhere');
+  bind(home, a);
+  env.AC_COWORK_SHARE_DIR = home + '/elsewhere';
+  assert.throws(launch, refused);
+  env.AC_COWORK_SHARE_DIR = undefined;
+  fs.symlinkSync(home + '/elsewhere', a.share_folder);
+  assert.throws(launch, refused);
+  fs.unlinkSync(a.share_folder);
+  bind(home, { ...a, share_folder: home + '/elsewhere' });
+  assert.throws(launch, refused);
+});
+
+test('activation goes on choosing between the default share folders as they are now', async t => {
+  const { root, home, a, env } = fixture(t, true), { checkActivation } = await import('../server/daemon-storage.mjs');
   fs.mkdirSync(a.share_folder);
   bind(home, a);
-  await saveSeat({ root, room, agentId: 'agent-a' });
-  const plugin = launch();
-  await allPoll(room, ['agent-a']);
-  const settings = await shimSettings(plugin, 'agent-a');
-  fs.mkdirSync(home + '/.local/share/au-cowork-share', { recursive: true, mode: 0o700 });
-  const file = a.share_folder + '/old.txt';
-  fs.writeFileSync(file, 'synthetic data');
-  assert.equal((await send(settings, file, home)).error?.code, 'storage_owner_mismatch');
-  assert.equal(fs.existsSync(home + '/opened'), false);
-  assert.equal(room.files.length, 0);
+  assert.deepEqual(checkActivation(root, env, home), a);
+  const current = home + '/.local/share/au-cowork-share';
+  fs.mkdirSync(current, { recursive: true });
+  assert.deepEqual(checkActivation(root, env, home), { ...a, share_folder: current });
 });

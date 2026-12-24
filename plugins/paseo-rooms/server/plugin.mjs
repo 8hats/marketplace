@@ -27,7 +27,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
     }
     const programs = cabinet ? cabinetPrograms({ log }) : null;
     const root = storageRoot({ env });
-    const daemon = cabinet ? checkDaemonStorage(root, env, cabinetHome).daemon : null;
+    const { daemon, share } = cabinet ? checkDaemonStorage(root, env, cabinetHome) : { daemon: null };
     const checkShare = cabinet ? () => checkSend(daemon, storageRoot({ env }), env, cabinetHome) : undefined;
     socketFile(root);
     prepareStorage(root);
@@ -72,7 +72,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       wakes.opened(request.agentId);
       if (!shim || !request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
-        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env, { home: cabinet ? cabinetHome : undefined }), programs, storageFolders(env));
+        const settings = shimSettings(root, shim, request.agentId, request.provider, share ?? shareFolder(env), programs, storageFolders(env));
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);
         return { ...request, mcpServers: { ...request.mcpServers, [SERVER_NAME]: settings } };
