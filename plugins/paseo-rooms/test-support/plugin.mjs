@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { healthFile, ROOT_OVERRIDE } from '../server/incidents.mjs';
 import { createPlugin } from '../server/plugin.mjs';
-import { bind, bindingFile } from './daemon.mjs';
+import { bind, bindingFile } from './cabinet-records.mjs';
 import { FakeRoom } from './fake-room.mjs';
 import { commandSource, connectorSource, saveSeat, shimSource, scratch, stopBeforeRemoval, until } from './storage.mjs';
 

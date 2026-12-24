@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { bind, bindingFile, desktop, indexFile, writeRecord } from '../test-support/daemon.mjs';
+import { bind, bindingFile, desktop, indexFile, writeRecord } from '../test-support/cabinet-records.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { allPoll, configurePaseo, incidents, start } from '../test-support/plugin.mjs';
 import { saveSeat, scratch } from '../test-support/storage.mjs';
