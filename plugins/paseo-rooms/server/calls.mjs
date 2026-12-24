@@ -37,7 +37,6 @@ function withFileLimit(tool) {
   ] : [branch]);
   return {
     ...tool,
-    description: tool.description + ' Pass no arguments to list files. Use limit only with wire_ids to receive a subset. Pass open_wire_id alone to open a file.',
     inputSchema: { ...inputSchema, anyOf },
   };
 }
