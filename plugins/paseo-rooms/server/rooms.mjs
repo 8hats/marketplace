@@ -62,8 +62,8 @@ export class Rooms {
    * @param server the only server whose links are accepted.
    * @param settleMs how long after a turn Paseo may still learn of work that the turn left running.
    */
-  constructor({ root, token, bindings, handover, log = () => {}, settleMs = 1000, server = usualServer }) {
-    Object.assign(this, { root, token, bindings, handover, log, settleMs, server, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }) });
+  constructor({ root, token, bindings, handover, checkTools, log = () => {}, settleMs = 1000, server = usualServer }) {
+    Object.assign(this, { root, token, bindings, handover, checkTools, log, settleMs, server, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }) });
     this.#connect = createConnect(bindings);
   }
 
@@ -148,6 +148,9 @@ export class Rooms {
    * bound to, so it would use the link and then fail to save the credential.
    */
   async #useLink(agentId, invite, name) {
+    // The invitation can be exchanged only once, even if a later reopen fails.
+    try { this.checkTools?.(); }
+    catch (error) { throw failure(codeOf(error), 'Room tools are unavailable. The invitation was not used. ' + error.message); }
     const origin = originOf(invite);
     if (this.seats.cabinet && origin && origin !== usualServer) throw failure('other_server', `Cabinet accepts only links from ${usualServer}. The link was not used.`);
     if (origin?.startsWith('https://') && origin !== originOf(this.server)) throw failure('other_server', `This link is for another server. Links are accepted only from ${usualServer}, or, if it is set, only from the server in AC_COWORK_URL in the environment of the Paseo daemon. The link was not used.`);

@@ -8,7 +8,7 @@ import { cabinetPrograms, cabinetShim, checkRuntime } from './programs.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
 import { hasLeft, Seats, usualServer } from './seats.mjs';
-import { installShim, SERVER_NAME, shareFolder, shimSettings, socketFile } from './shims.mjs';
+import { checkShim, installShim, SERVER_NAME, shareFolder, shimSettings, socketFile } from './shims.mjs';
 import { ShimSocket } from './socket.mjs';
 import { Bindings, prepareStorage, storageRoot } from './storage.mjs';
 import { Wakes } from './wakes.mjs';
@@ -30,9 +30,10 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
     const bindings = new Bindings(root);
     const filename = installConnector(root, connectorSource);
     const shim = cabinet && !programs.node ? null : installShim(root, cabinet ? cabinetShim(shimSource, programs) : shimSource);
+    const checkTools = cabinet ? () => checkShim(root, shim, programs) : undefined;
     const handover = new Handover({ root, bindings, log });
-    const rooms = new Rooms({ root, bindings, handover, log, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
-    const wakes = new Wakes({ bindings, handover, log, cli: PaseoCli.find({ root, env, cabinet, programs, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
+    const rooms = new Rooms({ root, bindings, handover, log, checkTools, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
+    const wakes = new Wakes({ bindings, handover, log, checkTools, cli: PaseoCli.find({ root, env, cabinet, programs, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
       recoverTools: agentId => rooms.recoverTools(agentId), ...wakeOptions });
     let faults = null;
     rooms.onDisconnected = (agentId, connection) => { wakes.disconnected(agentId, connection); faults?.close(agentId); };

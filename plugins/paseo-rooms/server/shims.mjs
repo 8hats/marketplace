@@ -43,6 +43,17 @@ function readGrant(root, agentId) {
   } catch { return null; }
 }
 
+// Connecting and waking must be possible with the same tools that an agent open would receive.
+export function checkShim(root, shim, programs) {
+  programs.checkNode();
+  checkRuntime(root);
+  const info = lstatSync(shim);
+  if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) ||
+      path.basename(shim) !== 'shim-' + createHash('sha256').update(readRegularFile(shim)).digest('hex') + '.mjs') {
+    throw failure('unsafe_runtime', 'The Cabinet shim or its interpreter changed. Restart the plugin to check its runtime.');
+  }
+}
+
 /**
  * The MCP server entry for an agent. After a plugin reload Paseo asks for it again and reopens the
  * agent if it differs, so it must stay the same. It names only the token's file, because providers
@@ -51,15 +62,7 @@ function readGrant(root, agentId) {
  * whose files an agent may send. It comes from the daemon, so that an agent does not choose it with its own shell.
  */
 export function shimSettings(root, shim, agentId, provider, share, programs) {
-  if (programs) {
-    programs.checkNode();
-    checkRuntime(root);
-    const info = lstatSync(shim);
-    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) ||
-        path.basename(shim) !== 'shim-' + createHash('sha256').update(readRegularFile(shim)).digest('hex') + '.mjs') {
-      throw failure('unsafe_runtime', 'The Cabinet shim or its interpreter changed. Restart the plugin to check its runtime.');
-    }
-  }
+  if (programs) checkShim(root, shim, programs);
   const filename = path.join(shimDirectory(root, agentId, { create: true }), 'grant.json'), socket = socketFile(root), saved = readGrant(root, agentId);
   if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen) {
     writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share })}\n`);

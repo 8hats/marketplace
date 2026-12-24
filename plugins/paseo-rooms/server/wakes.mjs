@@ -98,6 +98,7 @@ export class Wakes {
   /**
    * @param cli the Paseo CLI, or null if there is none. Then nothing is sent before the first hook.
    * @param handover tells which messages the agent was given without proof that it has them.
+   * @param checkTools refuses a wake when the launcher cannot provide tools, even to a closed agent.
    * @param awaitsTools tells whether an open agent still has to be reopened for its room tools.
    * @param recoverTools reopens a session left without tools by an orphan send when safe.
    * @param settleMs pause before a wake, so that events that arrive together are counted together.
@@ -105,8 +106,8 @@ export class Wakes {
    * @param lookEvery after how many ticks every agent is looked up, also if nothing happens.
    * @param absentMs how long the CLI must not find an agent before that agent counts as deleted.
    */
-  constructor({ bindings, handover, cli = null, awaitsTools = () => false, recoverTools, log = () => {}, settleMs = 150, retryMs = [2000, 60000], lookEvery = 5, absentMs = 60000 }) {
-    Object.assign(this, { bindings, handover, cli, awaitsTools, recoverTools, log, settleMs, retryMs, lookEvery, absentMs });
+  constructor({ bindings, handover, cli = null, checkTools, awaitsTools = () => false, recoverTools, log = () => {}, settleMs = 150, retryMs = [2000, 60000], lookEvery = 5, absentMs = 60000 }) {
+    Object.assign(this, { bindings, handover, cli, checkTools, awaitsTools, recoverTools, log, settleMs, retryMs, lookEvery, absentMs });
   }
 
   /** Paseo gives its API to hooks only. With the first one, every seat is checked. */
@@ -433,6 +434,11 @@ export class Wakes {
     }
     state.absent = null;
     if (found.archivedAt) { this.archived(agentId); return; }
+    // Keep the stored message unannounced until the agent can receive its tools.
+    // The next check or plugin restart revisits the connector's saved events.
+    if (this.checkTools) {
+      try { this.checkTools(); } catch { return; }
+    }
     if (connection.reopen_for && (found.status === 'closed' || state.toolsReady || found.mcpServers?.['paseo-rooms'])) {
       this.#save(state, { reopen_for: undefined });
       connection = this.#connection(state);
