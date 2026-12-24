@@ -226,6 +226,7 @@ function shareRefused() {
 async function sendPolicy(signal) {
   const { answer, socket } = await forward({ op: 'check_share' }, signal);
   socket.end();
+  if (answer.error) throw refusal(answer.error.code, answer.error.message + ' Nothing was sent.');
   const policy = answer.result, grant = readGrant().share;
   if (!policy?.share || !Array.isArray(policy.folders) || !policy.folders.length ||
       policy.share.folder !== grant?.folder || policy.share.chosen !== grant.chosen ||

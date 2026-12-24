@@ -40,6 +40,7 @@ export class ShimSocket {
   #server = createServer(socket => this.#accept(socket));
   #sockets = new Set();
   #listed = new Set();
+  #shareErrors = new Set();
 
   constructor({ root, tools, calls, rooms, programs, checkShare, launcherError = () => undefined, log = () => {}, lineMs = 10000 }) {
     Object.assign(this, { root, tools, calls, rooms, programs, checkShare, launcherError, log, lineMs });
@@ -94,7 +95,17 @@ export class ShimSocket {
     }
     const agentId = authenticate(this.root, request ?? undefined);
     if (this.checkShare && request.op === 'check_share') {
-      this.#end(socket, { result: this.checkShare() });
+      let result;
+      try { result = this.checkShare(); }
+      catch (error) {
+        const code = codeOf(error);
+        if (!this.#shareErrors.has(code)) {
+          this.#shareErrors.add(code);
+          this.log(`file send refused code=${code} ${error.message}`);
+        }
+        throw error;
+      }
+      this.#end(socket, { result });
       return;
     }
     if (this.programs && request.op === 'check_sandbox') {
