@@ -22,7 +22,7 @@ export function configurePaseo(root, entry, settings = {}) {
 }
 
 /** Runs the plugin as Paseo does: call it, keep the cleanup function. */
-export function start(t, root, room, { cabinet, openMs, settleMs = 10, wakeOptions, ...options } = {}) {
+export function start(t, root, room, { cabinet, openMs, settleMs = 10, patienceMs, wakeOptions, moveOptions, ...options } = {}) {
   const lines = [], events = [], exits = [], hooks = {};
   if (!existsSync(paseoHome(root))) {
     configurePaseo(root, { source: 'directory', path: '/plugin', enabled: true });
@@ -33,7 +33,8 @@ export function start(t, root, room, { cabinet, openMs, settleMs = 10, wakeOptio
     // A share folder that does not exist, never the one in the real home folder.
     env: { AC_COWORK_URL: room.origin, AC_COWORK_SHARE_DIR: path.join(path.dirname(root), 'share'), PASEO_ROOMS_HOME: root, PASEO_HOME: paseoHome(root), [ROOT_OVERRIDE]: incidents(root), ...options.env }, log: line => lines.push(line), exit: code => exits.push(code),
     seatOptions: { fetchFn: room.fetchFn, retryMs: [10, 20], onEvent: event => { events.push(event); }, ...options },
-    callOptions: openMs ? { openMs } : {}, roomsOptions: { settleMs },
+    callOptions: openMs ? { openMs } : {}, roomsOptions: { settleMs, ...(patienceMs && { patienceMs }) },
+    moveOptions: { retryMs: [20, 50], ...moveOptions },
     wakeOptions: { settleMs: 20, retryMs: [20, 50], ...wakeOptions },
   });
   const cleanup = contribute({ addHook: (name, handler) => { hooks[name] = handler; } });

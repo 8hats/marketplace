@@ -4,6 +4,7 @@ import { codeOf, failure } from './failure.mjs';
 import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
 import { Handover } from './handover.mjs';
 import { Health } from './health.mjs';
+import { Moves } from './moves.mjs';
 import { cabinetPrograms, cabinetShim, checkRuntime } from './programs.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
@@ -17,7 +18,7 @@ import { Wakes } from './wakes.mjs';
  * Unsafe storage, an unreadable bindings file or a wrong connector throws here, so Paseo shows the
  * plugin as failed with the reason. The alternative is a running plugin that polls nothing.
  */
-export function createPlugin({ cabinet = false, connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {} }) {
+export function createPlugin({ cabinet = false, connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {}, moveOptions = {} }) {
   return function contribute(server) {
     if (cabinet && env.AC_COWORK_URL && ![usualServer, usualServer + '/'].includes(env.AC_COWORK_URL)) {
       throw failure('central_origin_mismatch', 'Remove AC_COWORK_URL from the daemon environment. Cabinet supports only the declared room service.');
@@ -35,6 +36,9 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
     const rooms = new Rooms({ root, bindings, handover, log, checkTools, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
     const wakes = new Wakes({ bindings, handover, log, checkTools, cli: PaseoCli.find({ root, env, cabinet, programs, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
       recoverTools: agentId => rooms.recoverTools(agentId), ...wakeOptions });
+    const moves = new Moves({ root, bindings, handover, wakes, log, ...moveOptions,
+      onMoved: (from, to) => { rooms.moved(from, to); faults?.close(from); }, onResumed: agentId => rooms.giveTools(agentId) });
+    rooms.moves = moves;
     let faults = null;
     rooms.onDisconnected = (agentId, connection) => { wakes.disconnected(agentId, connection); faults?.close(agentId); };
     rooms.activity = agentId => wakes.activity(agentId);
@@ -93,7 +97,8 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
     };
     const connected = () => bindings.list().flatMap(({ agentId, connection }) => {
       const seat = seats?.list().find(item => item.agentId === agentId && item.connectionId === connection.connection_id);
-      const expected = connection.state === 'active';
+      // Nobody receives while a connection is moved, so a move that does not end is reported like a seat that does not poll.
+      const expected = connection.state === 'active' || Boolean(connection.move?.to);
       // Nobody waits for messages in a room that the agent left. A paused seat is closed, not left.
       if (expected && hasLeft(seat)) return [];
       return [{ agentId, connection, seat, expected }];
@@ -103,8 +108,9 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
     const started = importConnector(filename).then(async connector => {
       if (stopping) return;
       seats = new Seats({ root, connector, log, ...seatOptions, cabinet, onHistory: ({ agentId, connectionId, seq }) => { handover.dropHistory(agentId, connectionId, seq); wakes.dropHistory(agentId, connectionId, seq); }, onEvent: item => { wakes.hint(item); return seatOptions.onEvent?.(item); } });
-      rooms.seats = seats;
+      rooms.seats = moves.seats = seats;
       wakes.start(seats);
+      moves.resume();
       const opened = seats.list().length;
       const tools = await listTools(connector);
       socket = new ShimSocket({ root, tools, log, rooms, programs, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
@@ -123,7 +129,7 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
       socket?.close();
       // A wake that Paseo does not answer does not hold up the stop: the next process sends it again.
       void wakes.stop();
-      await Promise.all([rooms.stop(seatOptions.stopMs), seats?.stop(), handover.stop(seatOptions.stopMs)]);
+      await Promise.all([moves.stop(seatOptions.stopMs), rooms.stop(seatOptions.stopMs), seats?.stop(), handover.stop(seatOptions.stopMs)]);
       handover.close();
       socket?.drop();
     };

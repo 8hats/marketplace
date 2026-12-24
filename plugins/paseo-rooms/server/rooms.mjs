@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createConnect } from './connect.mjs';
+import { createConnect, createTurns } from './connect.mjs';
 import { codeOf, failure } from './failure.mjs';
 import { writeFileAtomically } from './files.mjs';
 import { hasLeft, usualServer } from './seats.mjs';
@@ -47,6 +47,7 @@ export function installCommand(root, source, node) {
 /** Carries out the owner's commands: connect an agent to a room, show the connections, end one. */
 export class Rooms {
   #connect;
+  #inTurn = createTurns();
   #paseo = null;
   #running = new Set();
   #stopping = false;
@@ -61,14 +62,21 @@ export class Rooms {
   /**
    * @param server the only server whose links are accepted.
    * @param settleMs how long after a turn Paseo may still learn of work that the turn left running.
+   * @param patienceMs how long the command waits for a move. After that it goes on in the background.
+   * @param moves carries out moves, see moves.mjs.
    */
-  constructor({ root, token, bindings, handover, checkTools, log = () => {}, settleMs = 1000, server = usualServer }) {
-    Object.assign(this, { root, token, bindings, handover, checkTools, log, settleMs, server, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }) });
-    this.#connect = createConnect(bindings);
+  constructor({ root, token, bindings, handover, checkTools, moves = null, log = () => {}, settleMs = 1000, patienceMs = 20000, server = usualServer }) {
+    Object.assign(this, { root, token, bindings, handover, checkTools, moves, log, settleMs, patienceMs, server, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }) });
+    this.#connect = createConnect(bindings, this.#inTurn);
   }
 
   /** Paseo gives its API to hooks only, so every hook passes it on here. */
-  use(paseo) { this.#paseo = paseo ?? this.#paseo; }
+  use(paseo) {
+    const first = !this.#paseo && paseo;
+    this.#paseo = paseo ?? this.#paseo;
+    // A move that the last process began may have ended before. This hook may itself start a turn, so not at once.
+    if (first && this.#waiting.size > 0) void delay(this.settleMs, undefined, { ref: false }).then(() => { for (const agentId of this.#waiting.keys()) void this.#reopen(agentId); });
+  }
   /** Whether the agent has a room but was opened before it, and so has no tools for it. */
   awaitsTools(agentId) { return this.#waiting.has(agentId); }
   /** An orphan CLI send opened the agent while the plugin was down. Use the same safeguards as connect. */
@@ -78,6 +86,10 @@ export class Rooms {
   }
   /** The agent is being opened with its room tools. */
   opened(agentId) { this.#settle(agentId, 'opened'); }
+  /** The connection of one agent belongs to another now, which was opened without it. */
+  moved(from, to) { this.#settle(from, 'disconnected'); this.#awaitTools(to); }
+  /** Gives an agent that waits for its tools a first chance to get them. */
+  giveTools(agentId) { void this.#reopen(agentId); }
   /** Remembered for every agent: a link may be in use for this one, or be used a moment later. */
   turnEnded(agentId) {
     for (const id of this.#turnEnds.keys()) if (this.#settleLeft(id) <= 0) this.#turnEnds.delete(id);
@@ -85,11 +97,11 @@ export class Rooms {
     void this.#reopen(agentId);
   }
 
-  /** @param request `{ token, command, agent, invite, name }` from the `rooms` command. */
-  async run({ token, command, agent, invite, name }) {
+  /** @param request `{ token, command, agent, invite, name, to }` from the `rooms` command. */
+  async run({ token, command, agent, invite, name, to }) {
     if (!sameToken(this.token, token)) throw failure('unauthorized', 'This token does not belong to the rooms command of this plugin.');
     if (this.#stopping) throw failure('plugin_stopping', 'The plugin is stopping. Nothing was done. Try again in a moment.');
-    const commands = { connect: () => this.#connectAgent(agent, invite, name), status: () => this.#status(agent), disconnect: () => this.#disconnect(agent) };
+    const commands = { connect: () => this.#connectAgent(agent, invite, name), status: () => this.#status(agent), move: () => this.#move(agent, to), disconnect: () => this.#disconnect(agent) };
     if (!Object.hasOwn(commands, command)) throw failure('invalid_request', 'Unknown command.');
     const work = commands[command]();
     this.#running.add(work);
@@ -124,23 +136,58 @@ export class Rooms {
     if (this.#stopping) return { ...result, tools: 'next_open' };
     this.seats.open(id, used.connection_id);
     // Paseo may have opened, closed or archived the agent while the link was in use, so it is asked again.
-    this.#waiting.set(id, { tools: 'next_open', queue: Promise.resolve() });
+    this.#awaitTools(id);
     return { ...result, tools: await this.#reopen(id, performance.now() + 2 * this.settleMs) };
   }
 
-  /** Accepts what Paseo accepts, for example the start of an id, and checks it before a link is used. */
-  async #findAgent(agent) {
+  /** The agent has a room now, but was opened without its tools. */
+  #awaitTools(agentId) { this.#waiting.set(agentId, { tools: 'next_open', queue: Promise.resolve() }); }
+
+  /**
+   * Accepts what Paseo accepts, for example the start of an id, and checks it before a link is used.
+   * @param unchanged ends each refusal with what did not happen.
+   */
+  async #findAgent(agent, unchanged = 'The link was not used.') {
     checkAgentId(agent);
     // No agent was opened and no turn ended since the plugin started, so it cannot ask Paseo.
-    if (!this.#paseo) throw failure('paseo_not_ready', 'The plugin has just started and cannot look up agents yet. Send any agent a message or open it first, then try again. The link was not used.');
+    if (!this.#paseo) throw failure('paseo_not_ready', `The plugin has just started and cannot look up agents yet. Send any agent a message or open it first, then try again. ${unchanged}`);
     let found;
     try { found = (await this.#paseo.agents.ref(agent).refresh())?.agent; }
-    catch { throw failure('agent_not_clear', 'Paseo could not tell which agent this is. Give the complete agent id. The link was not used.'); }
-    if (!found) throw failure('agent_not_found', 'Paseo has no such agent. The link was not used.');
+    catch { throw failure('agent_not_clear', `Paseo could not tell which agent this is. Give the complete agent id. ${unchanged}`); }
+    if (!found) throw failure('agent_not_found', `Paseo has no such agent. ${unchanged}`);
     checkAgentId(found.id);
-    if (found.archivedAt) throw failure('agent_archived', 'This agent is archived. Unarchive it first. The link was not used.');
-    if (found.capabilities?.supportsMcpServers === false) throw failure('tools_not_supported', 'This agent\'s provider does not accept tools from a plugin. The link was not used.');
+    if (found.archivedAt) throw failure('agent_archived', `This agent is archived. Unarchive it first. ${unchanged}`);
+    if (found.capabilities?.supportsMcpServers === false) throw failure('tools_not_supported', `This agent's provider does not accept tools from a plugin. ${unchanged}`);
     return found.id;
+  }
+
+  /** Gives the connection of one agent to another, with everything unread. The old agent may be archived or deleted. */
+  async #move(agent, target) {
+    const unchanged = 'Nothing was moved.', { agentId } = this.#findConnected(agent);
+    const to = await this.#findAgent(target, unchanged);
+    if (to === agentId) throw failure('same_agent', `The connection belongs to this agent already. ${unchanged}`);
+    // Not while a link is in use for the new agent. The connection may have changed meanwhile, so it is read here.
+    const { work, connection } = await this.#inTurn(to, () => {
+      const [current] = this.bindings.connections(agentId);
+      if (this.#stopping) throw failure('plugin_stopping', `The plugin is stopping. ${unchanged} Try again in a moment.`);
+      if (!current) throw failure('not_connected', `The old agent is not connected to a room any more. ${unchanged}`);
+      if (current.move?.to) throw failure('move_in_progress', `This connection is already being moved to agent ${current.move.to}. "rooms status" shows how far it is.`);
+      if (hasLeft(this.#seatOf(agentId, current))) throw failure('left_by_agent', `The old agent has left the room. ${unchanged}`);
+      try { this.bindings.assertCanConnect(to); }
+      catch (error) { throw failure(error.code, `${error.message.slice(error.code.length + 2)} ${unchanged}`); }
+      try { return { work: this.moves.start(agentId, current.connection_id, to), connection: current }; }
+      catch (error) { throw failure(codeOf(error), `The plugin cannot write to its storage folder. ${unchanged}`); }
+    });
+    const result = { agent_id: agentId, to, room_name: connection.room_name }, giveUpAt = performance.now() + this.patienceMs, ended = new AbortController();
+    const moved = await Promise.race([work, delay(this.patienceMs, null, { signal: ended.signal, ref: false }).catch(() => null)]).finally(() => ended.abort());
+    if (!moved) {
+      // It fails later only if the old agent keeps the connection, which is in the log then.
+      work.then(done => { if (done) this.giveTools(to); }, () => {});
+      const [left] = this.bindings.connections(agentId);
+      if (left?.connection_id !== connection.connection_id && !this.bindings.connections(to).some(item => item.connection_id === connection.connection_id)) throw failure('disconnected', 'The connection was ended while it was being moved.');
+      return { ...result, unfinished: true, error: this.moves.problem(agentId) };
+    }
+    return { ...result, tools: this.#stopping ? 'next_open' : await this.#reopen(to, Math.min(giveUpAt, performance.now() + 2 * this.settleMs)) ?? 'opened' };
   }
 
   /**
@@ -194,7 +241,7 @@ export class Rooms {
    */
   #reopen(agentId, giveUpAt = Infinity) {
     const waiting = this.#waiting.get(agentId);
-    if (!waiting) return;
+    if (!waiting || !this.#paseo) return;
     waiting.queue = waiting.queue.then(() => this.#tryReopen(agentId, waiting, giveUpAt));
     return waiting.queue;
   }
@@ -253,23 +300,33 @@ export class Rooms {
     return found[0];
   }
 
+  #seatOf(agentId, { connection_id }) { return this.seats.list().find(item => item.agentId === agentId && item.connectionId === connection_id); }
+
   async #status(agent) {
     const items = agent === undefined ? this.bindings.list() : [this.#findConnected(agent)];
     return { agents: await Promise.all(items.map(async ({ agentId, connection }) => {
-      const seat = this.seats.list().find(item => item.agentId === agentId && item.connectionId === connection.connection_id);
+      const seat = this.#seatOf(agentId, connection), { move } = connection;
       const health = seat?.client?.row ? seat.client.monitorHealth() : null;
       // A paused seat may still be closing.
       const state = connection.state === 'paused' ? connection.reason ?? 'paused' : health?.state ?? (hasLeft(seat) ? 'left_by_agent' : seat?.error ?? 'opening');
       const { codes, unread } = this.faults(agentId, connection);
-      return { agent_id: agentId, room_name: connection.room_name, state, unread: health?.pending_events ?? null, wakes: connection.wakes ?? 0, tools: this.#waiting.get(agentId)?.tools ?? null,
+      return { agent_id: agentId, room_name: connection.room_name, state, ...(move?.to && { move: { to: move.to, error: this.moves.problem(agentId) } }), unread: health?.pending_events ?? null, wakes: connection.wakes ?? 0, tools: this.#waiting.get(agentId)?.tools ?? null,
         activity: await this.activity(agentId), faults: codes, handover: { ...this.handover.problems(agentId, connection.connection_id), unread } };
     })) };
   }
 
   async #disconnect(agent) {
-    const { agentId, connection } = this.#findConnected(agent), { connection_id, room_name } = connection;
+    let { agentId, connection } = this.#findConnected(agent);
+    if (connection.move?.to) {
+      await this.moves.cancel(agentId);
+      // The move may have ended just before.
+      ({ agentId, connection } = this.#findConnected(agentId));
+    }
+    const { connection_id, room_name, move } = connection;
     // First, so that a new tool call is refused while the seat closes.
-    this.bindings.remove(agentId, connection_id, !this.#paseo && connection.wake?.id);
+    try { this.bindings.remove(agentId, connection_id, !this.#paseo && connection.wake?.id); }
+    catch (error) { this.moves?.resume(); throw error; }
+    if (move?.to) try { this.moves.discard(move.to, connection_id); } catch (error) { this.log(`agent=${move.to} connection=${connection_id} could not delete its credential code=${codeOf(error)}`); }
     this.#settle(agentId, 'disconnected');
     this.onDisconnected(agentId, connection);
     try { await this.seats.close(agentId, connection_id); }

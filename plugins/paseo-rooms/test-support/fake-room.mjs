@@ -3,6 +3,7 @@ import { createServer } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const secret = () => randomBytes(32).toString('base64url');
+const sha256 = text => createHash('sha256').update(text).digest('hex');
 
 /**
  * A stand-in for the room service. It records every request with the agent it came from, so a test
@@ -49,7 +50,19 @@ export class FakeRoom {
   commandsPending = false;
   #operations = new Map();
   #commands = new Map();
+  /** By the hash of a credential: the room service does not keep the credential itself. */
   #agents = new Map();
+  /** The membership of each agent. */
+  #members = new Map();
+  /** False: the service answers as it does before it can move a seat. */
+  canMove = true;
+  /**
+   * Answers a request to move a seat. `move` carries it out at once and returns the answer. Do not call it, or fail
+   * after it, to test a lost request or a lost answer.
+   */
+  onMove = move => move();
+  /** The moves that took effect: `{ move_id, agent, successor, answer }`. */
+  moves = [];
   #invitations = new Map();
   #events = [];
   /** Every event of the room, also those that only one agent may see. */
@@ -108,14 +121,15 @@ export class FakeRoom {
       const { token, display_name } = JSON.parse(body);
       if (!this.#invitations.delete(token)) return this.#error(403, 'invalid_invitation');
       const credential = secret(), membership_id = randomUUID();
-      this.#agents.set(credential, display_name);
+      this.#agents.set(sha256(credential), display_name);
+      this.#members.set(display_name, membership_id);
       // As in the room service, joining is an event too, which only the agent and its owner get.
       if (this.joinEvents) this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: membership_id }, at: new Date().toISOString(), only: display_name });
       this.requests.push({ at: Date.now(), method, route, agent: display_name });
       await this.onExchanged();
       return this.#data({ credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 20 * 864e5).toISOString(), room_id: 'room-1', room_name: 'Fake room', agent_id: randomUUID(), membership_id, display_name }, 201);
     }
-    const held = String(headers.authorization ?? '').replace('Bearer ', ''), agent = this.#agents.get(held);
+    const held = String(headers.authorization ?? '').replace('Bearer ', ''), agent = this.#agents.get(sha256(held));
     if (!agent) { this.refused++; return this.#error(401, 'unauthenticated'); }
     const after = Number(searchParams.get('after') ?? 0);
     const waitMs = Number(searchParams.get('wait_ms'));
@@ -135,11 +149,12 @@ export class FakeRoom {
     if (route === '/credentials/rotate' && method === 'POST') {
       return this.#data(await this.onRenewal(() => {
         const credential = secret();
-        this.#agents.delete(held);
-        this.#agents.set(credential, agent);
+        this.#agents.delete(sha256(held));
+        this.#agents.set(sha256(credential), agent);
         return { credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 30 * 864e5).toISOString() };
       }, agent));
     }
+    if (route === '/seat/move' && method === 'POST' && this.canMove) return this.onMove(() => this.#move(agent, sha256(held), JSON.parse(body)), agent);
     if (route === '/ack' && method === 'POST') {
       const { event_ids } = JSON.parse(body);
       await this.onAcknowledge(agent);
@@ -199,6 +214,23 @@ export class FakeRoom {
     if (message && this.#texts.has(message)) return this.#data({ id: message, ...this.#senders.get(message), text: this.#texts.get(message), at: this.#events.find(event => event.resource.id === message).at });
     return this.#error(404, 'not_found');
   }
+
+  /** The draft of the call: ends every credential of the agent and accepts the one with this hash instead. */
+  #move(agent, held, { move_id, successor_sha256: successor, ...rest }) {
+    if (Object.keys(rest).length > 0 || !/^[a-f0-9-]{36}$/.test(move_id) || !/^[a-f0-9]{64}$/.test(successor)) return this.#error(400, 'invalid_request');
+    const before = this.moves.find(item => item.move_id === move_id);
+    if (before) return before.agent === agent && before.successor === successor && held === successor ? this.#data(before.answer) : this.#error(409, 'move_conflict');
+    if (this.#agents.has(successor)) return this.#error(409, 'move_conflict');
+    for (const [hash, name] of this.#agents) if (name === agent) this.#agents.delete(hash);
+    this.#agents.set(successor, agent);
+    const answer = { move_id, credential_id: randomUUID(), expires_at: new Date(Date.now() + 30 * 864e5).toISOString(), membership_id: this.#members.get(agent) };
+    this.moves.push({ move_id, agent, successor, answer });
+    return this.#data(answer);
+  }
+  /** Whether the service accepts this credential. */
+  accepts(credential) { return this.#agents.has(sha256(credential)); }
+  /** Ends an agent's access, as when its owner removes it or its credential expires. */
+  revoke(agent) { for (const [hash, name] of this.#agents) if (name === agent) this.#agents.delete(hash); }
 
   #data(data, status = 200) { return { status, body: JSON.stringify({ data, request_id: 'fake' }) }; }
   #error(status, code) { return { status, body: JSON.stringify({ error: { code, message: code, request_id: 'fake' } }) }; }
