@@ -11,7 +11,7 @@ files by path and records its own faults. It is not listed in the marketplace.
 Needs Paseo 0.21.4 or newer. Plugins run unsandboxed on the daemon host. Do not mark this plugin as
 required: a required plugin that fails stops the daemon.
 
-To install a release, check it, and roll it back, follow [INSTALL.md](INSTALL.md).
+To build and install a release, update it, and roll it back, follow [INSTALL.md](INSTALL.md).
 
 ## The `rooms` command
 
