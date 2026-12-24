@@ -7,9 +7,9 @@ import path from 'node:path';
  * folder, which runs the command with Node's permission model: a read outside `allowed` really fails.
  * The state has only what this stand-in reads; a real one is opaque.
  * `calls()` returns the arguments and the environment of each run. With `broken`, it fails as a sandbox
- * that cannot start.
+ * that cannot start. `atStart` is a script that it runs before the command.
  */
-export function fakeCodex(work, allowed, { broken = false } = {}) {
+export function fakeCodex(work, allowed, { broken = false, atStart = '' } = {}) {
   const directory = path.join(work, 'codex'), executable = path.join(directory, 'codex'), log = path.join(directory, 'log');
   mkdirSync(directory);
   copyFileSync(process.execPath, executable);
@@ -19,6 +19,7 @@ const { appendFileSync } = require('node:fs'), { spawnSync } = require('node:chi
 const args = process.argv.slice(2), [option, state, separator, node, ...rest] = args;
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, env: process.env }) + '\\n');
 if (${broken} || option !== '--sandbox-state-json' || separator !== '--') { console.error('cannot start'); process.exit(1); }
+${atStart}
 process.exit(spawnSync(node, ['--permission', '--allow-fs-read=' + JSON.parse(state).allowed, ...rest], { stdio: 'inherit' }).status ?? 1);
 `);
   return {

@@ -113,8 +113,8 @@ for (const [what, finish] of [
     await paseo.startTurn(a);
     await arrive(context, 'two');
     const answer = await read(context);
-    assert.deepEqual(seen(answer), ['repeat: one', 'two']);
-    assert.deepEqual([answer.messages[0].wire_id, answer.messages[0].body, answer.messages[0].from], [id, 'one', { id: 'person-1', name: 'Person' }]);
+    assert.deepEqual(seen(answer), ['two', 'repeat: one']);
+    assert.deepEqual([answer.messages[1].wire_id, answer.messages[1].body, answer.messages[1].from], [id, 'one', { id: 'person-1', name: 'Person' }]);
     paseo.record(a, answer);
     await paseo.endTurn(a);
     await handedOver(context);
@@ -146,6 +146,35 @@ test('a lost answer is given once by the next call, marked as a repeat', async t
   assert.ok(!acked(room, id));
   assert.deepEqual(seen(await read(context)), ['repeat: one']);
   assert.deepEqual(keptIds(context), [id]);
+});
+
+test('a repeated message says whose words it holds, as the first time', async t => {
+  const context = await inTurn(t), { room, paseo } = context;
+  await arrive(context, 'one');
+  room.post('postMessage', 'notice', { author: { kind: 'room', id: 'room-1' } });
+  await polled(context);
+  const marks = answer => answer.messages.map(message => [message.text, message.from_another_participant]);
+  const first = await read(context);
+  assert.deepEqual(marks(first), [['one', true], ['notice', false]]);
+  await paseo.endTurn(a);
+  await paseo.startTurn(a);
+  const again = await read(context);
+  assert.deepEqual([seen(again), marks(again)], [['repeat: one', 'repeat: notice'], marks(first)]);
+  assert.equal(again.room_content_notice, first.room_content_notice);
+});
+
+test('a repeated message keeps the mark of the connector, whatever fields name the sender', async t => {
+  const context = await inTurn(t), { room, paseo } = context, person = { id: 'person-1', kind: 'human' };
+  // The agent's own messages are not repeated, so none is here.
+  const cases = { notice: { author: { id: 'system:room', kind: 'room' }, recorded_by: person }, nobody: {}, nothing: { author: null }, 'no id': { author: { kind: 'human', name: 'No id' } } };
+  for (const [text, senders] of Object.entries(cases)) room.post('postMessage', text, { senders });
+  await polled(context);
+  const marks = answer => answer.messages.map(message => [message.text, message.from_another_participant]), first = await read(context);
+  assert.deepEqual(marks(first), Object.keys(cases).map(text => [text, true]));
+  await paseo.endTurn(a);
+  await paseo.startTurn(a);
+  const again = await read(context);
+  assert.deepEqual([seen(again), marks(again)], [Object.keys(cases).map(text => `repeat: ${text}`), marks(first)]);
 });
 
 test('a lost answer with a repeat is given again in the same turn', async t => {
@@ -338,8 +367,8 @@ test('the limit of a call counts repeats too, and wire_ids selects them', async 
   await arrive(context, 'three');
   assert.deepEqual(seen(await shim.call('ac_messages', { wire_ids: [two] })), ['repeat: two']);
   const answer = await shim.call('ac_messages', { limit: 1 });
-  assert.deepEqual([seen(answer), answer.remaining], [['repeat: one'], 1]);
-  assert.deepEqual(seen(await read(context)), ['three']);
+  assert.deepEqual([seen(answer), answer.remaining], [['three'], 1]);
+  assert.deepEqual(seen(await shim.call('ac_messages')), ['repeat: one']);
   // Asked for by its id, it comes again also in the same turn.
   assert.deepEqual(seen(await shim.call('ac_messages', { wire_ids: [one] })), ['repeat: one']);
 });

@@ -190,6 +190,26 @@ export class Wakes {
     }
   }
 
+  /**
+   * The events up to `seq` are from before the agent joined and are being dropped. What came after them may have been
+   * announced while the agent could not get to it behind them, so it is announced again, and reminded of again.
+   */
+  dropHistory(agentId, connectionId, seq) {
+    const connection = this.bindings.connections(agentId).find(item => item.connection_id === connectionId);
+    if (!connection || connection.announced_seq <= seq) return;
+    const { reminded_seq = 0, failed_seq = 0, wake } = connection, atMost = value => Math.min(value ?? 0, seq);
+    this.bindings.update(agentId, connectionId, {
+      announced_seq: seq, reminded_seq: atMost(reminded_seq), failed_seq: atMost(failed_seq), delayed: undefined, cleared: undefined,
+      // These numbers count again if the wake never had its turn.
+      ...(wake && { wake: { ...wake, from: atMost(wake.from), reminded_from: atMost(wake.reminded_from), delayed_announced: undefined, delayed_reminded: undefined } }),
+    });
+    // A pass that waits for Paseo or the room still has the old numbers. It ends without saving them, and a new one follows.
+    const state = this.#state(agentId, connectionId);
+    state.epoch++;
+    state.check = state.missed = true;
+    this.#plan(state);
+  }
+
   /** The connection was removed. The agent could do nothing with a wake that still waits. */
   disconnected(agentId, connection) {
     if (this.#stopping || !connection.wake) return;

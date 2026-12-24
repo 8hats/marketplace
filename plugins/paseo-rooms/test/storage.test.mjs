@@ -14,7 +14,10 @@ const mode = file => statSync(file).mode & 0o777;
 test('the storage folder is configurable and private', t => {
   assert.equal(storageRoot({ env: {}, home: '/home/x' }), '/home/x/.local/share/paseo-rooms');
   assert.equal(storageRoot({ env: { PASEO_ROOMS_HOME: '/srv/rooms' } }), '/srv/rooms');
-  assert.throws(() => storageRoot({ env: { PASEO_ROOMS_HOME: 'rooms' } }), { code: 'unsafe_storage_root' });
+  // The connector takes only absolute paths as folders to protect.
+  for (const name of ['rooms', './rooms', '../rooms', '~/rooms', '']) assert.throws(() => storageRoot({ env: { PASEO_ROOMS_HOME: name } }), { code: 'unsafe_storage_root' });
+  for (const home of ['home/x', '.', '']) assert.throws(() => storageRoot({ env: {}, home }), { code: 'unsafe_storage_root' });
+  assert.equal(storageRoot({ env: { PASEO_ROOMS_HOME: '/srv/x/../rooms' } }), '/srv/rooms');
   const root = scratch(t);
   prepareStorage(root);
   for (const name of ['', 'seats', 'runtime', 'shims']) assert.equal(mode(path.join(root, name)), 0o700);

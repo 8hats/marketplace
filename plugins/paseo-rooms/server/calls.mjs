@@ -1,7 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
+import { checkOrder, readInOrder, withOrder } from './newest.mjs';
 import { runTool } from './receipts.mjs';
 import { Replies } from './replies.mjs';
+import { checkStart, readUnread, startOf, withStart } from './start.mjs';
 
 /**
  * Connector tools that agents do not get. Waiting inside a turn costs what this plugin saves, and
@@ -21,7 +23,7 @@ export async function listTools({ createRuntime }) {
   let handler;
   // A client with a row makes createRuntime skip the search for a saved connection.
   await createRuntime({ client: { row: {} }, injectedServer: { registerTool() {}, server: { setRequestHandler: (_schema, list) => { handler = list; } } } });
-  return (await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name));
+  return (await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name)).map(withStart).map(withOrder);
 }
 
 function withNotice({ at, result }) {
@@ -61,6 +63,8 @@ export class Calls {
   #check(agentId, name, args) {
     if (!this.names.has(name)) throw failure('unknown_tool', 'This tool is not available.');
     if (args === null || typeof args !== 'object' || Array.isArray(args)) throw failure('invalid_request', 'Tool arguments must be an object.');
+    if (name === 'ac_messages') checkStart(args);
+    if (name === 'ac_read') checkOrder(args);
     // The shim replaces a path with the bytes. The connector would open it in this process, past the
     // limits of the agent's sandbox.
     if (name === 'ac_send_file' && Object.hasOwn(args, 'path')) throw failure('path_not_supported', 'The plugin opens no files for an agent. Pass data_base64 and filename.');
@@ -101,7 +105,7 @@ export class Calls {
       // A plugin that stopped late may have finished this call while the seat waited for its lease.
       saved = key && replies.find(key);
     }
-    let result, events = [], given = null, kept = Boolean(saved);
+    let result, events = [], reads = [], given = null, kept = Boolean(saved);
     // This needs no open seat. After a disconnect and a restart, for example, the seat does not open.
     if (saved) result = saved.id === id ? saved.result : withNotice(saved);
     else {
@@ -109,11 +113,25 @@ export class Calls {
       // A confirmation that failed earlier. If it fails again, the messages are returned once more.
       if (name === 'ac_messages') {
         await seat.client.confirm().catch(() => {});
+        // This holds nothing up: what the agent has read is not given again, also without the confirmation.
+        seat.client.flushReads();
         await this.handover.settled(seat.agentId);
       }
-      ({ result, events } = await runTool(name, () => seat.handlers.get(name)(args, {})));
+      let isAfter = null;
+      ({ result, events, reads } = await runTool(name, async () => {
+        const handler = seat.handlers.get(name);
+        // The shim refuses files from the storage. A copy elsewhere, or bytes that the agent wrote out, end here.
+        if (name === 'ac_send_file' && typeof args.data_base64 === 'string' && this.seats.holdsCredential(Buffer.from(args.data_base64, 'base64'))) {
+          throw failure('file_contains_credential', 'The file was not sent: it contains the private credential of a room connection. Do not send it in another form.');
+        }
+        if (name === 'ac_read') return readInOrder(seat.client, handler, args);
+        // Messages that the agent names are read as they are.
+        if (name !== 'ac_messages' || args.wire_ids) return handler(args, {});
+        isAfter = await startOf(seat.client, args, this.handover.given(seat.agentId, seat.connectionId));
+        return readUnread(seat.client, handler, args, isAfter);
+      }));
       if (name === 'ac_messages' && !result.isError) {
-        given = await this.handover.prepare(seat, args, result, events);
+        given = await this.handover.prepare(seat, args, result, events, isAfter);
         ({ result, events } = given);
       }
       // After an error the connector keeps the operation's key, so the same call is safe to repeat.
@@ -127,6 +145,7 @@ export class Calls {
     try { if (kept) { if (received) replies.remove(key); else replies.removeOthers(key); } } catch (error) { report('could not remove a saved answer', error); }
     // One attempt for each call. What fails here is repeated with a later call.
     try { if (received) await seat.client?.confirm(events); } catch (error) { report('could not confirm messages', error); }
+    if (received) seat.client?.confirmReads(reads);
     if (received && ['ac_messages', 'ac_files'].includes(name)) this.onRead(seat.agentId);
   }
 }
