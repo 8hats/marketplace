@@ -41,8 +41,8 @@ export class ShimSocket {
   #sockets = new Set();
   #listed = new Set();
 
-  constructor({ root, tools, calls, rooms, log = () => {}, lineMs = 10000 }) {
-    Object.assign(this, { root, tools, calls, rooms, log, lineMs });
+  constructor({ root, tools, calls, rooms, programs, log = () => {}, lineMs = 10000 }) {
+    Object.assign(this, { root, tools, calls, rooms, programs, log, lineMs });
   }
 
   /**
@@ -87,6 +87,11 @@ export class ShimSocket {
     // From the `rooms` command, which has its own token.
     if (request?.op === 'rooms') { this.#end(socket, { result: await this.rooms.run(request) }); return; }
     const agentId = authenticate(this.root, request ?? undefined);
+    if (this.programs && request.op === 'check_sandbox') {
+      this.programs.checkSandbox(request.node, request.codex);
+      this.#end(socket, { result: { checked: true } });
+      return;
+    }
     if (request.op === 'list') {
       if (!this.#listed.has(agentId)) this.log(`agent=${agentId} has its room tools`);
       this.#listed.add(agentId);

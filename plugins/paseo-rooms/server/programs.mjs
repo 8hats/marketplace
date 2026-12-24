@@ -147,7 +147,14 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
   try { script = choose(runningCli, entries, checkScript); }
   catch (error) { log('paseo_cli_not_found: ' + error.message + ' Wakes need the Paseo API.'); }
   return { node, script, interpreter, electron: useElectron,
-    checkNode: () => checkNode(node), checkCli: () => { checkNode(node); checkScript(script); } };
+    checkNode: () => checkNode(node),
+    checkCli: () => { checkNode(node); checkScript(script); },
+    checkSandbox(reader, provider) {
+      if (reader !== node || !providers.includes(provider)) throw failure('sandbox_unavailable', 'Unknown Cabinet sandbox program.');
+      checkNode(node);
+      check(provider, 'native', context);
+    },
+  };
 }
 
 export function cabinetShim(source, programs) {

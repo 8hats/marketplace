@@ -105,7 +105,7 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
       wakes.start(seats);
       const opened = seats.list().length;
       const tools = await listTools(connector);
-      socket = new ShimSocket({ root, tools, log, rooms, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      socket = new ShimSocket({ root, tools, log, rooms, programs, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
       await socket.listen();
       log(`started, saved seats: ${opened}`);
     }).catch(error => {

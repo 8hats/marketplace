@@ -282,6 +282,13 @@ async function readForAgent({ path: file, ...rest }, meta, signal) {
   if (!path.isAbsolute(file)) throw refusal('invalid_path', 'Pass the full path of the file.');
   const codex = ownProvider(launcher);
   if (!codex) throw refusal('sandbox_unavailable', `The sandbox program could not be confirmed as your provider. ${instead}`);
+  // The plugin can recheck the installation and local group membership even
+  // when the provider hides account files or the plugin restarted meanwhile.
+  if (cabinet) {
+    const { answer, socket } = await forward({ op: 'check_sandbox', node, codex }, signal);
+    socket.end();
+    if (answer.result?.checked !== true) throw refusal('sandbox_unavailable', (answer.error?.message ?? 'Sandbox check failed.') + ' ' + instead);
+  }
   // The agent may read the environment of the reader in /proc, so it holds nothing but this.
   const env = cabinet ? { PATH: '/dev/null', ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } : Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
   // The exit code says little; without a complete answer the file counts as not read.
