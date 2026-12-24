@@ -215,8 +215,10 @@ export class Moves {
       if (moved) return moved;
     } catch (error) {
       if (isRefusal(error)) {
-        // An earlier request may have arrived meanwhile, and this one is refused because of it.
-        const moved = await ask(next);
+        // The first request of a move was refused, so nothing has moved. After a lost answer that is not certain: an
+        // earlier request may have arrived meanwhile, and this one is refused because of it. Then the new credential
+        // decides, and only by 401. A proxy may answer 404 to both although the seat has moved.
+        const moved = before ? await ask(next) : null;
         if (moved) return moved;
         throw refusedByRoom(error);
       }

@@ -67,6 +67,35 @@ test('a refusal of the new credential for another reason than 401 does not end a
   assert.deepEqual([asked, holder(root), room.accepts(readRecord(root, to, connection).credential)], [[0, 1, 1, 1], [to], true]);
 });
 
+/** From now on something in front of the room answers 404 to a move, whatever the credential. `asks` counts it. */
+function notFoundForAll(room) {
+  const handle = room.handle.bind(room), wall = { up: true, asks: 0 };
+  room.handle = request => {
+    if (!wall.up || !request.url.endsWith('/seat/move')) return handle(request);
+    wall.asks++;
+    return answers(404, 'not_found');
+  };
+  return wall;
+}
+
+test('404 for every credential ends a move whose first request it answers', async t => {
+  const { root, room, connection, credential, move } = await connected(t), wall = notFoundForAll(room);
+  assert.match((await move()).stderr, /^not_found: .*The connection was not moved, and the old agent keeps it/);
+  assert.deepEqual([wall.asks, holder(root), hasRecord(root, to, connection), saved(root).agents[from].connections[0].state, room.accepts(credential)], [1, [from], false, 'active', true]);
+});
+
+test('404 for every credential after a lost answer decides nothing, because the seat may have moved', async t => {
+  const { root, room, connection, move } = await connected(t);
+  let wall;
+  room.onMove = carryOut => { carryOut(); room.onMove = again => again(); wall = notFoundForAll(room); throw new Error('the line broke'); };
+  const moving = move();
+  await until(() => wall?.asks >= 3, 'more attempts');
+  assert.deepEqual([holder(root), hasRecord(root, to, connection)], [[from], true]);
+  wall.up = false;
+  assert.equal((await moving).stdout, moved);
+  assert.deepEqual([holder(root), room.accepts(readRecord(root, to, connection).credential)], [[to], true]);
+});
+
 test('a seat that is lost after the room moved it is not given to anyone', async t => {
   const { root, room, connection, move } = await connected(t);
   room.onMove = carryOut => { carryOut(); room.revoke(from); throw new Error('the line broke'); };

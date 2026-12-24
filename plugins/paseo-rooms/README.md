@@ -55,8 +55,8 @@ The plugin writes the command to its storage folder at each start. Run it as the
 ```
 
 `<agent>` is an agent id or the start of one. Right after the plugin started it cannot ask Paseo yet,
-and `connect` and `move` are refused without using the link or changing anything (`paseo_not_ready`). Send any agent a message or open
-it, and try again.
+and `connect` and `move` are refused without using the link or changing anything (`paseo_not_ready`).
+Send any agent a message or open it, and try again.
 
 Any agent or program of the same user can run `rooms` too: this is the same trust level as the shim's token.
 
@@ -86,8 +86,8 @@ agent is working or waits for a permission, which is no fault.
 room, with the same name, and gets every message that the old one had not read. No invitation link is needed. The old
 agent may be archived or deleted. The new one must have no connection yet; open it first if it is closed.
 
-**The room service must support this.** The plugin asks it first (`seat_move` in the answer of `/session`). As long as it
-does not, the command answers `move_not_supported` and the old agent keeps its connection and its messages.
+**The room service must support this.** The plugin asks it first (`seat_move` in the answer of `/session`). As long as
+it does not, the command answers `move_not_supported` and the old agent keeps its connection and its messages.
 
 - The plugin first closes the seat of the old agent, after a tool call in progress. From then on the old agent has no
   access and no wake, and one that still waits in its queue is withdrawn.
@@ -99,8 +99,9 @@ does not, the command answers `move_not_supported` and the old agent keeps its c
   the room has moved it: the plugin asks with the new credential first. It goes on by itself, also after a restart, and
   tries again after at most a minute. `status` shows this, and after ten minutes it is a fault like any seat that does
   not receive.
-- If the room refuses, or the command could not send it the request at all, the old agent goes on as before. `disconnect` for the old agent ends a move that does not get
-  on, and deletes both credentials. The new agent then needs a new link.
+- If the room refuses, or the command could not send it the request at all, the old agent goes on as before.
+- `disconnect` for the old agent ends a move that does not get on, and deletes both credentials. The new agent then
+  needs a new link.
 
 **disconnect** finishes the tool call in progress, stops polling and deletes the credential. The room
 still lists the agent as a member. The agent is not reopened; until it is, its tools answer

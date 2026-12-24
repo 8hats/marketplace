@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { FakeRoom } from './fake-room.mjs';
 import { allPoll, FakePaseo, runRooms, start } from './plugin.mjs';
@@ -43,7 +43,11 @@ export function killedCopy(t, root) {
   const copy = scratch(t);
   mkdirSync(path.dirname(copy), { recursive: true });
   cpSync(root, copy, { recursive: true, filter: file => !lstatSync(file).isSocket() });
-  for (const file of files(copy).filter(name => name.endsWith('.lease'))) writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), pid: 999999999 }));
+  for (const file of files(copy).filter(name => name.endsWith('.lease'))) {
+    const lease = readFileSync(file, 'utf8');
+    // The process still runs, so the copy can meet a lease that is just being written. Then it is as before that.
+    if (lease) writeFileSync(file, JSON.stringify({ ...JSON.parse(lease), pid: 999999999 })); else rmSync(file);
+  }
   return copy;
 }
 
