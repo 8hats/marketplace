@@ -82,8 +82,9 @@ test('a tool call in progress is answered before the seat moves', async t => {
   await posting.promise;
   const moving = move();
   await until(() => plugin.lines.some(line => line.includes('starts to move')), 'the move');
-  await delay(50);
-  assert.equal(room.moves.length, 0);
+  // The seat is still open for the first call, but not for another one.
+  const { error } = await shim.call('ac_message', { text: 'One more' });
+  assert.deepEqual([error?.code, room.moves.length], ['not_connected', 0]);
   posted.resolve();
   assert.equal((await call).isError, undefined);
   assert.equal((await moving).code, 0);
