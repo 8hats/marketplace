@@ -14,7 +14,7 @@ const providers = prefixes.map(prefix => prefix + '/bin/codex');
 const quoted = file => "'" + file.replaceAll("'", "'\\''") + "'";
 
 function inspect(file, kind, context, personal = false, missing = false) {
-  const { io, account } = context;
+  const { io, account, shared } = context;
   const reject = reason => { throw failure('unsafe_runtime', file + ': ' + reason); };
   let info;
   try { info = io.lstatSync(file, { throwIfNoEntry: false }); }
@@ -25,32 +25,44 @@ function inspect(file, kind, context, personal = false, missing = false) {
   if (info.uid !== 0 && !(personal && info.uid === account.uid)) reject('Unexpected owner.');
   // The group bits also bound named users' permissions in a Linux POSIX ACL.
   // A group with a single member does not make a writable mask safe.
-  if (info.mode & 0o022) {
-    const mode = info.mode & 0o002 ? 'go-w' : 'g-w';
-    const advice = info.uid === account.uid ? 'To remove it run' : 'Ask the administrator to run';
-    reject('Shared write access. ' + advice + ' chmod ' + mode + ' -- ' + quoted(file) + '.');
-  }
+  if ((info.mode & 0o1002) === 0o1002) reject('Public temporary folder. Choose a private location.');
+  if (info.mode & 0o022) shared.push({ file, mode: info.mode, admin: info.uid !== account.uid });
   if (kind === 'folder' && io.lstatSync(path.join(file, '.git'), { throwIfNoEntry: false })) reject('Inside a repository.');
   return true;
 }
 
-function folders(directory, context, personal, storage = false) {
+// Collect permissions with lstat only. Never open a file through a shared
+// folder. Stop at links, repositories, unexpected owners and missing folders.
+function checkPath(file, kind, context, personal) {
+  const shared = [], scan = { ...context, shared };
+  const storage = kind === 'storage';
+  const directory = storage ? file : path.dirname(file);
   let current = '/';
-  for (const name of directory.split('/')) {
-    if (name) current = path.join(current, name);
-    if (!inspect(current, 'folder', context, personal, storage)) break;
+  try {
+    for (const name of directory.split('/')) {
+      if (name) current = path.join(current, name);
+      if (!inspect(current, 'folder', scan, personal, storage)) break;
+    }
+    if (!storage) inspect(file, kind, scan, personal);
+  } catch (error) {
+    if (!shared.length) throw error;
+    // Keep the earlier refusal even when a lower component cannot be inspected.
   }
+  if (!shared.length) return;
+  const mode = shared.some(item => item.mode & 0o002) ? 'go-w' : 'g-w';
+  const advice = shared.some(item => item.admin) ? 'Ask the administrator to run' : 'To remove it run';
+  const paths = shared.map(item => quoted(item.file)).join(' ');
+  throw failure('unsafe_runtime', shared[0].file + ': Shared write access. ' + advice + ' chmod ' + mode + ' -- ' + paths + '.');
 }
 
 export function checkRuntime(root, { io = fs, account = userInfo() } = {}) {
-  folders(path.join(root, 'runtime'), { io, account }, true, true);
+  checkPath(path.join(root, 'runtime'), 'storage', { io, account }, true);
 }
 
 function check(file, kind, context, personal = false) {
   const { io } = context;
   if (!path.isAbsolute(file) || path.normalize(file) !== file) throw failure('unsafe_runtime', 'Expected a fixed absolute program path.');
-  folders(path.dirname(file), context, personal);
-  inspect(file, kind, context, personal);
+  checkPath(file, kind, context, personal);
   if (kind !== 'native') return;
   const info = io.lstatSync(file);
   if (!(info.mode & (info.uid === context.account.uid ? 0o100 : 0o001))) throw failure('unsafe_runtime', file + ': Not executable.');

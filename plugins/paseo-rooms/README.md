@@ -32,13 +32,14 @@ Otherwise use the absolute file command shown by the tool.
 Keep programs and storage outside repositories and free of links. Only root or the current user
 may own the running installation and its parents. Cabinet refuses group write access even for a
 one-person group. On Linux the group bits can also grant write access through an ACL.
-The error names the affected path and gives a command such as `chmod g-w -- "$HOME/.local"`.
+The error lists the affected paths together in one command, for example `chmod g-w -- "$HOME/.local"`.
 Check whether others need write access before applying it, then reload the plugin.
 A shared parent of the storage folder prevents startup. Rooms storage itself must stay private
 (mode 0700).
 
 If storage is safe but no interpreter passes, saved rooms keep polling and Paseo API hooks
-still work. No new room tools or executable command are installed. The plugin logs and the
+still work. Messages wait for tools and invitations stay unused until you repair the launcher.
+No new room tools or executable command are installed. The plugin logs and the
 authenticated owner socket's `status` response give the first failure. Fix that path and
 reload the plugin before running the command directly.
 
