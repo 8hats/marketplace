@@ -51,6 +51,20 @@ test('a lost answer costs nothing: the new credential asks whether the seat has 
   room.onMove = carryOut => { const answer = carryOut(); if (++asked === 1) throw new Error('the line broke'); return answer; };
   assert.equal((await move()).stdout, moved);
   assert.deepEqual([asked, room.moves.length, room.accepts(credential), room.accepts(readRecord(root, to, connection).credential)], [2, 1, false, true]);
+  assert.equal(room.refused, 0, 'the old credential is not tried again');
+});
+
+for (const [status, code] of [[401, 'unauthenticated'], [409, 'move_conflict']]) test(`a request that arrives late, while the old credential asks again and gets ${status}, does not lose the seat`, async t => {
+  const { root, room, connection, credential, move } = await connected(t);
+  let late = null;
+  room.onMove = carryOut => {
+    if (!late) { late = carryOut; throw new Error('the line broke'); }
+    room.onMove = again => again();
+    late();
+    return { status, body: JSON.stringify({ error: { code, message: 'Refused' } }) };
+  };
+  assert.equal((await move()).stdout, moved);
+  assert.deepEqual([holder(root), room.moves.length, room.accepts(credential), room.accepts(readRecord(root, to, connection).credential)], [[to], 1, false, true]);
 });
 
 test('a lost request is sent again with the same new credential', async t => {
@@ -59,6 +73,7 @@ test('a lost request is sent again with the same new credential', async t => {
   room.onMove = carryOut => { if (++asked === 1) throw new Error('the line broke'); return carryOut(); };
   assert.equal((await move()).stdout, moved);
   assert.deepEqual([asked, room.moves.length], [2, 1]);
+  assert.equal(room.refused, 1, 'the new credential asked before the old one');
 });
 
 test('an answer that is not a move proves nothing', async t => {

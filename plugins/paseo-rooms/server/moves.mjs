@@ -190,6 +190,9 @@ export class Moves {
       if (moved) return moved;
     } catch (error) {
       if (isRefusal(error)) {
+        // An earlier request may have arrived meanwhile, and this one is refused because of it.
+        const moved = await ask(next);
+        if (moved) return moved;
         if (statusOf(error) === 404) throw refused('move_not_supported', `The room service cannot move connections yet, or it no longer has this one. ${STAYS}`);
         throw refused(codeOf(error), `The room service refused the move. ${STAYS}`);
       }
