@@ -23,7 +23,23 @@ export async function listTools({ createRuntime }) {
   let handler;
   // A client with a row makes createRuntime skip the search for a saved connection.
   await createRuntime({ client: { row: {} }, injectedServer: { registerTool() {}, server: { setRequestHandler: (_schema, list) => { handler = list; } } } });
-  return (await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name)).map(withStart).map(withOrder);
+  return (await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name)).map(withStart).map(withOrder).map(withFileLimit);
+}
+
+// The connector's refinement is lost when converted to JSON Schema. Listing
+// uses the service page size. Only receipt by wire id can limit the selection.
+function withFileLimit(tool) {
+  if (tool.name !== 'ac_files') return tool;
+  const { inputSchema } = tool;
+  const anyOf = inputSchema.anyOf.flatMap(branch => branch.properties.wire_ids ? [
+    { type: 'object', properties: {}, additionalProperties: false },
+    { ...branch, required: ['wire_ids'] },
+  ] : [branch]);
+  return {
+    ...tool,
+    description: tool.description + ' Pass no arguments to list files. Use limit only with wire_ids to receive a subset. Pass open_wire_id alone to open a file.',
+    inputSchema: { ...inputSchema, anyOf },
+  };
 }
 
 function withNotice({ at, result }) {
