@@ -86,8 +86,8 @@ agent is working or waits for a permission, which is no fault.
 room, with the same name, and gets every message that the old one had not read. No invitation link is needed. The old
 agent may be archived or deleted. The new one must have no connection yet; open it first if it is closed.
 
-**The room service must support this. As long as it does not, the command answers `move_not_supported` and the old
-agent keeps its connection and its messages.**
+**The room service must support this.** The plugin asks it first (`seat_move` in the answer of `/session`). As long as it
+does not, the command answers `move_not_supported` and the old agent keeps its connection and its messages.
 
 - The plugin first closes the seat of the old agent, after a tool call in progress. From then on the old agent has no
   access and no wake, and one that still waits in its queue is withdrawn.

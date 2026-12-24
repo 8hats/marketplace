@@ -68,7 +68,7 @@ export class FakeRoom {
   /** Every event of the room, also those that only one agent may see. */
   get events() { return this.#events; }
 
-  /** @param joinEvents whether an agent's join is an event, as in the room service. Off, events count from the first post. */
+  /** @param joinEvents whether an agent's join, and a move of its seat, is an event, as in the room service. Off, events count from the first post. */
   constructor({ origin = 'https://room.invalid', pollMs = 20, heartbeatSessionHangs = false, joinEvents = false } = {}) {
     Object.assign(this, { origin, pollMs, heartbeatSessionHangs, joinEvents });
   }
@@ -139,7 +139,7 @@ export class FakeRoom {
       if (this.heartbeatSessionHangs) await delay(60000, undefined, { signal, ref: false });
       if (this.failSession) return this.#error(503, 'central_unavailable');
       const current_id = this.#events.findLast(event => event.kind === 'roomHeartbeatNotice')?.resource.id ?? null;
-      return this.#data({ room: { id: 'room-1', title: 'Fake room', status: 'in_progress', discussion: 'open', heartbeat: { current_id } } });
+      return this.#data({ room: { id: 'room-1', title: 'Fake room', status: 'in_progress', discussion: 'open', heartbeat: { current_id } }, ...(this.canMove && { seat_move: true }) });
     }
     if (route === '/events') {
       await delay(Math.min(waitMs, this.pollMs), undefined, { signal });
@@ -225,6 +225,8 @@ export class FakeRoom {
     this.#agents.set(successor, agent);
     const answer = { move_id, credential_id: randomUUID(), expires_at: new Date(Date.now() + 30 * 864e5).toISOString(), membership_id: this.#members.get(agent) };
     this.moves.push({ move_id, agent, successor, answer });
+    // A line for the agent and its owner, like the one for joining. The name of the event is not agreed yet.
+    if (this.joinEvents) this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'moveAgentSeat', resource: { kind: 'members', id: answer.membership_id }, at: new Date().toISOString(), only: agent });
     return this.#data(answer);
   }
   /** Whether the service accepts this credential. */

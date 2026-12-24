@@ -29,7 +29,7 @@ export function checkLease(filename) {
  * hold another credential, for example when `rooms connect` used a link but could not save the binding.
  * The connector would list it, and connect to it by id or room name.
  */
-function boundStore(ConnectionStore, root, agentId, connectionId, cabinet) {
+export function boundStore(ConnectionStore, root, agentId, connectionId, cabinet) {
   return new class extends ConnectionStore {
     // The connector finds every record and lease through this method.
     file(id) {

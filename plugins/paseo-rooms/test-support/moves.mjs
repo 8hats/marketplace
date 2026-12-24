@@ -10,8 +10,8 @@ export const people = (change = {}) => ({ [from]: {}, [to]: {}, [other]: {}, ...
 export const moved = `Agent ${to} now has the connection of agent ${from} to the room "Fake room", with everything unread. The old agent has no access any more.\nIt has been reopened and has its room tools.\n`;
 
 /** A running plugin in which `from` has a seat, with Paseo's API already known to it. */
-export async function connected(t, { agents = people(), ...options } = {}) {
-  const root = scratch(t), room = new FakeRoom(), connection = await saveSeat({ root, room, agentId: from }), credential = readRecord(root, from, connection).credential;
+export async function connected(t, { agents = people(), joinEvents = false, ...options } = {}) {
+  const root = scratch(t), room = new FakeRoom({ joinEvents }), connection = await saveSeat({ root, room, agentId: from }), credential = readRecord(root, from, connection).credential;
   const plugin = start(t, root, room, options), paseo = new FakePaseo(plugin, agents);
   await until(() => plugin.lines.some(line => line.startsWith('started')), 'the start');
   await allPoll(room, [from]);

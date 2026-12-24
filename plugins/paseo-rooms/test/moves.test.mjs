@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { arrived, connected, from, hasRecord, holder, leaks, moved, openShimOf, people, saved, to } from '../test-support/moves.mjs';
 import { runRooms } from '../test-support/plugin.mjs';
-import { readRecord, until } from '../test-support/storage.mjs';
+import { readRecord, stopBeforeRemoval, until } from '../test-support/storage.mjs';
 
 test('a seat moves with its unread messages, and the old agent has no access any more', async t => {
   const { root, room, connection, credential, plugin, paseo, move } = await connected(t);
@@ -77,6 +77,8 @@ test('a wake that Paseo accepts only after the move began is withdrawn too', asy
 test('a tool call in progress is answered before the seat moves', async t => {
   const { room, paseo, plugin, move } = await connected(t);
   const shim = await openShimOf(t, paseo), posting = Promise.withResolvers(), posted = Promise.withResolvers();
+  // Also if the test fails before: a call that never ends would keep the plugin from stopping.
+  stopBeforeRemoval(t, () => posted.resolve());
   room.onMessage = async post => { posting.resolve(); await posted.promise; return post(); };
   const call = shim.call('ac_message', { text: 'Last words' });
   await posting.promise;
@@ -113,3 +115,16 @@ for (const [what, prepare] of [['archived', paseo => paseo.archive(from)], ['del
     await until(() => paseo.accepted.some(item => item.agent === to), 'the wake of the new agent');
   });
 }
+
+test('the line about the move in the history of the room wakes nobody', async t => {
+  const { root, room, paseo, move } = await connected(t, { joinEvents: true });
+  assert.equal((await move()).code, 0);
+  const line = room.events.at(-1);
+  assert.deepEqual([line.resource.kind, line.only], ['members', from]);
+  await until(() => room.requests.some(item => item.route === '/events' && item.after >= line.seq), 'the new seat to have got the line');
+  await delay(100);
+  assert.equal(paseo.accepted.length, 0);
+  // It counts as unread, like every event, until the agent reads its messages the next time.
+  assert.deepEqual(await arrived(t, paseo), [undefined], 'the line, which has no text');
+  await until(async () => (await runRooms(root, ['status'])).stdout.startsWith(`${to}  "Fake room"  connected\n`), 'nothing unread');
+});

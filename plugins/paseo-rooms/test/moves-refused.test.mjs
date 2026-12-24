@@ -15,7 +15,8 @@ test('today\'s service cannot move a seat: the old agent keeps it and its messag
   await until(() => paseo.agent(from).queue.length === 1, 'the queued wake');
   const { code, stdout, stderr } = await move();
   assert.deepEqual([code, stdout], [1, '']);
-  assert.equal(stderr, 'move_not_supported: The room service cannot move connections yet, or it no longer has this one. The connection was not moved, and the old agent keeps it.\n');
+  assert.equal(stderr, 'move_not_supported: The room service cannot move connections yet. The connection was not moved, and the old agent keeps it.\n');
+  assert.equal(room.requests.some(item => item.route === '/seat/move'), false);
   assert.deepEqual([holder(root), hasRecord(root, to, connection), readRecord(root, from, connection).credential], [[from], false, credential]);
   const [left] = saved(root).agents[from].connections;
   assert.deepEqual([left.state, left.reason, left.move], ['active', undefined, undefined]);
@@ -38,10 +39,38 @@ test('without a network nothing is asked, and the old agent keeps the seat', asy
   assert.equal((await move()).code, 0);
 });
 
-test('a refusal of the room gives the seat back', async t => {
+const answers = (status, code) => ({ status, body: JSON.stringify({ error: { code, message: 'Refused' } }) });
+for (const [status, code] of [[409, 'invalid_state'], [403, 'forbidden'], [404, 'not_found'], [409, 'update_the_connector']]) test(`a refusal of the room (${status} ${code}) gives the seat back`, async t => {
+  const { root, room, connection, credential, move } = await connected(t);
+  room.onMove = () => answers(status, code);
+  const { stderr } = await move();
+  assert.ok(stderr.startsWith(`${code}: `) && stderr.includes('The room service refused the move. The connection was not moved'), stderr);
+  assert.deepEqual([holder(root), hasRecord(root, to, connection), saved(root).agents[from].connections[0].state, room.accepts(credential)], [[from], false, 'active', true]);
+});
+
+test('a room that does not answer whether it can move seats is asked nothing else', async t => {
   const { root, room, connection, move } = await connected(t);
-  room.onMove = () => ({ status: 409, body: JSON.stringify({ error: { code: 'invalid_state', message: 'closed' } }) });
-  assert.match((await move()).stderr, /^invalid_state: .*The room service refused the move\. The connection was not moved/);
+  room.failSession = true;
+  assert.match((await move()).stderr, /^central_unavailable: .*The connection was not moved, and the old agent keeps it/);
+  assert.deepEqual([holder(root), hasRecord(root, to, connection), room.requests.some(item => item.route === '/seat/move')], [[from], false, false]);
+});
+
+test('a refusal of the new credential for another reason than 401 does not end a move that the room has made', async t => {
+  const { root, room, connection, move } = await connected(t);
+  const asked = [];
+  room.onMove = carryOut => {
+    asked.push(room.moves.length);
+    if (asked.length === 1) { carryOut(); throw new Error('the line broke'); }
+    return asked.length < 4 ? answers(409, 'update_the_connector') : carryOut();
+  };
+  assert.equal((await move()).stdout, moved);
+  assert.deepEqual([asked, holder(root), room.accepts(readRecord(root, to, connection).credential)], [[0, 1, 1, 1], [to], true]);
+});
+
+test('a seat that is lost after the room moved it is not given to anyone', async t => {
+  const { root, room, connection, move } = await connected(t);
+  room.onMove = carryOut => { carryOut(); room.revoke(from); throw new Error('the line broke'); };
+  assert.match((await move()).stderr, /^seat_lost: .*accepts no credential of this connection/);
   assert.deepEqual([holder(root), hasRecord(root, to, connection)], [[from], false]);
 });
 
@@ -87,7 +116,7 @@ test('an answer that is not a move proves nothing', async t => {
 test('a seat that was lost before the move is not moved', async t => {
   const { root, room, connection, move } = await connected(t);
   room.revoke(from);
-  assert.match((await move()).stderr, /seat_lost: .*the connection was lost before the move/);
+  assert.match((await move()).stderr, /seat_lost: .*accepts no credential of this connection/);
   assert.deepEqual([holder(root), hasRecord(root, to, connection)], [[from], false]);
 });
 

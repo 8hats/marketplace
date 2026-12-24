@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
-import { checkLease } from './seats.mjs';
+import { boundStore, checkLease } from './seats.mjs';
 import { checkAgentDirectory, seatDirectory } from './storage.mjs';
 
 // A connection moves to another agent of this computer: the same member of the room, with everything unread.
@@ -20,11 +20,14 @@ const NOT_SENT = ['dns', 'refused', 'tls'];
 /** Refusals that pass by themselves. Every other 4xx answer to a valid credential is final. */
 const PASSING = [408, 425, 429];
 const statusOf = error => error.diagnostic?.http_status ?? null;
-const isUnknown = error => error.code === 'unauthenticated' && statusOf(error) === 401;
+/** The room answers 401 only if it does not know the credential, or no longer. Nothing else decides about a seat. */
+const isUnknown = error => statusOf(error) === 401;
 const isRefusal = error => statusOf(error) >= 400 && statusOf(error) < 500 && !PASSING.includes(statusOf(error));
 
 /** Ends a move without a change of its owner: the old agent keeps the seat. */
 const refused = (code, message) => failure(code, message, { refused: true });
+const lost = () => refused('seat_lost', 'The room service accepts no credential of this connection, so it is lost. Run "rooms disconnect" for the old agent and connect the new one with a new link.');
+const refusedByRoom = error => refused(codeOf(error), `The room service refused the move. ${STAYS}`);
 const STAYS = 'The connection was not moved, and the old agent keeps it.';
 
 export class Moves {
@@ -128,7 +131,7 @@ export class Moves {
     // A tool call in progress is finished first. If the lease is not released, `acquire` says so.
     await this.seats.close(agentId, connectionId).catch(() => {});
     signal.throwIfAborted();
-    const directory = seatDirectory(this.root, agentId), store = new ConnectionStore(directory, { protectedRoots: [this.root] });
+    const directory = seatDirectory(this.root, agentId), store = boundStore(ConnectionStore, this.root, agentId, connectionId, this.seats.cabinet);
     checkAgentDirectory(directory);
     checkLease(`${store.file(connectionId)}.lease`);
     // An earlier plugin process that is still ending may write to this record until it releases the lease.
@@ -137,10 +140,18 @@ export class Moves {
       signal.throwIfAborted();
       const row = await store.load(connectionId);
       signal.throwIfAborted();
-      const next = this.#prepare(run, row);
+      const client = new CentralClient({ store, origin: null, fetchFn: this.seats.fetchFn });
+      const request = (route, secret, more) => client.request(route, { origin: row.origin, credential: secret, signal, ...more });
+      let next = this.#prepared(run);
+      // The room may know this one already. Another one would lose the seat.
+      if (next) run.asked = true;
+      else {
+        await this.#checkRoom(row, request);
+        signal.throwIfAborted();
+        next = this.#prepare(run, row);
+      }
       this.onStep('prepared');
-      const client = new CentralClient({ store, origin: null, fetchFn: this.seats.fetchFn }), { credential } = next;
-      const answer = await this.#ask(run, (secret, body) => client.request('/seat/move', { method: 'POST', origin: row.origin, credential: secret, body, signal }), row.credential, credential);
+      const answer = await this.#ask(run, (secret, body) => request('/seat/move', secret, { method: 'POST', body }), row.credential, next.credential);
       signal.throwIfAborted();
       this.onStep('asked');
       const { credential_id, expires_at } = answer;
@@ -152,15 +163,29 @@ export class Moves {
     } finally { await store.release(connectionId).catch(error => this.#report(agentId, connectionId, 'could not release its lease', error)); }
   }
 
-  /** The record for the new agent, with a credential that the room does not know yet. An earlier attempt may have saved it. */
-  #prepare(run, row) {
-    const { id, to, connectionId } = run, directory = seatDirectory(this.root, to);
+  /** The record that an earlier attempt of this move saved for the new agent, or null. */
+  #prepared({ id, to, connectionId }) {
+    const directory = seatDirectory(this.root, to);
     checkAgentDirectory(directory, { create: true });
     let saved = null;
     try { saved = JSON.parse(readRegularFile(path.join(directory, `${connectionId}.json`))); } catch { /* None, or damaged. */ }
-    // The room may know this one already. Another one would lose the seat.
-    if (saved?.move_id === id) { run.asked = true; return saved; }
+    return saved?.move_id === id ? saved : null;
+  }
+
+  /** Before anything is prepared: whether there is a seat to move, and whether the room can move it. */
+  async #checkRoom(row, request) {
     if (row.watch_enabled !== true) throw refused('left_by_agent', `The old agent has left the room. ${STAYS}`);
+    let session;
+    try { session = await request('/session', row.credential); }
+    catch (error) {
+      if (isUnknown(error)) throw lost();
+      throw isRefusal(error) ? refusedByRoom(error) : error;
+    }
+    if (session?.seat_move !== true) throw refused('move_not_supported', `The room service cannot move connections yet. ${STAYS}`);
+  }
+
+  /** Saves the record for the new agent, with a credential that the room does not know yet. */
+  #prepare({ id, to }, row) {
     const next = { ...row, credential: randomBytes(32).toString('base64url'), credential_id: null, rotation_pending: false, move_id: id };
     this.#save(to, next);
     return next;
@@ -193,8 +218,7 @@ export class Moves {
         // An earlier request may have arrived meanwhile, and this one is refused because of it.
         const moved = await ask(next);
         if (moved) return moved;
-        if (statusOf(error) === 404) throw refused('move_not_supported', `The room service cannot move connections yet, or it no longer has this one. ${STAYS}`);
-        throw refused(codeOf(error), `The room service refused the move. ${STAYS}`);
+        throw refusedByRoom(error);
       }
       if (NOT_SENT.includes(error.diagnostic?.category)) run.asked = before;
       throw error;
@@ -202,7 +226,7 @@ export class Moves {
     // An earlier request may have arrived between the two.
     const moved = await ask(next);
     if (moved) return moved;
-    throw refused('seat_lost', 'The room service accepts neither credential, so the connection was lost before the move. Run "rooms disconnect" for the old agent and connect the new one with a new link.');
+    throw lost();
   }
 
   #finish({ agentId, to, connectionId }) {
