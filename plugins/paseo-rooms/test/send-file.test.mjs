@@ -27,7 +27,7 @@ async function running(t, { provider = 'codex', env, share, ...options } = {}) {
   const secret = path.join(forbidden, 'secret.txt'), report = path.join(allowed, 'report.txt');
   writeFileSync(secret, 'secret');
   writeFileSync(report, 'report');
-  const codex = fakeCodex(work, allowed, options), settings = await shimSettings(plugin, 'agent-a', { provider });
+  const codex = fakeCodex(work, allowed, { ...options, atStart: options.atStart?.(work) }), settings = await shimSettings(plugin, 'agent-a', { provider });
   const shim = new ShimClient({ ...settings, ...codex.start(settings) }, env);
   stopBeforeRemoval(t, () => shim.close());
   const opened = await shim.open();
@@ -440,6 +440,23 @@ test('only files in the share folder are sent, whatever the path looks like, for
       assert.deepEqual(room.files.map(item => String(item.bytes)), ['in.txt', 'in.txt']);
     });
   }
+});
+
+test('a share folder that is replaced while the sandbox of Codex starts sends nothing', async t => {
+  const swap = work => ['forbidden', 'other'].map(name => `if (file.endsWith('${name}.txt')) { fs.renameSync('${work}/allowed', '${work}/${name}-moved'); fs.${name === 'other' ? 'renameSync' : 'symlinkSync'}('${work}/${name}', '${work}/allowed'); }`).join('\n');
+  const { room, work, allowed, codex, shim } = await running(t, { atStart: work => `const fs = require('node:fs'), file = args.at(-4);\n${swap(work)}` });
+  const meta = { ...codex.meta, 'codex/sandbox-state-meta': { allowed: work } }, send = name => shim.call('ac_send_file', { path: path.join(allowed, name) }, meta);
+  mkdirSync(path.join(work, 'other'));
+  for (const name of ['forbidden', 'other']) {
+    for (const folder of [allowed, path.join(work, name)]) writeFileSync(path.join(folder, `${name}.txt`), path.basename(folder));
+    assert.equal((await send(`${name}.txt`)).error?.code, 'share_folder_refused', name);
+    assert.equal(readFileSync(path.join(allowed, `${name}.txt`), 'utf8'), name, 'the folder was replaced');
+    // Back to the first folder, which sends again.
+    renameSync(allowed, path.join(work, `${name}-used`));
+    renameSync(path.join(work, `${name}-moved`), allowed);
+    assert.equal((await send('report.txt')).error, undefined);
+  }
+  assert.deepEqual(room.files.map(file => String(file.bytes)), ['report', 'report']);
 });
 
 test('the daemon names the share folder, not the shell of the agent', async t => {

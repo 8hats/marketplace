@@ -204,11 +204,14 @@ with where to look.
 
 - The command opens the file with the rights of the agent's shell, passes the bytes to the plugin and makes the
   same tool call as `ac_send_file` or `ac_files`. The plugin opens no path for an agent.
-- The share folder is checked as the connector checks it. A link counts as the file it leads to, and a hard link is
-  refused (`file_has_other_names`). The default folder is made at the first `send`, private (mode 0700). It must be a
-  real folder of this user that nobody else can change. A folder that holds the home folder or saved connections, or
-  lies inside saved connections, is refused (`share_folder_refused`), and so is one in `AC_COWORK_SHARE_DIR` that does
-  not exist.
+- The shim has the checks of the connector 2.4.0, also inside the sandbox of Codex. A link counts as the file it leads
+  to, and a hard link is refused (`file_has_other_names`). The shim opens the file first, looks twice at where it is,
+  and sends what it opened, so a file, a folder or a link that is swapped meanwhile does not bring another file in. On
+  Linux it asks the kernel for the path of the open file. macOS and Windows have no such answer, so there somebody who
+  renames folders and renames them back between two looks, both times, is not noticed; the connector has the same gap.
+- The default folder is made at the first `send`, private (mode 0700). It must be a real folder of this user that nobody
+  else can change. A folder that holds the home folder or saved connections, or lies inside saved connections, is
+  refused (`share_folder_refused`), and so is one in `AC_COWORK_SHARE_DIR` that does not exist.
 - The daemon tells the shim which folder it is, so a setting in the agent's own shell changes nothing.
 - The rule is about files that the shim reads. Bytes that an agent passes as `data_base64` have no path, so nothing can
   tell where they come from; the same is true for a message. An agent with a shell can also copy a file into the

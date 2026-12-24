@@ -102,80 +102,147 @@ function privateFolders() {
 }
 
 /**
- * Whether a folder, given by its real path, is one of `folders` or lies in one. It compares the folders and not
- * their names, so links and other spellings make no difference. Its source also runs in the sandbox of Codex, as
- * that of `readBounded`, so both must use nothing else from this file.
+ * The checks of connector 2.4.0 on a file that an agent names, from `ancestry` to `readFile` in its central-client.mjs,
+ * with the same names, here without promises. `folders` hold the credentials of room connections. The connector runs
+ * outside a sandbox and this may run inside one, so a folder that may not be looked at counts here as absent; no file
+ * in it could be opened. The source of this function also runs in the sandbox of Codex, so it must use nothing else
+ * from this file. The tests take it from this file by its name.
  */
-function isInside(fs, path, folder, folders) {
-  const idOf = name => {
-    // What cannot be looked at is not there or holds nothing that could be opened.
-    try { const { dev, ino } = fs.statSync(name, { bigint: true }); return `${dev}/${ino}`; } catch { return null; }
+function fileChecks(fs, path, folders) {
+  const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW = 0, O_DIRECTORY = 0 } = fs.constants, big = { bigint: true };
+  const sameFile = (left, right) => left !== undefined && left.dev === right.dev && left.ino === right.ino;
+  const isHidden = error => ['EACCES', 'EPERM', 'ERR_ACCESS_DENIED'].includes(error.code);
+  const ifAny = look => { try { return look(); } catch (error) { if (isHidden(error) || ['ENOENT', 'ENOTDIR'].includes(error.code)) return undefined; throw error; } };
+  /** The identity of a real folder and of each one above it. lstat: a link put in a folder's place is not the folder it leads to. */
+  const ancestry = folder => {
+    const found = [];
+    for (let at = folder; ; at = path.dirname(at)) {
+      found.push(ifAny(() => fs.lstatSync(at, big)));
+      if (at === path.dirname(at)) return found;
+    }
   };
-  const ids = folders.map(idOf).filter(Boolean);
-  for (let at = folder; ; at = path.dirname(at)) {
-    if (folders.includes(at) || ids.includes(idOf(at))) return true;
-    if (at === path.dirname(at)) return false;
-  }
+  /** Whether `folder` (a stat) is one of them. Compares identities, not text. */
+  const holds = (folder, above) => above.some(item => sameFile(item, folder));
+  const within = (target, folder) => target === folder || target.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
+  /** Linux only: the kernel's own path of what a handle has open. No later change of links or folders can redirect it. */
+  const kernelPath = handle => { try { return process.platform === 'linux' && handle !== undefined ? fs.readlinkSync(`/proc/self/fd/${handle}`) : undefined; } catch { return undefined; } };
+  /** The real path of a folder that may not exist yet. */
+  const realFolder = target => {
+    try { return fs.realpathSync.native(target); } catch (error) {
+      if (!(error.code === 'ENOENT' || isHidden(error)) || target === path.dirname(target)) throw error;
+      return path.join(realFolder(path.dirname(target)), path.basename(target));
+    }
+  };
+  /** Whether a real path lies in one of `folders`, by identity and, so that a swapped folder changes nothing, also by text. */
+  const isPrivate = (real, above = ancestry(real)) => folders.some(folder => {
+    const info = ifAny(() => fs.statSync(folder, big));
+    return info !== undefined && (holds(info, above) || within(real, realFolder(folder)));
+  });
+
+  /**
+   * The share folder, open where the kernel can name it; the caller closes `handle`. A folder so wide that it holds one
+   * of `homes` or of `folders` is no choice of files. Throws when it cannot be the share folder.
+   */
+  const openShare = ({ folder, chosen }, homes) => {
+    let handle;
+    const need = condition => { if (!condition) throw new Error('Not a share folder'); };
+    try {
+      need(path.isAbsolute(folder));
+      // Only the default folder is made: a mistyped setting must not become a new folder.
+      if (!chosen) try { fs.mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      const real = fs.realpathSync.native(folder);
+      if (process.platform === 'linux') handle = fs.openSync(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      const info = handle === undefined ? fs.lstatSync(real, big) : fs.fstatSync(handle, big);
+      need(info.isDirectory() && real !== path.dirname(real) && !isPrivate(real));
+      // Nobody chose the default folder, so it must be as it is made here: no link, of this user, closed to others.
+      need(chosen || (sameFile(fs.lstatSync(folder, big), info) && (!process.getuid || (info.uid === BigInt(process.getuid()) && !(info.mode & 0o022n)))));
+      for (const kept of [...homes, ...folders]) need(!holds(info, ancestry(realFolder(kept))));
+      return { real, info, handle };
+    } catch (error) { if (handle !== undefined) fs.closeSync(handle); throw error; }
+  };
+
+  /** Opens the share folder that `openShare` found in another process. Throws when another folder is in its place. */
+  const reopenShare = ({ real, dev, ino }) => {
+    const handle = fs.openSync(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW), info = fs.fstatSync(handle, big);
+    if (!sameFile(info, { dev: BigInt(dev), ino: BigInt(ino) })) throw new Error('Another folder');
+    return { real, info, handle };
+  };
+
+  /** Where the opened file is now, whether that is in the share folder, and all facts this rests on. Null when the path leads elsewhere. */
+  const place = (file, opened, share) => {
+    let real;
+    try {
+      real = fs.realpathSync.native(file);
+      // Both sides are handle stats: Windows can report path and handle identities differently.
+      const named = fs.openSync(real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      try { if (!sameFile(fs.fstatSync(named, big), fs.fstatSync(opened, big))) return null; } finally { fs.closeSync(named); }
+    } catch { return null; }
+    const own = kernelPath(opened), folder = kernelPath(share.handle), location = own ?? real, above = ancestry(path.dirname(location));
+    if (isPrivate(location, above)) return null;
+    const { nlink } = fs.fstatSync(opened, big), named = ifAny(() => fs.lstatSync(share.real, big));
+    return {
+      nlink, inside: own && folder ? within(own, folder) : sameFile(named, share.info) && holds(share.info, above),
+      facts: [location, folder, nlink, ...[named, ...above].map(item => item && `${item.dev}:${item.ino}`)].join('\n'),
+    };
+  };
+
+  /** Reads a regular file of at most `max` bytes in the share folder and outside `folders`, or tells why not. */
+  const read = (file, max, share) => {
+    // Open before any look at it, so all of this is about one file. It does not wait for the other end of a pipe.
+    const handle = fs.openSync(file, O_RDONLY | O_NONBLOCK);
+    try {
+      if (!fs.fstatSync(handle).isFile()) return { error: 'not_a_file' };
+      // Looked at twice: a file whose path, folders or number of names change meanwhile does not count as inside.
+      // Still open on macOS and Windows: folders renamed and renamed back between two single lookups, in both rounds.
+      const before = place(file, handle, share), now = before && place(file, handle, share);
+      if (!now) return { error: 'file_path_refused' };
+      if (!before.inside || !now.inside || before.facts !== now.facts) return { error: 'file_outside_share_folder' };
+      // Another name of the same file may be anywhere, so its place in the folder proves nothing.
+      if (now.nlink > 1n) return { error: 'file_has_other_names' };
+      const bytes = Buffer.alloc(max + 1);
+      let size = 0;
+      for (let count; size < bytes.length && (count = fs.readSync(handle, bytes, size, bytes.length - size, null)) > 0;) size += count;
+      return size > max ? { error: 'file_too_large' } : { bytes: bytes.subarray(0, size) };
+    } finally { fs.closeSync(handle); }
+  };
+
+  return { isPrivate, openShare, reopenShare, read };
 }
 
-/**
- * The real path of the share folder, the only one whose files are sent. The conditions are those of the connector,
- * which looks only at a `path` and here gets bytes. Unlike the connector alone, nobody can be asked about another file.
- */
-function shareFolder() {
-  const { folder, chosen } = readGrant().share ?? {}, realOf = name => { try { return realpathSync.native(name); } catch { return name; } };
-  try {
-    // Only the default folder is made: a mistyped setting must not become a new folder.
-    if (!chosen) try { fs.mkdirSync(folder, { mode: 0o700 }); } catch { /* It exists, or the next lines tell. */ }
-    const real = realpathSync.native(folder), kept = privateFolders(), info = fs.lstatSync(chosen ? real : folder);
-    // So wide that it holds the home folder or the connections, it is no choice of files.
-    const isWide = real === path.dirname(real) || [...homeFolders(), ...kept].some(name => isInside(fs, path, realOf(name), [real]));
-    // Nobody chose the default folder, so it must be as it is made here: no link, of this user, closed to others.
-    const isOwn = chosen || !process.getuid || (info.uid === process.getuid() && (info.mode & 0o022) === 0);
-    if (path.isAbsolute(folder) && info.isDirectory() && !isWide && isOwn && !isInside(fs, path, real, kept)) return real;
-  } catch { /* Refused below. */ }
-  throw refusal('share_folder_refused', `The share folder ${folder} cannot be used, so nothing was sent. ${chosen ? '' : 'It must be a real folder of this user that nobody else can change. '}Tell your person: they can correct it, or set AC_COWORK_SHARE_DIR in the environment of the Paseo daemon to the full path of a folder made only for sharing. It must not contain the home folder or saved connections, or lie inside saved connections.`);
+/** The refusal of a share folder that cannot be one. */
+function shareRefused() {
+  const { folder, chosen } = readGrant().share ?? {};
+  return refusal('share_folder_refused', `The share folder ${folder} cannot be used, so nothing was sent. ${chosen ? '' : 'It must be a real folder of this user that nobody else can change. '}Tell your person: they can correct it, or set AC_COWORK_SHARE_DIR in the environment of the Paseo daemon to the full path of a folder made only for sharing. It must not contain the home folder or saved connections, or lie inside saved connections.`);
 }
 
-/**
- * Reads a regular file of at most `max` bytes in the folder `share` and outside `folders`, or tells why not. It opens
- * the file before it looks at it, so both are the same file, and does not wait for the other end of a pipe.
- */
-function readBounded(fs, path, file, max, folders, share) {
-  const flags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, handle = fs.openSync(file, flags);
-  if (!fs.fstatSync(handle).isFile()) return { error: 'not_a_file' };
-  // The path may lead elsewhere by now, so it counts only when it still names the opened file. Both sides are
-  // open files, because Windows may describe a path in another way.
-  const real = fs.realpathSync.native(file), named = fs.openSync(real, flags);
-  const [opened, now] = [handle, named].map(item => fs.fstatSync(item, { bigint: true }));
-  if (opened.dev !== now.dev || opened.ino !== now.ino || isInside(fs, path, path.dirname(real), folders)) return { error: 'file_path_refused' };
-  if (!isInside(fs, path, path.dirname(real), [share])) return { error: 'file_outside_share_folder' };
-  // The same file has a name elsewhere, so its place in the folder proves nothing.
-  if (opened.nlink > 1n) return { error: 'file_has_other_names' };
-  const bytes = Buffer.alloc(max + 1);
-  let size = 0;
-  for (let count; size < bytes.length && (count = fs.readSync(handle, bytes, size, bytes.length - size, null)) > 0;) size += count;
-  return size > max ? { error: 'file_too_large' } : { bytes: bytes.subarray(0, size) };
+/** The share folder, the only one whose files are sent, open. Unlike the connector alone, nobody can be asked about another file. */
+function shareFolder(checks) {
+  try { return checks.openShare(readGrant().share, homeFolders()); } catch { throw shareRefused(); }
 }
+const closeShare = ({ handle }) => { if (handle !== undefined) fs.closeSync(handle); };
 
 /**
  * Runs inside the agent's sandbox. Writes one line, { size } or { error }, and then the bytes. It writes
  * synchronously because Node's streams write nothing inside the sandbox of Codex.
  */
 const reader = `
-const fs = require('node:fs'), path = require('node:path'), [file, max, folders, share] = [process.argv[1], Number(process.argv[2]), JSON.parse(process.argv[3]), process.argv[4]];
-${isInside}
+const fs = require('node:fs'), path = require('node:path'), [file, max, folders, known] = [process.argv[1], Number(process.argv[2]), JSON.parse(process.argv[3]), JSON.parse(process.argv[4])];
+${fileChecks}
 const write = bytes => { for (let at = 0; at < bytes.length;) at += fs.writeSync(1, bytes, at); };
 const answer = value => write(Buffer.from(JSON.stringify(value) + '\\n'));
-try {
-  const { error, bytes } = (${readBounded})(fs, path, file, max, folders, share);
+const checks = fileChecks(fs, path, folders);
+let share;
+try { share = checks.reopenShare(known); } catch { answer({ error: 'share_folder_refused' }); }
+if (share) try {
+  const { error, bytes } = checks.read(file, max, share);
   if (error) answer({ error });
   else { answer({ size: bytes.length }); write(bytes); }
 } catch (error) { answer({ error: error.code }); }
 `;
 
-/** Why a file was not read, from `readBounded` or as an error of the system. */
+/** Why a file was not read, from `fileChecks` or as an error of the system. `share` is the path of the share folder. */
 function notRead(reason, share) {
+  if (reason === 'share_folder_refused') return shareRefused();
   if (reason === 'file_outside_share_folder') return refusal(reason, `The file is outside the share folder ${share}, so nothing was sent. Ask your person to put the file there if they want it sent. Do not copy it there yourself unless they ask you to, and do not send its content in another way.`);
   if (reason === 'file_has_other_names') return refusal(reason, `The file is a hard link, so it also has a name elsewhere. Nothing was sent. Your person can put a real copy into the share folder ${share}.`);
   if (reason === 'file_too_large') return refusal(reason, 'The file is larger than 2 MiB, the most that the room takes. Nothing was sent.');
@@ -211,19 +278,20 @@ async function readForAgent({ path: file, ...rest }, meta, signal) {
   if (!path.isAbsolute(file)) throw refusal('invalid_path', 'Pass the full path of the file.');
   const codex = ownProvider(launcher);
   if (!codex) throw refusal('sandbox_unavailable', `The sandbox program could not be confirmed as your provider. ${instead}`);
-  const share = shareFolder();
   // The agent may read the environment of the reader in /proc, so it holds nothing but this.
   const env = Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
   // The exit code says little; without a complete answer the file counts as not read.
-  const folders = privateFolders(), output = await new Promise(resolve => {
-    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', process.execPath, '-e', reader, file, String(maxFileBytes), JSON.stringify(folders), share];
+  // The share folder stays open here until the reader ends, so no other folder can get its identity.
+  const folders = privateFolders(), share = shareFolder(fileChecks(fs, path, folders)), known = { real: share.real, dev: String(share.info.dev), ino: String(share.info.ino) };
+  const output = await new Promise(resolve => {
+    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', process.execPath, '-e', reader, file, String(maxFileBytes), JSON.stringify(folders), JSON.stringify(known)];
     execFile(codex, args, { env, encoding: 'buffer', maxBuffer: maxFileBytes + 1024, timeout: 20000, killSignal: 'SIGKILL', signal }, (_error, stdout) => resolve(stdout ?? Buffer.alloc(0)));
-  });
+  }).finally(() => closeShare(share));
   signal.throwIfAborted();
   const end = output.indexOf(10), bytes = output.subarray(end + 1);
   let answer;
   try { answer = JSON.parse(output.subarray(0, end).toString('utf8')); } catch { /* Refused below. */ }
-  if (answer?.error) throw notRead(answer.error, share);
+  if (answer?.error) throw notRead(answer.error, share.real);
   if (answer?.size !== bytes.length) throw refusal('sandbox_unavailable', `Your sandbox did not start for this file. ${instead}`);
   return bytes;
 }
@@ -323,10 +391,10 @@ const actions = {
     try { options = JSON.parse(more); } catch { /* Refused below. */ }
     if (!file || rest.length > 0 || options === null || typeof options !== 'object' || Array.isArray(options)) throw usage();
     if (['path', 'data_base64'].some(name => Object.hasOwn(options, name))) throw refusal('invalid_request', 'The file is the first argument. Pass neither path nor data_base64.');
-    const share = shareFolder();
+    const checks = fileChecks(fs, path, privateFolders()), share = shareFolder(checks);
     let read;
-    try { read = readBounded(fs, path, file, maxFileBytes, privateFolders(), share); } catch (error) { throw notRead(error.code); }
-    if (read.error) throw notRead(read.error, share);
+    try { read = checks.read(file, maxFileBytes, share); } catch (error) { throw notRead(error.code); } finally { closeShare(share); }
+    if (read.error) throw notRead(read.error, share.real);
     const answer = await callTool('ac_send_file', { filename: path.basename(path.resolve(file)), ...options, data_base64: read.bytes.toString('base64') });
     return { sent: true, ...summary(file, read.bytes), answer };
   },
@@ -334,7 +402,7 @@ const actions = {
     if (!wireId || !file || rest.length > 0) throw usage();
     let folder = null;
     try { folder = realpathSync.native(path.dirname(path.resolve(file))); } catch { /* Writing the file tells why. */ }
-    if (folder && isInside(fs, path, folder, privateFolders())) throw refusal('file_path_refused', 'This folder is the private storage of the room connections. Nothing was saved. Choose another folder.');
+    if (folder && fileChecks(fs, path, privateFolders()).isPrivate(folder)) throw refusal('file_path_refused', 'This folder is the private storage of the room connections. Nothing was saved. Choose another folder.');
     const { file: { attachment }, data_base64 } = await callTool('ac_files', { open_wire_id: wireId }), bytes = Buffer.from(data_base64, 'base64');
     // Under its own name the file appears only when it is complete, also if this program is killed.
     const part = path.join(path.dirname(file), `.paseo-rooms-${randomUUID()}.part`);
