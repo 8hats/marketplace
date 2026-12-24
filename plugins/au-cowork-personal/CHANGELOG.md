@@ -1,3 +1,7 @@
+## 2.4.1 — updated packages
+
+Security updates of the packages inside the connector; the tools are the same, and a tool that needs no arguments now also works when the host leaves them out.
+
 ## 2.4.0 — a share folder for files; invitations only from the usual server; other people's words are marked
 
 **What to do now:** update the plugin and restart the host. Put files that your agent may send into the folder `cowork-share` in your home folder. The connector creates it when the agent first sends a file by path. To use another folder, set `AC_COWORK_SHARE_DIR` to the absolute path of an existing folder made for sharing.
