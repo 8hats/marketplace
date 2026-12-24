@@ -29,6 +29,15 @@ export function cabinetSettings(env) {
   return { ...env, ...folders };
 }
 
+/** The package helper refuses a home folder behind a link as well. Say so before a check that seems to have another repair. */
+export function checkHome(home = userInfo().homedir) {
+  let real;
+  try { real = fs.realpathSync.native(home); } catch { return; /* The checks below refuse it. */ }
+  if (real !== path.resolve(home)) {
+    throw failure('linked_home_folder', `The account entry names the home folder ${home}, which is a link or lies below one. Cabinet needs the real path of the home folder in the account entry: ${real}. A setting of Rooms does not help.`);
+  }
+}
+
 // The helper replaces each JSON file atomically. Check the descriptor we read,
 // including that the same file cannot also be reached through a hard link.
 function privateRecord(file, optional = false) {
@@ -113,6 +122,7 @@ function checkShares(rows) {
 // Only the package helper writes the index and binding. While holding its lock
 // it may propose a new storage or replace the share for an existing owner.
 export function checkActivation(root, env, home) {
+  checkHome(home);
   checkRuntime(root);
   const actual = current(root, env, shareFolder(env, { home }));
   const rows = records(home ?? userInfo().homedir);
