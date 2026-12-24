@@ -27,8 +27,9 @@ unpacked under your home folder uses its own Electron in Node mode to read `app.
 The fallback locations under `/usr` and `/usr/local` are `bin/node` and
 `lib/node_modules/@getpaseo/cli/bin/paseo`. Neither `PATH` nor `PASEO_CLI` selects a program.
 If the CLI is unavailable, wakes wait for Paseo's first API hook. Reading a file by path through
-the Codex sandbox requires a matching native `bin/codex` under one of the system prefixes.
-Otherwise use the absolute file command shown by the tool.
+the Codex sandbox requires a matching native `bin/codex` under one of the system prefixes. A Codex
+installed through npm starts with a script and is not accepted for this.
+Then use the absolute file command shown by the tool.
 
 Keep programs and storage outside repositories and free of links. Only root or the current user
 may own the running installation and its parents. Cabinet refuses group write access even for a
@@ -51,6 +52,9 @@ their agents after at most about a minute, and the log says that wakes go on.
 
 The checks cover the programs that the plugin starts and the folders above them, not every file that those programs
 load. The CLI of the running installation belongs to the same files as the daemon itself.
+
+Proxy and certificate settings in the daemon's environment, for example `NODE_USE_ENV_PROXY` or `NODE_EXTRA_CA_CERTS`,
+also apply to the room traffic. The plugin does not check them: an owner who sets them decides for the whole daemon.
 
 ## The `rooms` command
 
