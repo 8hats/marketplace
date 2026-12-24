@@ -50,11 +50,12 @@ The plugin writes the command to its storage folder at each start. Run it as the
 ```sh
 ~/.local/share/paseo-rooms/runtime/rooms.mjs connect <agent> [--name <name in the room>]
 ~/.local/share/paseo-rooms/runtime/rooms.mjs status [<agent>]
+~/.local/share/paseo-rooms/runtime/rooms.mjs move <agent> <new agent>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs disconnect <agent>
 ```
 
 `<agent>` is an agent id or the start of one. Right after the plugin started it cannot ask Paseo yet,
-and `connect` is refused without using the link (`paseo_not_ready`). Send any agent a message or open
+and `connect` and `move` are refused without using the link or changing anything (`paseo_not_ready`). Send any agent a message or open
 it, and try again.
 
 Any agent or program of the same user can run `rooms` too: this is the same trust level as the shim's token.
@@ -80,6 +81,26 @@ plugin writes the link to no file and no log.
 got, and what the agent still waits for before it has its tools. It also shows what keeps messages from reaching
 the agent (see "Handover" and "Faults"), how many messages are not proven read after a reminder, and whether the
 agent is working or waits for a permission, which is no fault.
+
+**move** gives the connection of one agent to another agent of the same Paseo. The new one is the same member of the
+room, with the same name, and gets every message that the old one had not read. No invitation link is needed. The old
+agent may be archived or deleted. The new one must have no connection yet; open it first if it is closed.
+
+**The room service must support this. As long as it does not, the command answers `move_not_supported` and the old
+agent keeps its connection and its messages.**
+
+- The plugin first closes the seat of the old agent, after a tool call in progress. From then on the old agent has no
+  access and no wake, and one that still waits in its queue is withdrawn.
+- The plugin makes a new credential, saves it for the new agent, and sends the room only its hash. The room ends every
+  credential of the connection and accepts the new one in one step.
+- Messages that the old agent was given, but not proven to have, are given to the new one too (see "Handover").
+- The new agent gets its tools as after `connect`, and a wake for what is unread.
+- If the plugin stops, the network fails or an answer is lost, neither agent gets the seat until it is clear whether
+  the room has moved it: the plugin asks with the new credential first. It goes on by itself, also after a restart, and
+  tries again after at most a minute. `status` shows this, and after ten minutes it is a fault like any seat that does
+  not receive.
+- If the room refuses, or the command could not send it the request at all, the old agent goes on as before. `disconnect` for the old agent ends a move that does not get
+  on, and deletes both credentials. The new agent then needs a new link.
 
 **disconnect** finishes the tool call in progress, stops polling and deletes the credential. The room
 still lists the agent as a member. The agent is not reopened; until it is, its tools answer
@@ -114,7 +135,10 @@ each use: if it is a link or open to others, only that agent has no room tools (
 - `connections` is a list, but v1 accepts one connection per agent (`connection_limit_reached`), also
   when it reads the file. One connection belongs to one agent.
 - `state` is `active` (polled) or `paused` (kept, not polled). `reason` says why it is paused:
-  `agent_archived` or `agent_deleted`.
+  `agent_archived`, `agent_deleted` or `moving`.
+- `move` is `{ "id", "to" }` while the connection is on its way to another agent. `was` is the reason of the pause from
+  before, which counts again if the move is given up. The new agent has `{ "id", "from" }` until the old agent's
+  credential is deleted.
 - `announced_seq`: events up to this number have been covered by a wake.
 - `reminded_seq`: events up to this number have had their reminder. `failed_seq`: the turn of that reminder
   has ended, so what is still not handed over up to here is a fault.
@@ -138,7 +162,7 @@ repeats what was written.
 - Events that arrive during the wake's own turn cause a new wake when that turn ends, unless the agent has
   read them by then.
 - If an agent reads everything in its busy turn, the wake that already waits is withdrawn. `rooms disconnect`
-  withdraws it too. Both wait for Paseo's first hook if the plugin has just started. Pending withdrawals
+  and `rooms move` withdraw it too. All wait for Paseo's first hook if the plugin has just started. Pending withdrawals
   survive plugin restarts. A wake whose turn has started or is just starting cannot be withdrawn.
 - An agent's own messages and files do not wake it. A message that cannot be read at the moment, so that
   its author is unknown, is looked at again later. A message that the room no longer gives wakes nobody and is a
@@ -397,7 +421,8 @@ changed and then the health file:
 
 - `last_successful_poll` is the connector's own time of the last poll that worked. The connector keeps it in
   memory, so it is `null` after a start or a reconnect until a poll works.
-- A `paused` seat is written with `expected: false`. Its reason is `agent_archived` if the saved connection has
+- A seat that is being moved is written with `expected: true`, because nobody receives its messages meanwhile. Any other
+  `paused` seat is written with `expected: false`. Its reason is `agent_archived` if the saved connection has
   that `reason`, otherwise `paused`.
 - A seat whose agent left its room (`disconnect_from_room` or `rooms disconnect`) is not in the file.
 - At start the plugin reads the old file first and logs since when there were no checks.
