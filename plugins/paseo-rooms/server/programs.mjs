@@ -5,10 +5,11 @@ import { failure } from './failure.mjs';
 
 const prefixes = ['/usr', '/usr/local'];
 const nodes = prefixes.map(prefix => prefix + '/bin/node');
-const cli = '/node_modules/@getpaseo/cli/bin/paseo';
+const cliPackage = '/node_modules/@getpaseo/cli';
+const cli = cliPackage + '/bin/paseo';
 const entries = prefixes.map(prefix => prefix + '/lib' + cli);
 const worker = '/node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.js';
-const desktop = '/opt/Paseo/Paseo.bin', archive = '/opt/Paseo/resources/app.asar';
+const desktop = '/opt/Paseo/Paseo.bin';
 const providers = prefixes.map(prefix => prefix + '/bin/codex');
 const quoted = file => "'" + file.replaceAll("'", "'\\''") + "'";
 
@@ -91,7 +92,7 @@ export function trustedProgram(file, native, io = fs) {
   catch { return false; }
 }
 
-// The worker is forked by Paseo. Derive only its exact sibling, never walk up
+// The worker is forked by Paseo. Derive only its sibling or enclosing CLI, never walk up
 // through unrelated node_modules, NODE_PATH or a PASEO_CLI from the environment.
 export function cabinetPrograms({ entry = process.argv[1], execPath = process.execPath, electron = Boolean(process.versions.electron),
   io = fs, account = userInfo(), log = () => {} } = {}) {
@@ -99,16 +100,18 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
   const inHome = file => file.startsWith(account.homedir + '/');
   const own = entry?.endsWith(worker) && path.isAbsolute(entry) && path.normalize(entry) === entry;
   const base = own ? entry.slice(0, -worker.length) : null;
-  const isDesktop = electron && execPath === desktop && base === archive;
   const homeInstall = own && inHome(entry);
+  const archive = path.join(path.dirname(execPath), 'resources/app.asar');
+  const isDesktop = electron && base === archive &&
+    (execPath === desktop || (homeInstall && inHome(execPath) && execPath.endsWith(desktop)));
   const checkNode = file => {
-    if (!nodes.includes(file) && !(isDesktop && file === desktop) &&
+    if (!nodes.includes(file) && !(isDesktop && file === execPath) &&
         !(homeInstall && file === execPath && inHome(file) && path.basename(file) === 'node')) {
       throw failure('node_not_found', file + ': Outside the running Paseo installation and system Node locations.');
     }
     if (!/^\/[a-zA-Z0-9_./+-]+$/.test(file) || file.length > 240) throw failure('node_not_found', file + ': Unsupported interpreter path.');
     check(file, 'native', context, inHome(file));
-    if (file === desktop) check('/usr/bin/env', 'native', context);
+    if (isDesktop && file === execPath) check('/usr/bin/env', 'native', context);
   };
   const choose = (first, fallback, verify) => {
     let reason;
@@ -121,17 +124,19 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     throw reason;
   };
   const node = choose(execPath, nodes, checkNode);
-  const useElectron = node === desktop;
+  const useElectron = isDesktop && node === execPath;
   const interpreter = useElectron ? '/usr/bin/env -S ELECTRON_RUN_AS_NODE=1 ' + node : node;
-  const runningCli = base && base + cli;
+  // npm may nest the server inside the globally installed CLI package.
+  const runningCli = base && (base.endsWith(cliPackage) ? base + '/bin/paseo' : base + cli);
   const checkScript = file => {
-    if (isDesktop && useElectron && file === runningCli) {
+    if (file === runningCli && base?.endsWith('.asar')) {
+      if (!useElectron) throw failure('paseo_cli_not_found', file + ': The archive requires its own Paseo Desktop executable.');
       // The CLI and plugin worker are virtual members. Verify the actual archive
       // and its parents, not permissions synthesized for files inside it.
       const previous = process.noAsar;
       try {
         process.noAsar = true;
-        check(archive, 'archive', context);
+        check(archive, 'archive', context, homeInstall);
       } finally {
         if (previous === undefined) delete process.noAsar;
         else process.noAsar = previous;
