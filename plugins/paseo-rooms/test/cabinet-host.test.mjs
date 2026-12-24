@@ -235,3 +235,21 @@ test('saved seats poll and API hooks work when no interpreter can be launched', 
   await paseo.endTurn('other');
   assert.deepEqual(plugin.exits, []);
 });
+
+test('all writable parents on each path are named in a single quoted repair command', () => {
+  const { options, files, permissions, logs } = host();
+  const storage = local + "/share/owner's rooms";
+  files.add(storage + '/runtime/placeholder');
+  const programFolders = [local, local + '/opt', node.slice(0, -5)];
+  const storageFolders = [local, local + '/share', storage];
+  for (const name of [...programFolders, ...storageFolders]) permissions.set(name, { mode: 0o775 });
+  const result = cabinetPrograms(options);
+  assert.equal(result.node, undefined);
+  assert.ok(logs[0].includes("chmod g-w -- '" + programFolders.join("' '") + "'"));
+  assert.equal(logs[0].split('chmod ').length, 2);
+  assert.throws(() => checkRuntime(storage, options), error => {
+    assert.ok(error.message.includes("chmod g-w -- '" + local + "' '" + local + "/share' '" + local + "/share/owner'\\''s rooms'"));
+    assert.equal(error.message.split('chmod ').length, 2);
+    return true;
+  });
+});
