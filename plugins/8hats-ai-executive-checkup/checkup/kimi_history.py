@@ -48,6 +48,9 @@ def roots(home, environ=None):
 
 
 def _dirs(folder, failed):
+    from history_sources import excluded
+    if excluded(folder):
+        return []
     try:
         with os.scandir(folder) as entries:
             out = []
@@ -63,16 +66,24 @@ def _dirs(folder, failed):
         return []
 
 
-def _regular(path):
+def _way(path, session):
+    """The file and every folder between it and its session folder."""
+    return [path, *path.parents][:len(path.relative_to(session).parts)]
+
+
+def _regular(path, session):
+    """A file with no link on the way to it."""
+    from history_sources import link
     try:
-        return not path.is_symlink() and path.is_file()
+        return not any(map(link, _way(path, session))) and path.is_file()
     except OSError:
         return False
 
 
 def _has_files(folder):
+    from history_sources import excluded
     try:
-        return any(not entry.name.startswith('.') for entry in os.scandir(folder))
+        return not excluded(folder) and any(not entry.name.startswith('.') for entry in os.scandir(folder))
     except OSError:
         return False
 
@@ -104,7 +115,9 @@ def log_files(home, errors=None, environ=None):
             for workspace in _dirs(root / 'sessions', failed):
                 for session in _dirs(workspace, failed):
                     wire = session / 'agents' / 'main' / 'wire.jsonl'
-                    if _regular(wire):
+                    if any(map(history_sources.excluded, _way(wire, session))):
+                        continue                       # left out by the person: neither read nor an error
+                    if _regular(wire, session):
                         files.append(str(wire))
                     elif _has_files(session):
                         unsupported(session)
@@ -116,7 +129,7 @@ def log_files(home, errors=None, environ=None):
                 folders += _dirs(root / 'imported_sessions', failed)
             for session in folders:
                 wire = session / 'wire.jsonl'
-                if _regular(wire):
+                if _regular(wire, session):
                     files.append(str(wire))
                 elif _has_files(session):
                     unsupported(session)            # e.g. only context.jsonl: no timestamps, so no measurement

@@ -60,7 +60,7 @@ def facts(a):
     """The figures the finding and the locked questions use. A package sends them in short_page_v1; a complete input holds them."""
     own = a.get('short_page_v1')
     if own is not None:
-        out = {k: own.get(k) for k in ('done_evidence', 'stepped_in', 'requests', 'providers')}
+        out = {k: own.get(k) for k in ('done_evidence', 'stepped_in', 'requests', 'providers', 'rework')}
     else:
         claims, proof, flags, g = a.get('claims'), a.get('proof'), a.get('flags'), (a.get('pause') or {}).get(30)
         out = dict(
@@ -71,7 +71,7 @@ def facts(a):
     v = a.get('agent_activity_v2') or {}
     sampled = own is None and a.get('read') is not None and a['read'] < a['eligible']
     if a.get('partial') or 'partial' in (v.get('activity_coverage'), v.get('jobs_coverage')) or sampled:
-        out['done_evidence'] = None      # incomplete coverage never becomes a verdict or a reminder figure
+        out['done_evidence'] = out['rework'] = None   # incomplete coverage never becomes a verdict or a reminder figure
     return out
 
 
@@ -124,6 +124,11 @@ def output_reading(a, v, jobs):
                     out['notes'].append(f'{f(business)} business {pl(business, "task")} included.')
         if tasks['coverage'] == 'partial':
             out['notes'].append('Partial coverage.' if n else 'Partial coverage. No task count confirmed.')
+        unconfirmed = (a.get('short_page_v1') or {}).get('unconfirmed_origin')
+        if unconfirmed and out['text'] is None:
+            out['notes'].append('We could not confirm which chats you started yourself.')
+            if unconfirmed.get('paseo_left_out'):
+                out['notes'].append('To fix this, run the Checkup again and include the Paseo folder.')
     elif jobs and not jobs['unique_business_jobs_claimed'] and v['jobs_coverage'] == 'partial':
         out.update(desc='Partial coverage. No job claims confirmed.')
     elif jobs:
@@ -253,6 +258,21 @@ def dots(ev):
             + '<i></i>' * (total - amber) + '<i class="g"></i>' * amber + f'</div>{key}{per}</div>')
 
 
+def rework_line(r):
+    """One count and one name for rework, on the page and in the chat."""
+    if not r or not r['sent_back']:
+        return ''
+    return f'{f(r["sent_back"])} of {f(r["tasks"])} {pl(r["tasks"], "task")} sent back or taken over'
+
+
+def why_line(ev):
+    """Why the recommended rule is for this person, from their own count. No count, no line."""
+    if not ev or not ev['without_evidence']:
+        return ''
+    m, n = ev['messages'], ev['without_evidence']
+    return f'Why this is for you: {f(n)} of {f(m)} “done” {pl(m, "message")} had no proof.'
+
+
 def detail_link(a, cls):
     """The main action. A local run copies the upload instruction; otherwise it opens the address the input names."""
     href = html.escape(a['href'])
@@ -271,14 +291,7 @@ def reminder(cls, text, on):
             f'Add a {REPEAT_DAYS}-day reminder</button>')
 
 
-def reading_list(rs):
-    missing = f'<span class="nm">{NOT_MEASURED}</span>'
-    return '<dl class="got">' + ''.join(
-        f'<div><dt>{r["head"]}</dt><dd><b>{r["text"] or missing}</b> {r["desc"]}'
-        + ''.join(f'<span class="note">{n}</span>' for n in r['notes']) + '</dd></div>' for r in rs) + '</dl>'
-
-
-def first_screen(a, case, fx, rs, window, slot, tool, status_html, compared):
+def first_screen(a, case, fx, rs, window, slot, tool, status_html):
     """(extra class, left column, picture)."""
     ev, chats = fx['done_evidence'], a.get('chats')
     title = f'<h1 id="finding">{headline(case, ev, chats)}</h1>'
@@ -291,7 +304,7 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html, compared):
         when = f', {period(window)}, {window[1].year}' if window else ''
         again = f'on {day(on)}' if on else f'in {REPEAT_DAYS} days'
         note = 'Last time Checkup had too little history for a fair reading. Run it again.'
-        return ('limited', f'''{title}<p class="say">What we saw: {saw}{where}{when}. Figures from so few chats would mislead you, so this report shows none.</p>{status_html}
+        return ('limited', f'''{title}<p class="say">What we saw: {saw}{where}{when}. Figures from so few chats would mislead you, so nothing below is compared with anyone.</p>{status_html}
 <div class="act"><p class="big">Keep working as usual and run Checkup again {again}.</p>{reminder('btn xl', note, on)}
 <p class="nt" role="status" aria-live="polite" data-ics-note>No account needed. The reminder stays in your calendar.</p>
 <p><a class="quiet" href="{link('https://app.8hats.ai/best-performers', 'example')}">See an example result</a></p></div>''', 'r-back')
@@ -303,8 +316,9 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html, compared):
     elif case == 'none_done':
         body += '<p class="say">Without completion reports there was no evidence to check.</p>'
     else:
-        # The comparison below shows the same readings; they are listed here only when there is no comparison.
-        body += '<p class="say">This Checkup has no reading for evidence of a check.</p>' + ('' if compared else reading_list(rs))
+        # A run without a chat of the person says why, right under the headline.
+        body += f'<div class="say" style="font-weight:400">{status_html}</div>' if status_html else '<p class="say">This time we could not count how many “done” messages had evidence of a check.</p>'
+        status_html = ''
     asks = a['href'] == '#detail-prompt'
     compare = f'ave today’s result to compare in {REPEAT_DAYS} days.'
     if case in ('gap', 'clean'):
@@ -341,19 +355,19 @@ def card(key, label, you, you_bar=None, founder=None, founder_bar=None, extra=()
             + ''.join(f'<p class="note">{x}</p>' for x in extra if x) + '</article>')
 
 
-def comparison(a, case, rs, share):
-    """Reader beside founder, only for the same scope and complete readings."""
+def comparison(a, case, fx, rs, share):
+    """The three number cards, always. Reader beside founder only for the same scope and complete readings."""
     power, usage, output = rs
-    done = business_done(a)
+    limited = case == 'limited'          # too little history to compare with anyone
+    done = None if limited else business_done(a)
+    rework = '' if limited else rework_line(fx.get('rework'))
     example = f'<p class="mt12"><a class="quiet" href="{link("https://app.8hats.ai/best-performers", "example")}">See an example result</a></p>'
     share_button = '<button class="ghost" type="button" data-result-share aria-haspopup="dialog" hidden>Share my result</button>' if share else ''
-    can = power['value'] is not None or usage['value'] is not None or bool(done)
-    if not can and (case == 'unavailable' or not any(r['text'] for r in rs)):
-        return f'<section class="sec w" aria-label="Comparison">{example}</section>'
+    can = not limited and (power['value'] is not None or usage['value'] is not None or bool(done))
     cards = []
     for r, label, founder, amount in ((power, 'AI agents active in the busiest minute', str(FOUNDER['peak']), FOUNDER['peak']),
                                       (usage, f'{usage["unit"]} per day', f'{FOUNDER["hours"]} h', FOUNDER['hours'])):
-        mine = r['value']
+        mine = None if limited else r['value']
         top = None if mine is None else max(mine, amount)
         cards.append(card(r['key'], label, r['text'], None if mine is None else mine / top, founder if mine is not None else None,
                           None if mine is None else amount / top, r['notes'] if r['text'] is not None else [r['desc']]))
@@ -361,14 +375,14 @@ def comparison(a, case, rs, share):
         n, total = done
         whole = output['count'] if a.get('all_tasks_v1') else None
         also = [f'AI reported completing {output["text"]} {pl(whole, "task")} across all types of work.' if whole is not None and output['text'] else None]
-        also += [x for x in output['notes'] if x.startswith('Partial')]
+        also += [x for x in output['notes'] if x.startswith('Partial')] + ([f'{rework}.'] if rework else [])
         cards.append(card('Output', 'Business tasks AI said it finished', share_of(n, total), n / total,
                           share_of(FOUNDER['done'], FOUNDER['tasks']), FOUNDER['done'] / FOUNDER['tasks'], also))
     else:
         label = output['desc'] if output['head'].startswith('Output') else f'{output["head"]}: {output["desc"]}'
-        cards.append(card('Output', label, output['text'], extra=output['notes']))
+        cards.append(card('Output', label, output['text'], extra=output['notes'] + ([f'{rework}.'] if rework else [])))
     sentences = []
-    if power['value'] is not None:
+    if not limited and power['value'] is not None:
         mine = power['value']
         sentences.append('You ran the same number of AI agents at peak.' if mine == FOUNDER['peak'] else
                          f'You ran {"fewer" if mine < FOUNDER["peak"] else "more"} AI agents at peak.')
@@ -384,7 +398,7 @@ def comparison(a, case, rs, share):
                 f'<p class="duo mt16"><a class="ghost" href="{link("https://app.8hats.ai/best-performers", "compare")}">See how I compare</a>{share_button}</p>'
                 f'{keep}<p class="nt mt8">Founder figures: verified Checkup, {FOUNDER["period"]}. Comparison with people in your role is coming.</p>')
     else:
-        tail = example
+        tail = '' if limited else example       # the first screen of a short history has its own example link
     heading = 'How do you compare?' if can else 'What we measured'
     say = f'<p class="big mt8">{" ".join(sentences)}</p>' if sentences else ''
     return (f'<section class="sec w" id="compare-you" aria-labelledby="compare-h"><h2 id="compare-h">{heading}</h2>{say}'
@@ -415,10 +429,16 @@ def locks(a, fx):
             f'<div class="three mt16">{"".join(cards)}</div><p class="mt16">{detail_link(a, "btn")}</p></section>')
 
 
-def fix(case):
+def fix(case, advice=None, why=''):
     # «Fix» names a problem, so it is used only when a gap was found.
     title = {'gap': 'Not ready for the full report? Fix this one thing.', 'clean': 'Keep it that way',
              'limited': 'One thing you can set up today'}.get(case, 'Not ready for the full report? Try this one thing.')
+    if advice:          # the package's one action: a prompt for the AI agent
+        reason = f'<p class="mt12" data-why><b>{why}</b></p>' if why else ''
+        return (f'<section class="sec w" aria-labelledby="fix"><h2 id="fix">{title}</h2><div class="paper mt16">'
+                f'<blockquote id="p-verify">{html.escape(advice)}</blockquote>{reason}'
+                '<p class="row mt12"><button class="ghost sm" type="button" data-copy="p-verify" hidden>Copy prompt</button>'
+                '<span class="nt">Paste it into your AI agent chat. It asks before it changes a file.</span></p></div></section>')
     what = ('Ask your assistant to use it to define what “finished” means, run a fresh check and flag anything that still needs your review.'
             if case == 'clean' else 'Your assistant states what “finished” means, runs a fresh check and flags what still needs your review.')
     rows = ''.join(f'<div class="cmd"><b>{name}</b><code id="{key}">{command}</code>'
@@ -507,9 +527,6 @@ def more(a, case, rs, chat_note, local, findings_html, image):
     tasks = len(outcomes['tasks']) if active else 0
     evidence = task_evidence(a, active, tasks)
     body = findings_html if local else ''
-    # Where no comparison is drawn, the readings and their "Not measured" wording are listed here.
-    if case == 'limited' or case != 'unavailable' and not any(r['text'] for r in rs):
-        body += '<h3>Readings</h3>' + reading_list(rs)
     body += deck_insight(streams, profile, cause) + evidence + how_we_count(a, rs, chat_note)
     tip_index = cause[2] if cause else 5
     tip = TIPS[tip_index]
@@ -564,11 +581,11 @@ def short(a, slot='', local=False, *, findings_html='', tool='AI agent', about_h
     tag = 'Short report' + (f' · {period(window)}' if window else '')
     sample = '<span class="sample">Sample data</span>' if a['ex'] else ''
     header = f'<header><div class="lg">{im("logo", "8Hats Lab")}<span class="tag">{tag}</span>{sample}</div>{header_share}</header>'
-    compared = '' if limited else comparison(a, case, rs, share)
-    screen, body, art = first_screen(a, case, fx, rs, window, '' if limited else slot, tool, status_html, 'class="cmp"' in compared)
+    compared = comparison(a, case, fx, rs, share)
+    screen, body, art = first_screen(a, case, fx, rs, window, '' if limited else slot, tool, status_html)
     panel = (f'<section class="w" aria-labelledby="finding"><div class="band find {screen}" data-case="{case}"><div>{body}</div>'
              f'<div class="side">{im(art, ALT.get(art, ""), "")}</div></div></section>')
-    middle = '' if limited else compared + locks(a, fx)
+    middle = compared + ('' if limited else locks(a, fx))
     why = request = ''
     if limited:
         chats = a.get('chats')
@@ -584,5 +601,5 @@ def short(a, slot='', local=False, *, findings_html='', tool='AI agent', about_h
     about = f'<details class="fold" id="upload"><summary>What is uploaded</summary><div class="in">{ABOUT if about_html is None else about_html}</div></details>'
     rest = f'<section class="sec w" aria-label="More">{why}{request}{more(a, case, rs, chat_note, local, findings_html, image)}{about}</section>'
     footer = f'<footer><span>8Hats AI Executive Checkup. Your detailed report stays private.</span>{method("footer")}</footer>'
-    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case) + comeback(case, fx, window) + rest + '</main>' + footer
+    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, (a.get('short_page_v1') or {}).get('advice_prompt'), why_line(fx['done_evidence'])) + comeback(case, fx, window) + rest + '</main>' + footer
             + result_dialog(share, a['ex']) + (share_preview(image) if image else '') + dialogs(a))

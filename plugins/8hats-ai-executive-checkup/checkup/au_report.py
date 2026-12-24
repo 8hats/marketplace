@@ -881,6 +881,42 @@ def _audit_number(row, key):
     return 0
 
 
+ADVICE_PROMPT = ('Add this rule to your standing instructions. Show me the exact change and ask me before you edit any file. '
+                 'The rule: ' + RULES['finished'][1])
+
+
+def page_counts(pkg):
+    """The figures of the local page, so that the chat states the same ones. None where the edition has no such page."""
+    try:
+        import basic_report_data
+    except ImportError:
+        return None
+    return basic_report_data.page_counts(pkg)
+
+
+def advice_text(pkg):
+    """The recommended rule in the chat: the same prompt and the same line as on the local page."""
+    counts = page_counts(pkg)
+    if counts is None:
+        return ''
+    return '\n'.join(x for x in ('One thing to try. Copy this prompt to your AI agent:', ADVICE_PROMPT, counts['why']) if x)
+
+
+def no_chat_note(pkg):
+    """What to say when no chat of the person was counted. Never «nothing was found» beside figures or left-out files."""
+    left_out = pkg.get('_automated_left_out')
+    left_out = left_out if type(left_out) is int and left_out > 0 else 0
+    activity = ((pkg.get('agent_activity_v2') or {}).get('activity') or {}).get('occupied_minutes')
+    if not left_out and not activity:
+        return EMPTY_REPORT_LINE
+    note = ['No chat that you started was found on this computer.']
+    if left_out:
+        note.append('We read history files, but could not count any of them as a chat you typed.')
+    if activity:
+        note.append('The activity figures come from AI agent runs that we could not count as your chats.')
+    return ' '.join(note)
+
+
 def chat_summary(pkg):
     """Summarize the short report using only fixed copy and aggregate numbers."""
     from au_run import ASK_SELF_RATINGS
@@ -900,13 +936,18 @@ def chat_summary(pkg):
         if row['kind'] in ('point', 'range'):
             reading, _ = _reading(row, None, confident)
         lines.append(f'{name}: {reading}')
+    advice = advice_text(pkg)
     if pkg.get('scan_reasons'):
-        return '\n'.join([
-            'Incomplete scan. ' + ' '.join(pkg['scan_reasons']) + ' Run a fresh scan.',
+        setup_only = pkg['scan_reasons'] == [SETUP_ONLY_REASON] and (pkg.get('counts') or {}).get('sessions') == 0
+        return '\n'.join(x for x in (
+            no_chat_note(pkg) if setup_only else 'Incomplete scan. ' + ' '.join(pkg['scan_reasons']) + ' Run a fresh scan.',
             *lines,
+            advice,
             detailed_report_teaser(pkg),
-        ])
-    if lead:
+        ) if x)
+    if advice:
+        lines.append(advice)
+    elif lead:
         title, rule, _ = RULES[lead]
         lines.append(f'Top rule: {title}')
         lines.append(f'Add this rule to your standing instructions: {priority_rule(pkg, lead, rule)}')
@@ -915,6 +956,11 @@ def chat_summary(pkg):
     summary = audit.get('summary') or {}
     eligible = _audit_number(summary, 'eligible_tasks')
     details = []
+    counts = page_counts(pkg)
+    if counts is not None:
+        eligible = 0                        # rework has one count and one name: the page's
+        if counts['rework']:
+            details.append(counts['rework'])
     if eligible:
         details.append(f"{_audit_number(summary, 'tasks_with_rework'):g} of {eligible:g} tasks needed rework")
     if details:
@@ -946,8 +992,16 @@ def detailed_report_teaser(pkg):
         return None
 
     findings = []
+    counts = page_counts(pkg)
     sb = _measured('sent_back')
-    if sb is not None:
+    if counts is not None:                  # the same figures as the local page, or none
+        if counts['rework']:
+            findings.append(counts['rework'])
+        proof = counts['proof']
+        if proof and proof['without_evidence']:
+            n, m = proof['without_evidence'], proof['messages']
+            findings.append(f'{n:,} of {m:,} “done” {_noun(m, "message")} with no proof')
+    elif sb is not None:
         if sb[0] > 0:
             n = sb[0]
             findings.append(f"{n} {'task' if n == 1 else 'tasks'} needing rework")
@@ -958,7 +1012,7 @@ def detailed_report_teaser(pkg):
             findings.append(f"{rw} {'task' if rw == 1 else 'tasks'} needing rework")
 
     dwp = _measured('done_without_proof')
-    if dwp is not None and dwp[0] > 0:
+    if counts is None and dwp is not None and dwp[0] > 0:
         n, d = dwp
         pct = round(100 * n / d)
         if pct > 0:
@@ -1421,7 +1475,7 @@ def scan_banner(pkg):
         return f'<p role="status">{esc(SCAN_ONLY_REASON)}</p>'
     if (pkg.get('counts') or {}).get('sessions') == 0:
         # T11 (Slava: an empty report did not say why). Page wording only; the package keeps flow's reason.
-        shown = [EMPTY_REPORT_LINE if reason == SETUP_ONLY_REASON else reason for reason in reasons]
+        shown = [no_chat_note(pkg) if reason == SETUP_ONLY_REASON else reason for reason in reasons]
         return f'<p role="status">{esc(" ".join(shown))}</p>'
     return (f'<p role="status"><strong>Incomplete scan.</strong> {esc(" ".join(reasons))} '
             'Check log access and timestamps, then run a fresh scan.</p>')

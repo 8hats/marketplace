@@ -20,7 +20,7 @@ Your local report shows three readings from the confirmed Claude Code, Codex and
 
 “Not measured” means Checkup could not calculate that reading. It does not mean zero.
 
-Try the prompt in the report. To send your results to your 8Hats account → Reports, choose **Get detailed report** and paste the prompt into the same chat. If copying is blocked, select the text and copy it manually. The prompt includes local paths. Keep it in that chat. You can review the results file before deciding whether to upload it.
+Try the prompt in the report. To send your results to your 8Hats account → Reports, choose **Get my free detailed report** and paste the prompt into the same chat. If copying is blocked, select the text and copy it manually. The prompt includes local paths. Keep it in that chat. You can review the results file before deciding whether to upload it.
 
 ## Keep or share your result
 

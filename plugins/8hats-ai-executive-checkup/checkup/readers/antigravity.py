@@ -50,7 +50,7 @@ def discover(home, errors=None):
             convs = [entry for entry in entries if not entry.name.startswith('.')]
         for entry in convs:
             try:
-                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False) or sources.excluded(entry.path):
                     continue
                 ci = entry.stat(follow_symlinks=False)
                 ckey = (ci.st_dev, ci.st_ino)

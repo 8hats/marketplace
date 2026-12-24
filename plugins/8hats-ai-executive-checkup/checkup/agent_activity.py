@@ -161,7 +161,7 @@ class Native:
         elif source in ('cli', 'vscode', 'exec'):
             self.sdk = False
         self.automated |= (source == 'exec' or meta.get('originator') in ('exec', 'codex_exec')
-                           or meta.get('thread_source') == 'guardian_review')
+                           or meta.get('thread_source') not in (None, '', 'user', 'subagent'))
 
     def antigravity(self, record, stamp, inside, text_of):
         self.parent = (identifier(record.get('parent_conversation_id'))

@@ -54,7 +54,7 @@ def discover(home, errors=None):
                     continue
                 seen.add(pkey)
                 chats_dir = Path(entry.path) / 'chats'
-                if chats_dir.is_symlink():
+                if chats_dir.is_symlink() or sources.excluded(chats_dir):
                     continue
                 ci = chats_dir.lstat()
                 ckey = (ci.st_dev, ci.st_ino)
