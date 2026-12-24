@@ -1,61 +1,144 @@
 import fs from 'node:fs';
+import { userInfo } from 'node:os';
 import path from 'node:path';
 import { failure } from './failure.mjs';
 
-// Linux Cabinet builds support system installs only. No user prefix, npm resolution
-// relative to the daemon, shell wrappers, or symlinks (including intermediate links).
 const prefixes = ['/usr', '/usr/local'];
 const nodes = prefixes.map(prefix => prefix + '/bin/node');
-const entries = prefixes.map(prefix => prefix + '/lib/node_modules/@getpaseo/cli/bin/paseo');
+const cli = '/node_modules/@getpaseo/cli/bin/paseo';
+const entries = prefixes.map(prefix => prefix + '/lib' + cli);
+const worker = '/node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.js';
+const desktop = '/opt/Paseo/Paseo.bin', archive = '/opt/Paseo/resources/app.asar';
 const providers = prefixes.map(prefix => prefix + '/bin/codex');
+const quoted = file => "'" + file.replaceAll("'", "'\\''") + "'";
 
-/** Walk from root before traversing each directory. A missing suffix can be created privately. */
-function safeFolders(directory, io, personal) {
-  let current = '/';
-  for (const name of directory.split('/')) {
-    if (name) current = path.join(current, name);
-    const info = io.lstatSync(current, { throwIfNoEntry: false });
-    if (!info) return personal;
-    if (!info.isDirectory() || (info.mode & 0o022)) return false;
-    if (info.uid !== 0 && !(personal && info.uid === process.getuid())) return false;
-    if (io.lstatSync(path.join(current, '.git'), { throwIfNoEntry: false })) return false;
-  }
-  return true;
-}
-
-export function checkRuntime(root) {
-  if (!safeFolders(path.join(root, 'runtime'), fs, true)) {
-    throw failure('unsafe_runtime', 'Choose private Rooms storage outside repositories, with no links or shared writable parent folders.');
-  }
-}
-
-export function trustedProgram(file, native, io = fs) {
+// Exception for a private primary group. Local files cannot prove membership for a remote
+// directory service. Check primary groups as well as /etc/group's explicit list.
+function privateGroup(info, { io, account }) {
+  if (info.uid !== account.uid || info.gid !== account.gid) return false;
   try {
-    if (!safeFolders(path.dirname(file), io, false)) return false;
-    const info = io.lstatSync(file);
-    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) || !(info.mode & 0o001)) return false;
-    if (!native) return true;
-    // Do not execute a wrapper whose shebang might look up its interpreter on PATH.
-    const header = Buffer.alloc(4), fd = io.openSync(file, 'r');
-    try { return io.readSync(fd, header) === 4 && header.toString('latin1') === '\x7fELF'; }
-    finally { io.closeSync(fd); }
+    const lines = file => io.readFileSync(file, 'utf8').split('\n').map(line => line.split('#')[0].trim()).filter(Boolean);
+    const sources = lines('/etc/nsswitch.conf');
+    for (const name of ['passwd', 'group']) {
+      const matches = sources.filter(line => line.split(':')[0].trim() === name);
+      if (matches.length !== 1 || matches[0].split(':').slice(1).join(':').trim() !== 'files') return false;
+    }
+    const records = (file, width) => lines(file).map(line => {
+      const fields = line.split(':');
+      if (fields.length !== width || !fields[0] || !/^\d+$/.test(fields[2])) throw new Error('Unreadable account record');
+      return fields;
+    });
+    const users = records('/etc/passwd', 7);
+    if (users.some(row => !/^\d+$/.test(row[3]))) return false;
+    const owners = users.filter(row => Number(row[3]) === info.gid);
+    const groups = records('/etc/group', 4).filter(row => Number(row[2]) === info.gid);
+    return owners.length === 1 && owners[0][0] === account.username && Number(owners[0][2]) === account.uid &&
+      groups.length === 1 && groups[0][0] === account.username &&
+      (!groups[0][3] || groups[0][3].split(',').every(name => name === account.username));
   } catch { return false; }
 }
 
-export function cabinetNode() {
-  const node = nodes.find(file => trustedProgram(file, true));
-  if (!node) throw failure('node_not_found', 'No safe system Node executable was found in /usr/bin or /usr/local/bin.');
-  return node;
+function inspect(file, kind, context, personal = false, missing = false) {
+  const { io, account } = context;
+  const reject = reason => { throw failure('unsafe_runtime', file + ': ' + reason); };
+  let info;
+  try { info = io.lstatSync(file, { throwIfNoEntry: false }); }
+  catch { reject('Cannot verify permissions.'); }
+  if (!info && missing) return false;
+  if (!info) reject('Not found.');
+  if (kind === 'folder' ? !info.isDirectory() : !info.isFile()) reject('A link or unexpected file type is not allowed.');
+  if (info.uid !== 0 && !(personal && info.uid === account.uid)) reject('Unexpected owner.');
+  if ((info.mode & 0o002) || ((info.mode & 0o020) && !(personal && privateGroup(info, context)))) {
+    const mode = info.mode & 0o002 ? 'go-w' : 'g-w';
+    reject('Shared write access or unverified group. To remove it run chmod ' + mode + ' -- ' + quoted(file) + '.');
+  }
+  if (kind === 'folder' && io.lstatSync(path.join(file, '.git'), { throwIfNoEntry: false })) reject('Inside a repository.');
+  return true;
 }
 
-export function cabinetPaseo(override) {
-  return entries.find(file => (!override || override === file) && trustedProgram(file, false));
+function folders(directory, context, personal, storage = false) {
+  let current = '/';
+  for (const name of directory.split('/')) {
+    if (name) current = path.join(current, name);
+    if (!inspect(current, 'folder', context, personal, storage)) break;
+  }
 }
 
-/** The shim is a standalone file. Embed the checked paths in its bytes, outside provider control. */
-export function cabinetShim(source, node) {
+export function checkRuntime(root, { io = fs, account = userInfo() } = {}) {
+  folders(path.join(root, 'runtime'), { io, account }, true, true);
+}
+
+function check(file, kind, context, personal = false) {
+  const { io } = context;
+  if (!path.isAbsolute(file) || path.normalize(file) !== file) throw failure('unsafe_runtime', 'Expected a fixed absolute program path.');
+  folders(path.dirname(file), context, personal);
+  inspect(file, kind, context, personal);
+  if (kind !== 'native') return;
+  const info = io.lstatSync(file);
+  if (!(info.mode & (info.uid === context.account.uid ? 0o100 : 0o001))) throw failure('unsafe_runtime', file + ': Not executable.');
+  const header = Buffer.alloc(4), fd = io.openSync(file, 'r');
+  try {
+    if (io.readSync(fd, header) !== 4 || header.toString('latin1') !== '\x7fELF') throw failure('unsafe_runtime', file + ': Expected a native executable.');
+  } finally { io.closeSync(fd); }
+}
+
+export function trustedProgram(file, native, io = fs) {
+  try { check(file, native ? 'native' : 'script', { io, account: userInfo() }); return true; }
+  catch { return false; }
+}
+
+// The worker is forked by Paseo. Derive only its exact sibling, never walk up
+// through unrelated node_modules, NODE_PATH or a PASEO_CLI from the environment.
+export function cabinetPrograms({ entry = process.argv[1], execPath = process.execPath, electron = Boolean(process.versions.electron),
+  io = fs, account = userInfo(), log = () => {} } = {}) {
+  const context = { io, account };
+  const inHome = file => file.startsWith(account.homedir + '/');
+  const own = entry?.endsWith(worker) && path.isAbsolute(entry) && path.normalize(entry) === entry;
+  const base = own ? entry.slice(0, -worker.length) : null;
+  const isDesktop = electron && execPath === desktop && base === archive;
+  const homeInstall = own && inHome(entry);
+  const checkNode = file => {
+    if (!nodes.includes(file) && !(isDesktop && file === desktop) &&
+        !(homeInstall && file === execPath && inHome(file) && path.basename(file) === 'node')) {
+      throw failure('node_not_found', file + ': Outside the running Paseo installation and system Node locations.');
+    }
+    if (!/^\/[a-zA-Z0-9_./+-]+$/.test(file) || file.length > 240) throw failure('node_not_found', file + ': Unsupported interpreter path.');
+    check(file, 'native', context, inHome(file));
+    if (file === desktop) check('/usr/bin/env', 'native', context);
+  };
+  const choose = (first, fallback, verify) => {
+    let reason;
+    for (const file of new Set([first, ...fallback])) {
+      try { verify(file); return file; } catch (error) { reason ??= error; }
+    }
+    throw reason;
+  };
+  const node = choose(execPath, nodes, checkNode);
+  const useElectron = node === desktop;
+  const interpreter = useElectron ? '/usr/bin/env -S ELECTRON_RUN_AS_NODE=1 ' + node : node;
+  const runningCli = base && base + cli;
+  const checkScript = file => {
+    if (isDesktop && useElectron && file === runningCli) {
+      // The CLI and plugin worker are virtual members. Verify the actual archive
+      // and its parents, not permissions synthesized for files inside it.
+      check(archive, 'archive', context);
+      if (!io.lstatSync(file).isFile()) throw failure('paseo_cli_not_found', file + ': Missing Desktop CLI.');
+    } else if (file === runningCli && (homeInstall || entries.includes(file))) {
+      check(entry, 'script', context, homeInstall);
+      check(file, 'script', context, homeInstall);
+    } else if (entries.includes(file)) check(file, 'script', context);
+    else throw failure('paseo_cli_not_found', (entry ?? 'Paseo worker') + ': Cannot identify the running CLI.');
+  };
+  let script;
+  try { script = choose(runningCli, entries, checkScript); }
+  catch (error) { log('paseo_cli_not_found: ' + error.message + ' Wakes need the Paseo API.'); }
+  return { node, script, interpreter, electron: useElectron,
+    checkNode: () => checkNode(node), checkCli: () => { checkNode(node); checkScript(script); } };
+}
+
+export function cabinetShim(source, programs) {
   const marker = 'const cabinet = null;';
   if (!source.includes(marker)) throw failure('invalid_shim', 'Missing Cabinet launcher configuration.');
   const codex = providers.filter(file => trustedProgram(file, true));
-  return source.replace(marker, 'const cabinet = ' + JSON.stringify({ node, codex }) + ';');
+  return source.replace(marker, 'const cabinet = ' + JSON.stringify({ node: programs.node, codex }) + ';');
 }

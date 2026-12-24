@@ -283,7 +283,7 @@ async function readForAgent({ path: file, ...rest }, meta, signal) {
   const codex = ownProvider(launcher);
   if (!codex) throw refusal('sandbox_unavailable', `The sandbox program could not be confirmed as your provider. ${instead}`);
   // The agent may read the environment of the reader in /proc, so it holds nothing but this.
-  const env = cabinet ? { PATH: '/dev/null' } : Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
+  const env = cabinet ? { PATH: '/dev/null', ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } : Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
   // The exit code says little; without a complete answer the file counts as not read.
   // The share folder stays open here until the reader ends, so no other folder can get its identity.
   const folders = privateFolders(), share = shareFolder(fileChecks(fs, path, folders)), known = { real: share.real, dev: String(share.info.dev), ino: String(share.info.ino) };

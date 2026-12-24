@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
-import { checkRuntime, trustedProgram } from './programs.mjs';
+import { checkRuntime } from './programs.mjs';
 import { checkAgentDirectory } from './storage.mjs';
 
 /** The name of the MCP server in an agent's settings. */
@@ -50,11 +50,12 @@ function readGrant(root, agentId) {
  * The file also names the provider, because the shim believes only Codex about its sandbox, and the only folder
  * whose files an agent may send. It comes from the daemon, so that an agent does not choose it with its own shell.
  */
-export function shimSettings(root, shim, agentId, provider, share, node) {
-  if (node) {
+export function shimSettings(root, shim, agentId, provider, share, programs) {
+  if (programs) {
+    programs.checkNode();
     checkRuntime(root);
     const info = lstatSync(shim);
-    if (!trustedProgram(node, true) || !info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) ||
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) ||
         path.basename(shim) !== 'shim-' + createHash('sha256').update(readRegularFile(shim)).digest('hex') + '.mjs') {
       throw failure('unsafe_runtime', 'The Cabinet shim or its interpreter changed. Restart the plugin to check its runtime.');
     }
@@ -63,7 +64,7 @@ export function shimSettings(root, shim, agentId, provider, share, node) {
   if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen) {
     writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share })}\n`);
   }
-  if (node) return { type: 'stdio', command: node, args: [shim, filename], env: { NODE_OPTIONS: '', NODE_PATH: '', PATH: '/dev/null' } };
+  if (programs) return { type: 'stdio', command: programs.node, args: [shim, filename], env: { NODE_OPTIONS: '', NODE_PATH: '', PATH: '/dev/null', ...(programs.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } };
   // In the desktop app Node is part of Electron, which runs a script only when told to.
   return { type: 'stdio', command: process.execPath, args: [shim, filename], env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {} };
 }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { cabinetNode, cabinetPaseo, trustedProgram } from './programs.mjs';
+import { cabinetPrograms } from './programs.mjs';
 import { failure } from './failure.mjs';
 import { writeFileAtomically } from './files.mjs';
 
@@ -36,16 +36,14 @@ export class PaseoCli {
   #stopping = new AbortController();
 
   /** @param entry a file of the daemon's own installation. Paseo runs each plugin from one. */
-  static find({ root, env = process.env, entry = process.argv[1], timeoutMs = 30000, cabinet = false, log = () => {} }) {
+  static find({ root, env = process.env, entry = process.argv[1], timeoutMs = 30000, cabinet = false, programs, log = () => {} }) {
     if (cabinet) {
       if (!env.PASEO_HOME) return null;
-      const script = cabinetPaseo(env.PASEO_CLI);
-      if (!script) {
-        log('paseo_cli_not_found: no safe system Paseo CLI was found. Wakes need the Paseo API.');
-        return null;
-      }
-      const command = [cabinetNode(), '--import', limit(timeoutMs), script];
-      return new PaseoCli({ root, env: { ...env, PATH: '/dev/null' }, command, timeoutMs, cabinet });
+      programs ??= cabinetPrograms({ entry, log });
+      if (!programs.script) return null;
+      const options = programs.electron ? [] : ['--import', limit(timeoutMs)];
+      const command = [programs.node, ...options, programs.script];
+      return new PaseoCli({ root, env: { ...env, PATH: '/dev/null' }, command, timeoutMs, programs });
     }
     const command = findCommand(env, entry, timeoutMs);
     // Without a home the CLI would choose a daemon by itself, perhaps another one.
@@ -56,10 +54,10 @@ export class PaseoCli {
    * `doubtMs`: how long after its start a command may still deliver. Paseo's CLI needs up to 15 seconds to
    * find the daemon and 15 to connect, so this is enough also for a command that has no limit of its own.
    */
-  constructor({ root, env, command, timeoutMs, cabinet = false }) {
-    Object.assign(this, { command, cabinet, timeoutMs, doubtMs: timeoutMs + 15000, home: path.resolve(env.PASEO_HOME), directory: path.join(root, 'runtime') });
+  constructor({ root, env, command, timeoutMs, programs }) {
+    Object.assign(this, { command, programs, timeoutMs, doubtMs: timeoutMs + 15000, home: path.resolve(env.PASEO_HOME), directory: path.join(root, 'runtime') });
     // Not the daemon's whole environment: it can hold secrets, and PASEO_AGENT_ID would name a sender.
-    this.env = { PATH: env.PATH, HOME: env.HOME, PASEO_HOME: this.home, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+    this.env = { PATH: env.PATH, HOME: env.HOME, PASEO_HOME: this.home, ...((programs ? programs.electron : process.versions.electron) ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
     for (const name of readdirSync(this.directory).filter(name => prompts.test(name))) rmSync(path.join(this.directory, name), { force: true });
   }
 
@@ -103,9 +101,7 @@ export class PaseoCli {
 
   #run(...args) {
     const [command, ...first] = this.command;
-    if (this.cabinet && (!trustedProgram(command, true) || !cabinetPaseo(first.at(-1)))) {
-      throw failure('paseo_cli_not_found', 'The system Paseo CLI or Node is no longer safe to run.');
-    }
+    this.programs?.checkCli();
     return new Promise((resolve, reject) => {
       const options = { env: this.env, cwd: this.directory, timeout: this.timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, windowsHide: true, signal: this.#stopping.signal };
       execFile(command, [...first, ...args], options, (error, stdout, stderr) => {
