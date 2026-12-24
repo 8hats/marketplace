@@ -138,3 +138,17 @@ test('Cabinet reports a shared parent before using the fallback, with quoted rep
   assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
   assert.ok(logs.some(line => line.includes("chmod g-w -- '" + prefix + "'")));
 });
+
+test('the shim checks both sandbox programs again after a change of permissions', () => {
+  const { options, permissions, files } = host(), codex = '/usr/bin/codex';
+  files.add(codex);
+  const programs = cabinetPrograms(options);
+  programs.checkSandbox(node, codex);
+  assert.throws(() => programs.checkSandbox('/tmp/node', codex));
+  assert.throws(() => programs.checkSandbox(node, '/tmp/codex'));
+  permissions.set(codex, { mode: 0o777 });
+  assert.throws(() => programs.checkSandbox(node, codex));
+  permissions.clear();
+  permissions.set(node, { mode: 0o777 });
+  assert.throws(() => programs.checkSandbox(node, codex));
+});

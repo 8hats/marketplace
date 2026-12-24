@@ -14,10 +14,9 @@ test('Cabinet never selects a PATH entry, relative override or an adjacent npm t
   mkdirSync(path.join(root, 'runtime'));
   const trap = path.join(bin, 'paseo');
   writeFileSync(trap, '#!/usr/bin/env node\nprocess.exit(1)', { mode: 0o755 });
-  for (const PASEO_CLI of [trap, 'paseo', '/usr/bin/../bin/paseo']) {
-    assert.equal(PaseoCli.find({ root, cabinet: true, entry: path.join(root, 'daemon.js'), env: { PASEO_CLI, PATH: bin, PASEO_HOME: root } }), null);
-  }
-  const cli = PaseoCli.find({ root, cabinet: true, entry: path.join(root, 'daemon.js'), env: { PATH: bin, PASEO_HOME: root } });
+  const find = PASEO_CLI => PaseoCli.find({ root, cabinet: true, entry: path.join(root, 'daemon.js'), env: { PASEO_CLI, PATH: bin, PASEO_HOME: root } });
+  const cli = find();
+  for (const override of [trap, 'paseo', '/usr/bin/../bin/paseo']) assert.deepEqual(find(override)?.command, cli?.command);
   if (cli) {
     assert.match(cli.command[0], /^\/usr\/(local\/)?bin\/node$/);
     assert.match(cli.command.at(-1), /^\/usr\/(local\/)?lib\/node_modules\/@getpaseo\/cli\/bin\/paseo$/);
