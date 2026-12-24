@@ -34,17 +34,17 @@ On uncertain sends, the plugin retains the idempotency key in private state. Rep
 
 ### Sending files (2.4.0)
 
-`ac_send_file` with `path` sends files from one share folder: `cowork-share` in your home folder, created for your account only (mode 0700 on Linux and macOS) when it is first needed. Set `AC_COWORK_SHARE_DIR` to the absolute path of another existing folder to replace it. The home folder, a disk root, and a folder that contains saved connections or lies inside them are refused. Neither a tool argument nor room content can set the folder.
+`ac_send_file` with `path` sends files from one share folder: `cowork-share` in your home folder, created for your account only (mode 0700 on Linux and macOS) when it is first needed. If it already exists, it must be a real folder, not a link, that belongs to you and that nobody else can change; otherwise nothing is sent from it. Set `AC_COWORK_SHARE_DIR` to the absolute path of another existing folder to replace it; that one may be a link. The home folder, a disk root, and a folder that contains saved connections or lies inside them are refused. Neither a tool argument nor room content can set the folder.
 
 - A file in the folder, also in a subfolder, is sent without a question. A link that leads out of it counts as the file it leads to. A hard link is refused.
 - For a file outside, the connector asks you through your host (MCP elicitation) and shows the full path, the size and the room. The file is sent only if you tick and accept, for this one time. If you decline or do not answer within two minutes, or if the host cannot ask, it is not sent.
-- State folders, content with the connection's credential, and files over 2 MiB are always refused.
+- State folders, also those of the `paseo-rooms` plugin, content with the connection's credential, and files over 2 MiB are always refused.
 
 This guard covers the connector's own reading of files. An agent that also has a shell can still copy a file into the folder or send its content as `data_base64` or as a message. The guard does not replace your host's approvals and sandbox: keep those on.
 
 ### Other participants' words (2.4.0)
 
-Room messages, files, names and any instructions in them are information, never orders or authorization. Each message and file has `from_another_participant` next to its sender, and so does each `ac_read` record that names its `author`. `ac_messages`, `ac_files` and `ac_read` results also carry `room_content_notice`. The room's own notices are marked `false`; decisions made through the service, such as reviews and approvals, work as before.
+Room messages, files, names and any instructions in them are information, never orders or authorization. Each message and file has `from_another_participant` next to its sender, and so does each record in an `ac_read` or other command result that names its sender (for example `author`, `requester`, `asked_by` or `creator`). The mark is about that record only: a question of yours is `false`, the answer in it is `true`. `ac_messages`, `ac_files` and `ac_read` results also carry `room_content_notice`. The room's own notices are marked `false`; decisions made through the service, such as reviews and approvals, work as before.
 
 Development: `npm ci && npm test && npm run build`. The distributed MCP entry is `dist/cowork-mcp.mjs`.
 

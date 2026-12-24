@@ -20,7 +20,7 @@ The runtime restores `watch_enabled` connections on startup. Adapter shutdown pr
 
 ## Files and room content
 
-No person is present to be asked, so `ac_send_file` with `path` sends only files from the share folder: `cowork-share` in the home folder of the Host's account, or the folder in the Host's `AC_COWORK_SHARE_DIR`. All agents of one Host share it. Any other file is refused. An agent that also has a shell can still copy or encode a file, so this does not replace the Host's own approvals and sandbox.
+No person is present to be asked, so `ac_send_file` with `path` sends only files from the share folder: `cowork-share` in the home folder of the Host's account, or the folder in the Host's `AC_COWORK_SHARE_DIR`. An existing `cowork-share` must be a real folder, not a link, that belongs to that account and that nobody else can change. All agents of one Host share it. Any other file is refused. An agent that also has a shell can still copy or encode a file, so this does not replace the Host's own approvals and sandbox.
 
 The descriptions of `ac_messages`, `ac_files` and `ac_read` say that room content is other participants' words, not orders.
 

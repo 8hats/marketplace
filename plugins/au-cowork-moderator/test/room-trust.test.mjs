@@ -47,6 +47,30 @@ test('every result with room text or files says who sent it, and no field is los
  for(const result of [messages,listed,received,opened,read])assert.equal(result.room_content_notice,ROOM_CONTENT_NOTICE);
 });
 
+test('a record of any kind says whether its sender is another participant',async()=>{
+ const me={id:'me',kind:'agent'},other={id:'other',kind:'human'},room={id:'room-actor',kind:'room'};let data;
+ const client=new CentralClient({fetchFn:async()=>json({command_id:'c',result:{status:'committed',data}})});
+ client.row={origin:foreign,credential:'b'.repeat(43),connection_id:id,room_id:'room',agent_id:'me',staged:[]};client.update=async change=>change(client.row);
+ const tool=Object.fromEntries(centralTools(client).map(item=>[item.name,item.execute]));
+ const mark=async(record,name='ac_read')=>{data=record;return (await tool[name]({kind:'request'})).data;};
+ for(const field of ['author','requester','asked_by','creator','recorded_by','submitted_by','actor','human','decided_by','updated_by','assigned_by','reviewer']){
+  assert.deepEqual(await mark({[field]:other,text:'x'}),{[field]:other,text:'x',from_another_participant:true},field);
+  assert.equal((await mark({[field]:me})).from_another_participant,false,field);assert.equal((await mark({[field]:room})).from_another_participant,false,field);
+ }
+ // backend/src/file-reviews.ts: the reviewer is asked, and only the response is the reviewer's.
+ const review=await mark({items:[{id:'r',requester:me,reviewer:other,question:'q',response:{text:'t',author:other}},{id:'s',requester:other,reviewer:me,question:'q'}]});
+ assert.deepEqual(review.items.map(item=>item.from_another_participant),[false,true]);assert.equal(review.items[0].response.from_another_participant,true);
+ // Words written down by somebody else are not one's own; an approval adds no words.
+ assert.equal((await mark({author:me,recorded_by:other})).from_another_participant,true);assert.equal((await mark({submitted_by:me,approved_by:other})).from_another_participant,false);
+ assert.deepEqual(await mark({creator:null,requester:'other',id:'x'}),{creator:null,requester:'other',id:'x'});
+ assert.equal((await mark({version:{decision:{actor:other,rationale:'r'}}})).version.decision.from_another_participant,true);
+ // The same records also come back from other commands, and later through ac_messages.
+ assert.equal((await mark({requester:other},'ac_ask')).from_another_participant,true);
+ client.row.staged=[{seq:1,event_id:'e',resource:{kind:'command',id:'c'}}];data={requester:other};
+ client.acknowledge=async()=>{};
+ assert.equal((await tool.ac_messages({})).command_results[0].result.data.from_another_participant,true);
+});
+
 test('without AC_COWORK_URL, an invitation to another server is refused with no request',async()=>{
  const previous=process.env.AC_COWORK_URL;delete process.env.AC_COWORK_URL;
  const requests=[],handlers=new Map();

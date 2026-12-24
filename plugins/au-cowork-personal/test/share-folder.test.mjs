@@ -19,8 +19,8 @@ const windows=process.platform==='win32';
 async function connected(run,{share}={}){
  const base=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'cowork-share-'))),home=path.join(base,'home'),root=path.join(base,'state'),uploads=[];
  await fs.mkdir(home);await fs.mkdir(path.join(base,'other'));
- const saved=Object.fromEntries(['HOME','USERPROFILE','AC_COWORK_SHARE_DIR'].map(key=>[key,process.env[key]]));
- process.env.HOME=process.env.USERPROFILE=home;delete process.env.AC_COWORK_SHARE_DIR;
+ const saved=Object.fromEntries(['HOME','USERPROFILE','AC_COWORK_SHARE_DIR','AC_COWORK_HOME','PASEO_ROOMS_HOME'].map(key=>[key,process.env[key]]));
+ process.env.HOME=process.env.USERPROFILE=home;for(const key of ['AC_COWORK_SHARE_DIR','AC_COWORK_HOME','PASEO_ROOMS_HOME'])delete process.env[key];
  const chosen=share?.({base,home,root});if(chosen!==undefined)process.env.AC_COWORK_SHARE_DIR=chosen;
  const client=new CentralClient({origin,store:new ConnectionStore(root),fetchFn:async(url,request)=>{
   if(url.endsWith('/exchange'))return json(accepted);
@@ -65,6 +65,75 @@ test('a path swapped to a file in the share folder after opening is refused',()=
  fs.realpath=async(...args)=>{if(!swapped){swapped=true;await fs.unlink(link);await fs.symlink(harmless,link);}return realpath(...args);};
  try{await refused(client,link,'file_path_refused');}finally{fs.realpath=realpath;}
  assert.equal(swapped,true);assert.deepEqual(uploads,[]);
+}));
+
+/**
+ * Sends once for every moment of the check at which `change` could matter, and runs it there: before each file system
+ * call on the `watched` paths or an open handle, and before the first of the other calls in a row.
+ */
+async function atEveryStep({platform,watched,prepare,change,send}){
+ const names=['open','realpath','stat','lstat','readlink'],original=Object.fromEntries(names.map(name=>[name,fs[name]])),own=Object.getOwnPropertyDescriptor(process,'platform');
+ for(let step=1;;step++){
+  assert.ok(step<500);await prepare();let count=0,seen=true;
+  Object.defineProperty(process,'platform',{...own,value:platform});
+  for(const name of names)fs[name]=async(...args)=>{
+   const before=seen;seen=[...watched,'/proc/self/fd'].some(target=>args[0]===target||args[0].startsWith(target+path.sep));
+   if((seen||before)&&++count===step)await change();
+   return original[name](...args);
+  };
+  try{await send();}finally{Object.assign(fs,original);Object.defineProperty(process,'platform',own);}
+  if(count<step)return assert.ok(step>5,'the steps were seen');
+ }
+}
+// 'darwin' stands for every system without the kernel's path of an open file.
+for(const platform of windows?['win32']:['linux','darwin']){
+ test('no moment of a swap turns an outside file into one in the share folder ('+platform+')',{skip:platform==='linux'&&process.platform!=='linux'},()=>connected(async({base,client,uploads,folder})=>{
+  const parent=path.join(base,'parent'),real=path.join(base,'parent-real'),file=path.join(parent,'a.txt');
+  await fs.mkdir(folder);await fs.writeFile(path.join(folder,'a.txt'),'harmless');await fs.mkdir(real);await fs.writeFile(path.join(real,'a.txt'),'secret');
+  await atEveryStep({platform,watched:[parent,real,folder],prepare:async()=>{await fs.rm(parent,{force:true}).catch(()=>fs.rename(parent,real));if(await fs.stat(real).catch(()=>null))await fs.rename(real,parent);},
+   change:async()=>{await fs.rename(parent,real);await fs.symlink(folder,parent,'junction');},send:()=>client.sendFile({path:file}).catch(()=>{})});
+  assert.ok(!uploads.includes('secret'));
+ }));
+ test('no moment of removing a hard link hides the other name of the file ('+platform+')',{skip:platform==='linux'&&process.platform!=='linux'},()=>connected(async({client,uploads,folder,outside})=>{
+  await fs.mkdir(folder);const link=path.join(folder,'hard.txt');
+  await atEveryStep({platform,watched:[link,path.dirname(outside),folder],prepare:async()=>{await fs.rm(link,{force:true});await fs.link(outside,link);},change:()=>fs.unlink(link),send:()=>client.sendFile({path:link}).catch(()=>{})});
+  assert.deepEqual(uploads,[]);
+ }));
+ test('no moment of a swap opens a saved connection, not even after a yes ('+platform+')',{skip:platform==='linux'&&process.platform!=='linux'},()=>connected(async({base,root,client,uploads})=>{
+  const link=path.join(base,'way'),plain=path.join(base,'plain');
+  await fs.mkdir(plain);await fs.writeFile(path.join(plain,'x.txt'),'harmless');await fs.writeFile(path.join(root,'x.txt'),'state');
+  const lead=async target=>{await fs.rm(link,{force:true});await fs.symlink(target,link,'junction');};
+  await atEveryStep({platform,watched:[link,plain,root],prepare:()=>lead(root),change:()=>lead(plain),send:()=>client.sendFile({path:path.join(link,'x.txt')},{confirm:async()=>true}).catch(()=>{})});
+  assert.ok(!uploads.includes('state'));
+ }));
+}
+
+test('the default share folder must be a real folder of this user that nobody else can change',()=>connected(async({home,client,uploads,folder})=>{
+ const documents=path.join(home,'Documents'),file=path.join(folder,'a.txt'),confirm=()=>assert.fail('no question');
+ await fs.mkdir(documents);await fs.writeFile(path.join(documents,'a.txt'),'document');await fs.symlink(documents,folder,'junction');
+ await refused(client,path.join(documents,'a.txt'),'share_folder_refused',{confirm});
+ await overMcp(client,{},async({send})=>{const {error}=await send(file);assert.equal(error.code,'share_folder_refused');assert.match(error.message,/AC_COWORK_SHARE_DIR/);assert.match(error.message,/not a link/);});
+ // The person may still choose that link by name.
+ process.env.AC_COWORK_SHARE_DIR=folder;await client.sendFile({path:file});delete process.env.AC_COWORK_SHARE_DIR;
+ assert.deepEqual(uploads.splice(0),['document']);
+ await fs.unlink(folder);await fs.mkdir(folder);await fs.writeFile(file,'shared');
+ if(!windows){
+  for(const mode of [0o777,0o775,0o722]){await fs.chmod(folder,mode);await refused(client,file,'share_folder_refused',{confirm});}
+  await fs.chmod(folder,0o755);
+  const {getuid}=process;process.getuid=()=>getuid()+1;
+  try{await refused(client,file,'share_folder_refused',{confirm});}finally{process.getuid=getuid;}
+ }
+ assert.deepEqual(uploads,[]);await client.sendFile({path:file});assert.deepEqual(uploads,['shared']);
+}));
+
+test('the storage of every connector we ship is neither a share folder nor readable',()=>connected(async({base,home,client,uploads})=>{
+ const confirm=async()=>true,usual=path.join(home,'.local','share','paseo-rooms'),own=path.join(base,'rooms-home'),other=path.join(base,'cowork-home');
+ for(const [root,set] of [[usual,()=>{}],[own,()=>{process.env.PASEO_ROOMS_HOME=own;}],[usual,()=>{}],[other,()=>{process.env.AC_COWORK_HOME=other;}]]){
+  const seat=path.join(root,'seats','one'),file=path.join(seat,'connection.json');await fs.mkdir(seat,{recursive:true});await fs.writeFile(file,'another seat');set();
+  delete process.env.AC_COWORK_SHARE_DIR;await refused(client,file,'file_path_refused',{confirm});
+  for(const share of [root,path.join(root,'seats'),seat,path.dirname(root)]){process.env.AC_COWORK_SHARE_DIR=share;await refused(client,file,'share_folder_refused',{confirm});}
+ }
+ assert.deepEqual(uploads,[]);
 }));
 
 test('a folder that the person chose replaces the default one',()=>connected(async({base,home,client,uploads,outside})=>{

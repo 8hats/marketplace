@@ -23,17 +23,27 @@ export function stateDirectories({platform=process.platform,env=process.env,home
   ? {root:paths.join(env.LOCALAPPDATA||paths.join(home,'AppData','Local'),'au-cowork-central'),legacy:[paths.join(home,'.au-cowork-central'),paths.join(home,'.local','share','au-cowork-central')]}
   : {root:paths.join(home,'.local','share','au-cowork-central'),legacy:[]};
 }
+/** Where paseo-rooms, our other connector, keeps its saved connections: storageRoot() in plugins/paseo-rooms/server/storage.mjs. */
+const roomsDirectories=()=>[process.env.PASEO_ROOMS_HOME,path.join(homedir(),'.local','share','paseo-rooms')];
 /** The one folder whose files ac_send_file sends without a question. Only the person sets it, never a tool argument. */
 export const shareDirectory=()=>process.env.AC_COWORK_SHARE_DIR??path.join(homedir(),'cowork-share');
 const sameFile=(left,right)=>left!==undefined&&left.dev===right.dev&&left.ino===right.ino;
-const statIfAny=target=>fs.stat(target,{bigint:true}).catch(error=>{if(['ENOENT','ENOTDIR','EACCES','EPERM'].includes(error.code))return undefined;throw error;});
-/** Whether `folder` (a stat) is `target` or one of the folders above it. Compares identities, not text. */
-async function holds(folder,target){
- for(let current=target;;current=path.dirname(current)){
-  if(sameFile(await statIfAny(current),folder))return true;
-  if(current===path.dirname(current))return false;
+const ifAny=error=>{if(['ENOENT','ENOTDIR','EACCES','EPERM'].includes(error.code))return undefined;throw error;};
+const statIfAny=target=>fs.stat(target,{bigint:true}).catch(ifAny);
+/** The identity of a real folder and of each one above it. lstat: a link put in a folder's place is not the folder it leads to. */
+async function ancestry(folder){
+ const found=[];
+ for(let current=folder;;current=path.dirname(current)){
+  found.push(await fs.lstat(current,{bigint:true}).catch(ifAny));
+  if(current===path.dirname(current))return found;
  }
 }
+/** Whether `folder` (a stat) is one of them. Compares identities, not text. */
+const holds=(folder,above)=>above.some(item=>sameFile(item,folder));
+/** Whether a real path is `folder` or lies in it. */
+const within=(target,folder)=>target===folder||target.startsWith(folder.endsWith(path.sep)?folder:folder+path.sep);
+/** Linux only: the kernel's own path of what a handle has open. No later change of links or folders can redirect it. */
+const kernelPath=async handle=>process.platform==='linux'&&handle?fs.readlink('/proc/self/fd/'+handle.fd).catch(()=>undefined):undefined;
 /** The real path of a folder that may not exist yet. */
 const realFolder=target=>fs.realpath(target).catch(async error=>{if(error.code!=='ENOENT'||target===path.dirname(target))throw error;return path.join(await realFolder(path.dirname(target)),path.basename(target));});
 function cancelBestEffort(stream){try{void stream?.cancel().catch(()=>{});}catch{}}
@@ -100,6 +110,17 @@ export function invitation(value,configured){
 export function roomDiscussion(room,structure=room?.conversation_structure){
  if(!room||typeof room.status!=='string'||!['open','closed'].includes(room.discussion))return {};
  return {...(structure?{conversation_structure:structure}:{}),room_status:room.status,discussion:room.discussion,...(typeof room.instruction==='string'?{instruction:room.instruction}:{})};
+}
+// The fields in which the service names who wrote a record. An approver or an addressee is not one of them.
+const SENDERS=['author','requester','asked_by','creator','recorded_by','submitted_by','actor','human','decided_by','updated_by','assigned_by'];
+// The room's own notices are the service's words. Anything without a known sender counts as another participant's.
+const fromAnother=(person,own)=>person?.kind!=='room'&&(person?.id===undefined||person.id!==own);
+/** Whether a record holds words of somebody other than the agent `own`; undefined when it names no sender. */
+export function recordFromAnother(record,own){
+ const named=fields=>fields.map(field=>record[field]).filter(person=>person?.id!==undefined);
+ // Next to a requester, a reviewer is the one who is asked; alone, the one who wrote.
+ const senders=named(SENDERS),people=senders.length?senders:named(['reviewer']);
+ return people.length?people.some(person=>fromAnother(person,own)):undefined;
 }
 const isHeartbeat=event=>event.kind==='roomHeartbeatNotice';
 export class ConnectionStore {
@@ -468,8 +489,6 @@ export class CentralClient {
    error.operation_id=key;throw error;
   }finally{if(!--this.inflight)for(const event of this.held.splice(0))this.wake(event);}
  }
- // The room's own notices are the service's words. Anything without a known author counts as another participant's.
- fromAnother(author){return author?.kind!=='room'&&(author?.id===undefined||author.id!==this.row?.agent_id);}
  async messages(input={}){
   if(!this.row)throw failure('not_connected');
   const current=await this.pruneHeartbeats();
@@ -479,7 +498,7 @@ export class CentralClient {
    try{
    if(event.resource.kind==='message'){
     const message=await this.request('/messages/'+encodeURIComponent(event.resource.id));
-    messages.push({wire_id:message.id,from:message.author,direction:'in',message_kind:'text',body:message.text,text:message.text,at:message.at,from_another_participant:this.fromAnother(message.author),...(message.structure?{structure:message.structure}:{}),...(message.reply_to?{reply_to:{wire_id:message.reply_to.id,...(message.reply_to_sentence?{sentence:message.reply_to_sentence}:{})}}:{})});
+    messages.push({wire_id:message.id,from:message.author,direction:'in',message_kind:'text',body:message.text,text:message.text,at:message.at,from_another_participant:recordFromAnother(message,this.row.agent_id)??fromAnother(message.author),...(message.structure?{structure:message.structure}:{}),...(message.reply_to?{reply_to:{wire_id:message.reply_to.id,...(message.reply_to_sentence?{sentence:message.reply_to_sentence}:{})}}:{})});
    }else if(event.resource.kind==='command'){
     const command=await this.request('/commands/'+encodeURIComponent(event.resource.id));command_results.push({request_wire_id:command.command_id,wire_id:event.event_id,result:command.result});
    }else messages.push({wire_id:event.event_id,message_kind:'room_event',direction:'in',body:JSON.stringify(event),from:{id:this.row.room_id,name:this.row.room_name},from_another_participant:false});
@@ -498,7 +517,7 @@ export class CentralClient {
  }
  async files(input={}){
   if(!this.row)throw failure('not_connected');
-  const sender=file=>({from:file.author??{id:this.row.room_id,name:this.row.room_name},from_another_participant:this.fromAnother(file.author)});
+  const sender=file=>({from:file.author??{id:this.row.room_id,name:this.row.room_name},from_another_participant:recordFromAnother(file,this.row.agent_id)??fromAnother(file.author)});
   if(input.open_wire_id){
    const metadata=await this.request('/files/'+encodeURIComponent(input.open_wire_id));
    const downloaded=await this.request('/files/'+encodeURIComponent(input.open_wire_id)+'?content=1',{raw:true});
@@ -522,52 +541,71 @@ export class CentralClient {
   await this.reconcileFiles();
   return {files:selected,remaining:input.wire_ids.length-selected.length};
  }
- // Every directory that may hold a saved credential: the active store's, plus the default and legacy ones.
+ // Every directory that may hold a saved credential of a connector we ship: the active store's, the default and legacy
+ // ones, those the environment names, and paseo-rooms'.
  stateRoots(){
   const {root,legacy}=stateDirectories({env:{LOCALAPPDATA:process.env.LOCALAPPDATA}});
-  return [this.store.root,...this.store.protectedRoots,...this.store.legacy.map(store=>store.root),root,...legacy];
+  return [this.store.root,...this.store.protectedRoots,...this.store.legacy.map(store=>store.root),root,...legacy,process.env.AC_COWORK_HOME,...roomsDirectories()].filter(value=>value&&path.isAbsolute(value));
  }
- // Compare directory identities rather than path text, so links, "..", junctions and case variants resolve alike.
- // The handle is what gets read: a path that no longer names the opened file is refused. Returns the real path.
- async refuseStatePath(filename,opened){
-  const real=await fs.realpath(filename);
-  // Both sides are handle stats: Windows can report path and handle identities differently.
-  const named=await fs.open(real,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-  try{if(!sameFile(await named.stat({bigint:true}),opened))throw failure('file_path_refused');}finally{await named.close();}
-  if(await this.isStatePath(path.dirname(real)))throw failure('file_path_refused');
-  return real;
- }
- async isStatePath(directory){
-  const roots=(await Promise.all(this.stateRoots().map(statIfAny))).filter(Boolean);
-  for(const root of roots)if(await holds(root,directory))return true;
+ /** Whether a real path lies in a state folder, by identity and, so that a swapped folder changes nothing, also by text. */
+ async isStatePath(real,above){
+  for(const root of this.stateRoots()){
+   const info=await statIfAny(root);
+   if(info&&(holds(info,above)||within(real,await realFolder(root))))return true;
+  }
   return false;
  }
- /** The share folder's stat. A folder so wide that it holds the home folder or saved credentials is no choice of files. */
+ /**
+  * The share folder, opened where the kernel can name it; the caller closes `handle`. A folder so wide that it holds
+  * the home folder or saved credentials is no choice of files.
+  */
  async shareFolder(){
-  const folder=shareDirectory();
+  const folder=shareDirectory(),chosen=process.env.AC_COWORK_SHARE_DIR!==undefined;let handle;
   try{
    if(!path.isAbsolute(folder))throw failure('share_folder_refused');
    // Only the default folder is created: a mistyped setting must not become a new folder.
-   if(process.env.AC_COWORK_SHARE_DIR===undefined)await fs.mkdir(folder,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});
-   const real=await fs.realpath(folder),info=await fs.stat(real,{bigint:true});
-   if(!info.isDirectory()||real===path.dirname(real)||await this.isStatePath(real))throw failure('share_folder_refused');
-   for(const kept of [homedir(),...this.stateRoots()])if(await holds(info,await realFolder(kept)))throw failure('share_folder_refused');
-   return info;
-  }catch{throw failure('share_folder_refused');}
+   if(!chosen)await fs.mkdir(folder,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});
+   const real=await fs.realpath(folder);
+   if(process.platform==='linux')handle=await fs.open(real,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+   const info=await(handle?handle.stat({bigint:true}):fs.lstat(real,{bigint:true}));
+   if(!info.isDirectory()||real===path.dirname(real)||await this.isStatePath(real,await ancestry(real)))throw failure('share_folder_refused');
+   // Nobody chose the default folder, so it must be what we would create: no link (lstat), this user's, closed to others.
+   if(!chosen&&(!sameFile(await fs.lstat(folder,{bigint:true}),info)||process.getuid&&(info.uid!==BigInt(process.getuid())||info.mode&0o022n)))throw failure('share_folder_refused');
+   for(const kept of [homedir(),...this.stateRoots()])if(holds(info,await ancestry(await realFolder(kept))))throw failure('share_folder_refused');
+   return {real,info,handle};
+  }catch{await handle?.close();throw failure('share_folder_refused');}
+ }
+ /** Where the opened file is now: its real path, whether that is in the share folder, and all facts this rests on. */
+ async place(filename,opened,share){
+  let real;
+  try{
+   real=await fs.realpath(filename);
+   // Both sides are handle stats: Windows can report path and handle identities differently.
+   const named=await fs.open(real,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+   try{if(!sameFile(await named.stat({bigint:true}),await opened.stat({bigint:true})))throw failure('file_path_refused');}finally{await named.close();}
+  }catch{throw failure('file_path_refused');}
+  const own=await kernelPath(opened),folder=await kernelPath(share.handle),location=own??real,above=await ancestry(path.dirname(location));
+  if(await this.isStatePath(location,above))throw failure('file_path_refused');
+  const {nlink}=await opened.stat({bigint:true}),named=await fs.lstat(share.real,{bigint:true}).catch(ifAny);
+  return {location,nlink,inside:own&&folder?within(own,folder):sameFile(named,share.info)&&holds(share.info,above),
+   facts:[location,folder,nlink,...[named,...above].map(item=>item&&item.dev+':'+item.ino)].join('\n')};
  }
  /** Reads the opened file itself. `outside` is its real path when it is not in the share folder. */
  async readFile(filename){
-  const handle=await fs.open(filename,constants.O_RDONLY|constants.O_NONBLOCK);
+  const handle=await fs.open(filename,constants.O_RDONLY|constants.O_NONBLOCK);let share;
   try{
    const stat=await handle.stat({bigint:true});if(!stat.isFile()||stat.size>2097152n)throw failure('file_too_large');
-   const real=await this.refuseStatePath(filename,stat);
-   const inside=await holds(await this.shareFolder(),path.dirname(real));
+   share=await this.shareFolder();
+   // Looked at twice: a file whose path, folders or number of names change meanwhile does not count as inside.
+   // Still open on macOS and Windows: folders renamed and renamed back between two single lookups, in both rounds.
+   const before=await this.place(filename,handle,share),now=await this.place(filename,handle,share);
+   const inside=before.inside&&now.inside&&before.facts===now.facts;
    // Another name of the same file may be anywhere, so its place in the folder proves nothing.
-   if(inside&&(await handle.stat({bigint:true})).nlink>1n)throw failure('file_has_other_names');
+   if(inside&&now.nlink>1n)throw failure('file_has_other_names');
    const buffer=Buffer.alloc(2097153);let size=0;
    while(size<buffer.length){const result=await handle.read(buffer,size,buffer.length-size,null);if(!result.bytesRead)break;size+=result.bytesRead;}
-   return {bytes:buffer.subarray(0,size),outside:inside?null:real};
-  }finally{await handle.close();}
+   return {bytes:buffer.subarray(0,size),outside:inside?null:now.location};
+  }finally{await share?.handle?.close();await handle.close();}
  }
  /** @param confirm asks the person about one file outside the share folder; anything but `true` means no. */
  async sendFile(input,{confirm}={}){
