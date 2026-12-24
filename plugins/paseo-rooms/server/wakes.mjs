@@ -488,7 +488,8 @@ export class Wakes {
     // Keep the stored message unannounced until the agent can receive its tools.
     // The next check or plugin restart revisits the connector's saved events.
     if (this.checkTools) {
-      try { this.checkTools(); } catch { return; }
+      // The check logs why. A retry asks again, so that a repair needs no restart.
+      try { this.checkTools(); } catch (error) { return error; }
     }
     if (connection.reopen_for && (found.status === 'closed' || state.toolsReady || found.mcpServers?.['paseo-rooms'])) {
       this.#save(state, { reopen_for: undefined });

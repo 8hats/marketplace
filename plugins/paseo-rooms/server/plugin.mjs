@@ -10,7 +10,7 @@ import { cabinetPrograms, cabinetShim } from './programs.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
 import { hasLeft, Seats, usualServer } from './seats.mjs';
-import { checkShim, installShim, SERVER_NAME, shareFolder, shimSettings, socketFile } from './shims.mjs';
+import { checkShim, installShim, SERVER_NAME, shareFolder, shimSettings, socketFile, storageFolders } from './shims.mjs';
 import { ShimSocket } from './socket.mjs';
 import { Bindings, prepareStorage, storageRoot } from './storage.mjs';
 import { Wakes } from './wakes.mjs';
@@ -33,7 +33,22 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
     const bindings = new Bindings(root);
     const filename = installConnector(root, connectorSource);
     const shim = cabinet && !programs.node ? null : installShim(root, cabinet ? cabinetShim(shimSource, programs) : shimSource);
-    const checkTools = cabinet ? () => checkShim(root, shim, programs) : undefined;
+    // The start has already logged why there is no launcher.
+    let toolsError = shim ? null : programs.launcherError;
+    // An interpreter or a folder can become unsafe, or be repaired, while the plugin runs.
+    const checkTools = cabinet ? () => {
+      try { checkShim(root, shim, programs); } catch (error) {
+        if (toolsError !== error.message) log(`wakes wait, because the room tools cannot start: ${error.message}`);
+        toolsError = error.message;
+        throw error;
+      }
+      if (toolsError) log('wakes go on, because the room tools can start again');
+      toolsError = null;
+    } : undefined;
+    const launcherError = () => {
+      try { checkTools?.(); } catch (error) { return error.message; }
+      return programs?.launcherError;
+    };
     const handover = new Handover({ root, bindings, log });
     const rooms = new Rooms({ root, bindings, handover, log, checkTools, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
     const wakes = new Wakes({ bindings, handover, log, checkTools, cli: PaseoCli.find({ root, env, cabinet, programs, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
@@ -55,7 +70,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       wakes.opened(request.agentId);
       if (!shim || !request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
-        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env, { home: cabinet ? cabinetHome : undefined }), programs);
+        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env, { home: cabinet ? cabinetHome : undefined }), programs, storageFolders(env));
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);
         return { ...request, mcpServers: { ...request.mcpServers, [SERVER_NAME]: settings } };
@@ -115,7 +130,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       moves.resume();
       const opened = seats.list().length;
       const tools = await listTools(connector);
-      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, launcherError, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
       await socket.listen();
       log(`started, saved seats: ${opened}`);
     }).catch(error => {

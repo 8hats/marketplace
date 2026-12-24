@@ -49,8 +49,9 @@ unpacked under your home folder uses its own Electron in Node mode to read `app.
 The fallback locations under `/usr` and `/usr/local` are `bin/node` and
 `lib/node_modules/@getpaseo/cli/bin/paseo`. Neither `PATH` nor `PASEO_CLI` selects a program.
 If the CLI is unavailable, wakes wait for Paseo's first API hook. Reading a file by path through
-the Codex sandbox requires a matching native `bin/codex` under one of the system prefixes.
-Otherwise use the absolute file command shown by the tool.
+the Codex sandbox requires a matching native `bin/codex` under one of the system prefixes. A Codex
+installed through npm starts with a script and is not accepted for this.
+Then use the absolute file command shown by the tool.
 
 Keep programs and storage outside repositories and free of links. Only root or the current user
 may own the running installation and its parents. Cabinet refuses group write access even for a
@@ -66,6 +67,16 @@ until you repair the launcher.
 No new room tools or executable command are installed. The plugin logs and the
 authenticated owner socket's `status` response give the first failure. Fix that path and
 reload the plugin before running the command directly.
+
+If the interpreter or a folder above it becomes unsafe while the plugin runs, wakes wait too. The log says so once,
+with the path, and `status` gives the reason. After the repair no reload is needed: the waiting messages wake
+their agents after at most about a minute, and the log says that wakes go on.
+
+The checks cover the programs that the plugin starts and the folders above them, not every file that those programs
+load. The CLI of the running installation belongs to the same files as the daemon itself.
+
+Proxy and certificate settings in the daemon's environment, for example `NODE_USE_ENV_PROXY` or `NODE_EXTRA_CA_CERTS`,
+also apply to the room traffic. The plugin does not check them: an owner who sets them decides for the whole daemon.
 
 ## The `rooms` command
 
@@ -308,7 +319,8 @@ with where to look.
   tell where they come from; the same is true for a message. An agent with a shell can also copy a file into the
   folder. This prevents mistakes and does not replace the agent's sandbox and approvals.
 - Nothing is sent from the storage folder of this plugin and from the folders where the plugin and the connector keep
-  their connections without settings, and nothing is saved there (`file_path_refused`). This holds for `path` on Codex
+  their connections without settings, or with the settings of the daemon or of the agent's shell, and nothing is saved
+  there (`file_path_refused`). This holds for `path` on Codex
   too. The shim compares the folders and the opened file, not the names, so links and `..` make no difference.
 - The plugin also sends no bytes that contain the credential of an open connection, wherever they come from
   (`file_contains_credential`). It does not recognise the credential of a paused connection in a copy, nor one that
