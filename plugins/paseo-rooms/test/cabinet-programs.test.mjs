@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { PaseoCli } from '../server/paseo-cli.mjs';
 import { fakeCodex } from '../test-support/codex.mjs';
 import { allPoll, setup, shimSettings, start } from '../test-support/plugin.mjs';
-import { ShimClient } from '../test-support/shim.mjs';
+import { loseAnswer, ShimClient } from '../test-support/shim.mjs';
 import { scratch, stopBeforeRemoval } from '../test-support/storage.mjs';
 
 test('Cabinet never selects a PATH entry, relative override or an adjacent npm tree', t => {
@@ -32,6 +32,8 @@ test('Cabinet pins the owner command, shim, file commands and refuses even a mat
   assert.match(settings.command, /^\/usr\/(local\/)?bin\/node$/);
   assert.equal(readFileSync(path.join(root, 'runtime/rooms.mjs'), 'utf8').split('\n')[0], '#!' + settings.command);
   assert.equal(settings.env.NODE_OPTIONS, '');
+  const rejected = await loseAnswer(settings, { op: 'check_sandbox', node: settings.command, codex: '/tmp/codex' });
+  assert.equal(rejected.error.code, 'sandbox_unavailable');
   const codex = fakeCodex(root, root);
   const shim = new ShimClient(codex.start(settings), { PATH: root });
   stopBeforeRemoval(t, () => shim.close());
