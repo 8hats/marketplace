@@ -41,8 +41,8 @@ export class ShimSocket {
   #sockets = new Set();
   #listed = new Set();
 
-  constructor({ root, tools, calls, rooms, programs, log = () => {}, lineMs = 10000 }) {
-    Object.assign(this, { root, tools, calls, rooms, programs, log, lineMs });
+  constructor({ root, tools, calls, rooms, programs, launcherError = () => undefined, log = () => {}, lineMs = 10000 }) {
+    Object.assign(this, { root, tools, calls, rooms, programs, launcherError, log, lineMs });
   }
 
   /**
@@ -87,7 +87,8 @@ export class ShimSocket {
     // From the `rooms` command, which has its own token.
     if (request?.op === 'rooms') {
       const result = await this.rooms.run(request);
-      if (request.command === 'status' && this.programs?.launcherError) result.launcher_error = this.programs.launcherError;
+      const reason = request.command === 'status' ? this.launcherError() : undefined;
+      if (reason) result.launcher_error = reason;
       this.#end(socket, { result });
       return;
     }

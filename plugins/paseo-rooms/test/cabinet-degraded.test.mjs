@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { allPoll, FakePaseo, runRooms, setup, start } from '../test-support/plugin.mjs';
+import { loseAnswer } from '../test-support/shim.mjs';
 import { readRecord, scratch, until } from '../test-support/storage.mjs';
 
 const origin = 'https://app.agentscoworking.com';
@@ -36,6 +37,33 @@ test('without an interpreter a saved message waits for tools, then wakes closed 
   await paseo.endTurn('other');
   await until(() => agents.every(id => paseo.accepted.some(item => item.agent === id)), 'wake after repair');
   for (const id of agents) assert.equal(paseo.accepted.filter(item => item.agent === id).length, 1);
+});
+
+test('an interpreter that becomes unsafe while the plugin runs is reported once, in the log and in status, until it is repaired', async t => {
+  const { root, room } = await setup(t, { origin, cabinetStorage: true }), agents = ['agent-a', 'agent-b'];
+  const plugin = start(t, root, room, { cabinet: true });
+  const paseo = new FakePaseo(plugin, { 'agent-a': { status: 'closed' }, 'agent-b': {}, 'agent-c': {}, other: {} });
+  const owner = { args: [root + '/runtime/owner.json'] };
+  const reason = async () => (await loseAnswer(owner, { op: 'rooms', command: 'status' })).result.launcher_error;
+  const reports = () => plugin.lines.filter(line => line.startsWith('wakes wait'));
+  await allPoll(room, agents);
+  await paseo.endTurn('other');
+  // In this test the CLI cannot be identified, which status says from the start.
+  const before = await reason();
+  const repair = hideNode(t);
+  room.post('postMessage', 'while the interpreter is unsafe');
+  await until(() => reports().length > 0, 'a line in the log');
+  room.post('postMessage', 'another one');
+  await delay(200);
+  assert.equal(reports().length, 1, 'one line for all agents and messages');
+  assert.ok(reports()[0].includes(process.execPath), 'the line names the program');
+  assert.match(await reason(), /^unsafe_runtime/);
+  assert.ok((await reason()).includes(process.execPath), 'status names the program');
+  assert.deepEqual(paseo.sends, []);
+  repair();
+  assert.equal(await reason(), before);
+  assert.equal(plugin.lines.filter(line => line.startsWith('wakes go on')).length, 1);
+  await until(() => agents.every(id => paseo.accepted.some(item => item.agent === id)), 'wakes after the repair, without a restart or a new message');
 });
 
 test('connect refuses before exchanging a one-use invitation until the launcher is repaired', async t => {
