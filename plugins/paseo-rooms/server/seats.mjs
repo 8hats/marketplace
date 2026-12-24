@@ -1,7 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile } from './files.mjs';
-import { confirmOnReceipt, inToolCall } from './receipts.mjs';
+import { skipHistory } from './history.mjs';
+import { confirmOnReceipt, confirmReads, inToolCall } from './receipts.mjs';
 import { isRenewal, renewOnlyAfterPoll, restoreWatchedSeat } from './renewal.mjs';
 import { seatDirectory } from './storage.mjs';
 
@@ -25,7 +26,7 @@ function checkLease(filename) {
  * hold another credential, for example when `rooms connect` used a link but could not save the binding.
  * The connector would list it, and connect to it by id or room name.
  */
-function boundStore(ConnectionStore, directory, connectionId) {
+function boundStore(ConnectionStore, root, agentId, connectionId) {
   return new class extends ConnectionStore {
     // The connector finds every record and lease through this method.
     file(id) {
@@ -35,7 +36,8 @@ function boundStore(ConnectionStore, directory, connectionId) {
     async list() {
       try { return [await this.load(connectionId)]; } catch (error) { if (error.code === 'connection_not_found') return []; throw error; }
     }
-  }(directory);
+    // The other seats lie beside this one, and the connector must send nothing from there either.
+  }(seatDirectory(root, agentId), { protectedRoots: [root] });
 }
 
 /**
@@ -54,11 +56,12 @@ export class Seats {
 
   /**
    * @param onEvent receives `{ agentId, connectionId, event }` for each connector hint.
+   * @param onHistory receives `{ agentId, connectionId, seq }` when events up to `seq` count as delivered.
    * @param retryMs first and longest pause between attempts to open a seat.
    * @param stopMs longest wait for requests in flight when stopping. Paseo sends SIGTERM after 2000.
    */
-  constructor({ root, connector, onEvent = () => {}, log = () => {}, fetchFn = fetch, retryMs = [1000, 60000], stopMs = 1500 }) {
-    Object.assign(this, { root, connector, onEvent, log, fetchFn, retryMs, stopMs });
+  constructor({ root, connector, onEvent = () => {}, onHistory = () => {}, log = () => {}, fetchFn = fetch, retryMs = [1000, 60000], stopMs = 1500 }) {
+    Object.assign(this, { root, connector, onEvent, onHistory, log, fetchFn, retryMs, stopMs });
   }
 
   /** Opens a saved connection. Returns at once; the seat keeps trying until it opens or stops. */
@@ -78,6 +81,8 @@ export class Seats {
   }
 
   list() { return [...this.#seats.values()]; }
+  /** Whether the bytes hold the credential of an open connection, for example in a copy of its record. */
+  holdsCredential(bytes) { return this.list().some(seat => seat.client?.row && bytes.includes(seat.client.row.credential)); }
   get stopping() { return this.#stopping.signal.aborted; }
 
   /** Ends one seat and releases its lease. A tool call in progress is finished first. */
@@ -88,7 +93,7 @@ export class Seats {
     seat.closed ??= (async () => {
       await seat.ready;
       await seat.calls;
-      await seat.runtime?.shutdown();
+      await this.#shutdown(seat);
       // It may have been opened again meanwhile.
       if (this.#seats.get(key) === seat) this.#seats.delete(key);
     })();
@@ -106,11 +111,20 @@ export class Seats {
     const closed = Promise.all([...closing].map(async seat => {
       await seat.ready;
       await seat.calls;
-      try { await seat.runtime?.shutdown(); } catch (error) { this.#report(seat, 'could not release its lease', error); }
+      try { await this.#shutdown(seat); } catch (error) { this.#report(seat, 'could not release its lease', error); }
       closing.delete(seat);
     })).then(() => done.abort());
     await Promise.race([closed, delay(this.stopMs, undefined, { signal: done.signal }).catch(() => {})]);
     for (const seat of closing) this.#report(seat, seat.client?.row?.rotation_pending ? 'stopped during a credential renewal, the next start checks it' : 'stopped before its last request was answered');
+  }
+
+  /**
+   * The connector forgets its inbox here, so confirmations on the way end first. Else the room has them, but the next
+   * start does not know it. One without an answer must not keep the lease, so it gets only half of the time.
+   */
+  async #shutdown(seat) {
+    await Promise.race([seat.client?.flushReads(), delay(this.stopMs / 2, undefined, { ref: false })]);
+    await seat.runtime?.shutdown();
   }
 
   #report(seat, text, error) {
@@ -150,7 +164,7 @@ export class Seats {
     const { CentralClient, ConnectionStore, createRuntime } = this.connector;
     const handlers = new Map();
     const client = new CentralClient({
-      store: boundStore(ConnectionStore, seatDirectory(this.root, seat.agentId), seat.connectionId),
+      store: boundStore(ConnectionStore, this.root, seat.agentId, seat.connectionId),
       // null, not undefined: the saved connection names its own server, never AC_COWORK_URL.
       origin: null,
       fetchFn: (url, init) => this.#fetch(seat, url, init),
@@ -161,9 +175,13 @@ export class Seats {
     });
     checkLease(`${client.store.file(seat.connectionId)}.lease`);
     renewOnlyAfterPoll(client);
+    confirmReads(client);
     confirmOnReceipt(client);
     // createRuntime restores "the only watched connection" or AC_COWORK_CONNECTION_ID. Name ours.
-    restoreWatchedSeat(client, seat.connectionId);
+    restoreWatchedSeat(client, seat.connectionId, () => skipHistory(client, seat.connectionId, {
+      onHistory: seq => this.onHistory({ agentId: seat.agentId, connectionId: seat.connectionId, seq }),
+      log: text => this.#report(seat, text),
+    }));
     const runtime = await createRuntime({
       client,
       injectedServer: {

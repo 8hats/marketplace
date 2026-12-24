@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -31,23 +31,33 @@ export class FakeRoom {
   acknowledged = [];
   /** Files that agents uploaded. */
   files = [];
+  /** While true, the room does not tell its state, so that nobody knows which heartbeat is the current one. */
+  failSession = false;
   /** Runs before a confirmation is accepted, with the agent. Delay it to test a slow one. */
   onAcknowledge = async () => {};
   /** How many of the next confirmations fail. */
   failAcknowledge = 0;
   /** Ids of messages that cannot be read now, as when the service is overloaded. */
   unreadable = new Set();
-  /** Ids of messages that were deleted, so that nobody can read them. */
+  /** Ids of messages and commands that were deleted, so that nobody can read them. */
   gone = new Set();
   #texts = new Map();
-  #authors = new Map();
+  #senders = new Map();
+  /** The length of what a command returns. */
+  commandSize = 10;
+  /** Whether commands answer before their result is ready, so that only the event leads to it. */
+  commandsPending = false;
   #operations = new Map();
+  #commands = new Map();
   #agents = new Map();
   #invitations = new Map();
   #events = [];
+  /** Every event of the room, also those that only one agent may see. */
+  get events() { return this.#events; }
 
-  constructor({ origin = 'https://room.invalid', pollMs = 20, heartbeatSessionHangs = false } = {}) {
-    Object.assign(this, { origin, pollMs, heartbeatSessionHangs });
+  /** @param joinEvents whether an agent's join is an event, as in the room service. Off, events count from the first post. */
+  constructor({ origin = 'https://room.invalid', pollMs = 20, heartbeatSessionHangs = false, joinEvents = false } = {}) {
+    Object.assign(this, { origin, pollMs, heartbeatSessionHangs, joinEvents });
   }
 
   invite() {
@@ -58,12 +68,13 @@ export class FakeRoom {
 
   /**
    * Posts a message as another participant and returns its id. As in the room service, every agent gets
-   * the event, also the author. `resource` can be `attachment`, for a file.
+   * the event, also the author. `resource` can be `attachment`, for a file. `senders` are all fields of the message
+   * that name people, instead of `author` alone.
    */
-  post(kind = 'postMessage', text = 'Hello', { author = { id: 'person-1', name: 'Person' }, resource = 'message' } = {}) {
+  post(kind = 'postMessage', text = 'Hello', { author = { id: 'person-1', name: 'Person' }, senders = { author }, resource = 'message' } = {}) {
     const seq = this.#events.length + 1, id = randomUUID();
     this.#texts.set(id, text);
-    this.#authors.set(id, author);
+    this.#senders.set(id, senders);
     this.#events.push({ seq, event_id: randomUUID(), kind, resource: { kind: resource, id }, at: new Date().toISOString() });
     return id;
   }
@@ -96,11 +107,13 @@ export class FakeRoom {
     if (route === '/exchange') {
       const { token, display_name } = JSON.parse(body);
       if (!this.#invitations.delete(token)) return this.#error(403, 'invalid_invitation');
-      const credential = secret();
+      const credential = secret(), membership_id = randomUUID();
       this.#agents.set(credential, display_name);
+      // As in the room service, joining is an event too, which only the agent and its owner get.
+      if (this.joinEvents) this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: membership_id }, at: new Date().toISOString(), only: display_name });
       this.requests.push({ at: Date.now(), method, route, agent: display_name });
       await this.onExchanged();
-      return this.#data({ credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 20 * 864e5).toISOString(), room_id: 'room-1', room_name: 'Fake room', agent_id: randomUUID(), membership_id: randomUUID(), display_name }, 201);
+      return this.#data({ credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 20 * 864e5).toISOString(), room_id: 'room-1', room_name: 'Fake room', agent_id: randomUUID(), membership_id, display_name }, 201);
     }
     const held = String(headers.authorization ?? '').replace('Bearer ', ''), agent = this.#agents.get(held);
     if (!agent) { this.refused++; return this.#error(401, 'unauthenticated'); }
@@ -109,13 +122,14 @@ export class FakeRoom {
     this.requests.push({ at: Date.now(), method, route, agent, ...(route === '/events' ? { after, waitMs } : {}) });
     if (route === '/session') {
       if (this.heartbeatSessionHangs) await delay(60000, undefined, { signal, ref: false });
+      if (this.failSession) return this.#error(503, 'central_unavailable');
       const current_id = this.#events.findLast(event => event.kind === 'roomHeartbeatNotice')?.resource.id ?? null;
       return this.#data({ room: { id: 'room-1', title: 'Fake room', status: 'in_progress', discussion: 'open', heartbeat: { current_id } } });
     }
     if (route === '/events') {
       await delay(Math.min(waitMs, this.pollMs), undefined, { signal });
-      const events = this.#events.filter(event => event.seq > after);
-      return this.#data({ events, cursor: events.at(-1)?.seq ?? after, has_more: false });
+      const page = this.#events.filter(event => event.seq > after).slice(0, Number(searchParams.get('limit') ?? 50)), cursor = page.at(-1)?.seq ?? after;
+      return this.#data({ events: page.filter(event => !event.only || event.only === agent).map(({ only, ...event }) => event), cursor, has_more: cursor < this.lastSeq });
     }
     if (route === '/credentials/rotate' && method === 'POST') {
       return this.#data(await this.onRenewal(() => {
@@ -145,20 +159,43 @@ export class FakeRoom {
         return this.#operations.get(key);
       }, agent));
     }
+    if (route === '/messages' && method === 'GET') {
+      // As in the room service: messages and files only, the newest page first, each page in the order of time.
+      const limit = Number(searchParams.get('limit') ?? 80), before = Number(searchParams.get('cursor') ?? Infinity);
+      if (Number.isNaN(before)) return this.#error(400, 'invalid_request');
+      const all = this.#events.filter(event => ['message', 'attachment'].includes(event.resource.kind) && event.seq < before), page = all.slice(-limit);
+      return this.#data({ items: page.map(event => ({ id: event.resource.id, ...this.#senders.get(event.resource.id), text: this.#texts.get(event.resource.id), at: event.at })), ...(all.length > limit ? { next_cursor: String(page[0].seq) } : {}) });
+    }
+    if (route === '/commands' && method === 'POST') {
+      // As in the room service: each command, also a read, is an event for the agent that sent it.
+      const { command, arguments: input } = JSON.parse(body), id = randomUUID();
+      const answer = { command_id: id, state: 'completed', result: { status: command === 'consumer.ac.read' ? 'ok' : 'committed', data: { input, text: 'x'.repeat(this.commandSize) } } };
+      this.#commands.set(id, { agent, answer });
+      this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'commandResult', resource: { kind: 'command', id }, at: new Date().toISOString(), only: agent });
+      return this.#data(this.commandsPending ? { command_id: id, state: 'pending', result: { status: 'pending', request_wire_id: id } } : answer);
+    }
+    if (route.startsWith('/commands/') && method === 'GET') {
+      const id = route.split('/').at(-1), command = this.#commands.get(id);
+      return command?.agent === agent && !this.gone.has(id) ? this.#data(command.answer) : this.#error(404, 'not_found');
+    }
+    if (route === '/files' && method === 'GET') {
+      // As in the room service: the oldest first, at most 100.
+      const all = this.#events.filter(event => event.resource.kind === 'attachment'), files = all.filter(event => event.seq > after).slice(0, 100), cursor = files.at(-1)?.seq ?? after;
+      return this.#data({ files: files.map(({ resource: { id } }) => ({ id, ...this.#senders.get(id), attachment: { filename: this.#texts.get(id), mime: 'text/plain', size: 1, hash: 'x' } })), cursor, has_more: cursor < (all.at(-1)?.seq ?? 0) });
+    }
     if (route === '/files' && method === 'POST') {
       const id = randomUUID();
-      this.files.push({ agent, name: decodeURIComponent(headers['x-file-name']), mime: headers['content-type'], bytes: Buffer.from(body) });
+      this.files.push({ id, agent, name: decodeURIComponent(headers['x-file-name']), mime: headers['content-type'], bytes: Buffer.from(body) });
       return this.#data({ id }, 201);
     }
-    if (route === '/files') {
-      const shared = this.#events.filter(event => event.resource.kind === 'attachment').map(({ resource: { id } }) => ({ id, author: this.#authors.get(id), attachment: { filename: 'file.txt', mime: 'text/plain', size: 1, hash: '0'.repeat(64) } }));
-      return this.#data({ files: shared, has_more: false });
-    }
+    const file = this.files.find(item => route === `/files/${item.id}`);
+    if (file && searchParams.has('content')) return { status: 200, body: file.bytes };
+    if (file) return this.#data({ id: file.id, author: { id: 'agent', name: file.agent }, attachment: { filename: file.name, mime: file.mime, size: file.bytes.length, hash: createHash('sha256').update(file.bytes).digest('hex') } });
     const message = /^\/(?:messages|files)\/(.+)$/.exec(route)?.[1];
     if (message) await this.onRead();
     if (this.unreadable.has(message)) return this.#error(503, 'central_unavailable');
     if (this.gone.has(message)) return this.#error(404, 'not_found');
-    if (message && this.#texts.has(message)) return this.#data({ id: message, author: this.#authors.get(message), text: this.#texts.get(message), at: new Date().toISOString() });
+    if (message && this.#texts.has(message)) return this.#data({ id: message, ...this.#senders.get(message), text: this.#texts.get(message), at: this.#events.find(event => event.resource.id === message).at });
     return this.#error(404, 'not_found');
   }
 

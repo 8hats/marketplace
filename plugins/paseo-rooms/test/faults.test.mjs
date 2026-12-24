@@ -594,6 +594,9 @@ for (const viaCli of [false, true]) test(`a turn that ended while no plugin ran 
   room.post();
   await sent(paseo, 1);
   await settled(root);
+  // The others too: a wake to one of them after the restart would come with a hook.
+  await until(() => new Set(paseo.accepted.map(item => item.agent)).size === 3, 'the wakes of all agents');
+  await until(() => Object.values(JSON.parse(readFileSync(path.join(root, 'bindings.json'), 'utf8')).agents).every(({ connections }) => !connections[0].wake?.text), 'the accepted wakes');
   await plugin.cleanup();
   paseo.agent(a).status = 'closed';
   const since = Date.now();

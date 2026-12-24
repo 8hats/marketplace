@@ -30,7 +30,8 @@ export function start(t, root, room, { openMs, settleMs = 10, wakeOptions, ...op
   }
   const contribute = createPlugin({
     connectorSource, shimSource, commandSource,
-    env: { AC_COWORK_URL: room.origin, PASEO_ROOMS_HOME: root, PASEO_HOME: paseoHome(root), [ROOT_OVERRIDE]: incidents(root), ...options.env }, log: line => lines.push(line), exit: code => exits.push(code),
+    // A share folder that does not exist, never the one in the real home folder.
+    env: { AC_COWORK_URL: room.origin, AC_COWORK_SHARE_DIR: path.join(path.dirname(root), 'share'), PASEO_ROOMS_HOME: root, PASEO_HOME: paseoHome(root), [ROOT_OVERRIDE]: incidents(root), ...options.env }, log: line => lines.push(line), exit: code => exits.push(code),
     seatOptions: { fetchFn: room.fetchFn, retryMs: [10, 20], onEvent: event => { events.push(event); }, ...options },
     callOptions: openMs ? { openMs } : {}, roomsOptions: { settleMs },
     wakeOptions: { settleMs: 20, retryMs: [20, 50], ...wakeOptions },
@@ -210,7 +211,8 @@ export function runRooms(root, args, input = '') {
     child.stdin.end(input);
   });
 }
-export const allPoll = (room, names, since = Date.now()) => until(() => names.every(name => (room.polls(since)[name] ?? 0) >= 2), `polls from ${names}`);
+/** The second poll shows that the first was answered. The look for the join does not wait for events and is no poll. */
+export const allPoll = (room, names, since = Date.now()) => until(() => names.every(name => room.requests.filter(request => request.agent === name && request.waitMs > 0 && request.at >= since).length >= 2), `polls from ${names}`);
 
 export async function setup(t, options) {
   const root = scratch(t), room = new FakeRoom(options), ids = {};

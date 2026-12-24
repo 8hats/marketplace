@@ -108,11 +108,13 @@ for (const hook of [false, true]) {
       run();
       if (hook) await tick(paseo);
       await until(() => saved(root).wake?.text === null || saved(root).wake === null, 'the settled wake');
+      // Nobody has read the message. If that turn came while no plugin ran, it gets one more wake.
+      const expected = what === 'arrived' ? 2 : 1;
+      await woken(paseo, expected);
       await quiet();
       const same = to(paseo).filter(item => item.id === wake.id || item.text.includes(wake.id));
       assert.equal(same.length, 1, 'the same wake');
-      // Nobody has read the message. If that turn came while no plugin ran, it gets one more wake.
-      assert.equal(to(paseo).length, what === 'arrived' ? 2 : 1);
+      assert.equal(to(paseo).length, expected);
       assert.equal(saved(root).wakes, to(paseo).length);
     });
   }

@@ -11,7 +11,7 @@ files by path and records its own faults. It is not listed in the marketplace.
 Needs Paseo 0.21.4 or newer. Plugins run unsandboxed on the daemon host. Do not mark this plugin as
 required: a required plugin that fails stops the daemon.
 
-To install a release, check it, and roll it back, follow [INSTALL.md](INSTALL.md).
+To build and install a release, update it, and roll it back, follow [INSTALL.md](INSTALL.md).
 
 ## The `rooms` command
 
@@ -42,7 +42,9 @@ plugin writes the link to no file and no log.
   agent is idle. A running turn is not interrupted: the agent is reopened when no turn follows. The
   same holds for work that the agent runs in the background, as far as its provider reports it.
 - Paseo cannot check and reopen in one step. A turn that starts in the moment between is interrupted.
-- A closed agent is not started. It gets its tools when it opens.
+- Open a closed agent before you connect it, for example with any message. Paseo 0.21.4 reports a closed agent as one
+  without MCP support, so `connect` refuses it (`tools_not_supported`) and does not use the link.
+- A new connection starts with what comes after the agent joined; see "History".
 
 **status** shows each connected agent, whether its connection works, its unread events, how many wakes it
 got, and what the agent still waits for before it has its tools. It also shows what keeps messages from reaching
@@ -169,7 +171,7 @@ does not support MCP servers opens without it.
   then answered by the new plugin process. After that the tool returns `plugin_unavailable`.
 - Agents get the connector's tools except `wait_for_room_event`, which would keep a model waiting,
   and `enter_room`, a second way into a room.
-- `ac_send_file` with `path` sends only what the agent itself may read; see "Sending a file by path".
+- An agent of any provider sends a file from the share folder and saves one to disk with a command; see "Files on disk".
 - An agent sees and can open only the connection in `bindings.json`, also if its seat folder holds
   another credential. Any other id returns `connection_not_bound`. An agent cannot use an invitation
   link (`use_rooms_connect`): the owner does that with the `rooms` command.
@@ -178,24 +180,100 @@ does not support MCP servers opens without it.
   not the token. The token prevents mix-ups between agents. It does not protect against other programs
   of the same user, which can read the file.
 
-### Sending a file by path
+### Files on disk
 
-The plugin opens no file for an agent: it refuses `path` (`path_not_supported`). The shim replaces the
-path with the file's bytes. It does not open the path itself either, because providers start MCP servers
-outside the agent's sandbox.
+An agent sends files from one folder, the **share folder**: `cowork-share` in the home folder of the daemon's user, or
+the folder in `AC_COWORK_SHARE_DIR` in the daemon's environment. The owner puts there what may be sent. The connector by
+itself asks about any other file; here nobody can be asked, so it is refused (`file_outside_share_folder`).
+
+An agent also sends only what its own command line can read. So it sends and saves files with a command that it runs in
+its own shell, the same for every provider:
+
+```sh
+node <shim> <grant.json> send <file> ['<other arguments of ac_send_file, as JSON>']
+node <shim> <grant.json> save <wire id> <new file>
+```
+
+The command is the shim itself. The agent finds it with the real paths in the descriptions of `ac_send_file` and
+`ac_files`, in the answer that refuses a `path`, and as `save_command` in the answers of `ac_files`. It prints one
+line of JSON with the size and the sha256, or with `error`, and then its exit code is 1.
+
+The instructions of the server also name the command, but Codex shows its model only their first 250 characters or so,
+and Codex and Claude Code show the description of a tool only when the model looks for it. So the instructions begin
+with where to look.
+
+- The command opens the file with the rights of the agent's shell, passes the bytes to the plugin and makes the
+  same tool call as `ac_send_file` or `ac_files`. The plugin opens no path for an agent.
+- The shim has the checks of the connector 2.4.0, also inside the sandbox of Codex. A link counts as the file it leads
+  to, and a hard link is refused (`file_has_other_names`). The shim opens the file first, looks twice at where it is,
+  and sends what it opened, so a file, a folder or a link that is swapped meanwhile does not bring another file in. On
+  Linux it asks the kernel for the path of the open file. macOS and Windows have no such answer, so there somebody who
+  renames folders and renames them back between two looks, both times, is not noticed; the connector has the same gap.
+- The default folder is made at the first `send`, private (mode 0700). It must be a real folder of this user that nobody
+  else can change. A folder that holds the home folder or saved connections, or lies inside saved connections, is
+  refused (`share_folder_refused`), and so is one in `AC_COWORK_SHARE_DIR` that does not exist.
+- The daemon tells the shim which folder it is, so a setting in the agent's own shell changes nothing.
+- The rule is about files that the shim reads. Bytes that an agent passes as `data_base64` have no path, so nothing can
+  tell where they come from; the same is true for a message. An agent with a shell can also copy a file into the
+  folder. This prevents mistakes and does not replace the agent's sandbox and approvals.
+- Nothing is sent from the storage folder of this plugin and from the folders where the plugin and the connector keep
+  their connections without settings, and nothing is saved there (`file_path_refused`). This holds for `path` on Codex
+  too. The shim compares the folders and the opened file, not the names, so links and `..` make no difference.
+- The plugin also sends no bytes that contain the credential of an open connection, wherever they come from
+  (`file_contains_credential`). It does not recognise the credential of a paused connection in a copy, nor one that
+  the agent encoded in another way: this prevents mistakes, not an agent with full access that means to do it.
+- `send` takes a regular file of at most 2 MiB. `save` writes only a new file: it replaces none and follows no link, and
+  the file has its name only when it is complete.
+- If the agent does not get the printed line, the same command again returns the first answer and sends nothing twice;
+  see "Lost answers". A killed `save` can leave a hidden `.paseo-rooms-….part` file.
+- **A sandbox** that closes the way to `plugin.sock` stops the command at once (`sandbox_blocks_plugin`), and nothing
+  is sent or saved. The answer says what is left: for a small file of the share folder `data_base64`, on Codex `ac_send_file` with
+  `path`, and otherwise the owner. A sandbox that hides the plugin's folder gives `unknown_agent`.
+- A provider that asks before it runs commands asks for this one too.
+
+`ac_send_file` with `path` works only where the provider tells what the agent may read. Otherwise it returns
+`path_not_supported` with the command. The shim must not open the path itself, because providers start MCP servers
+outside the agent's sandbox. The plugin refuses `path` too.
 
 - **Codex** adds the agent's current sandbox to each call. The shim reads the file with a small program
   inside that sandbox (`codex sandbox`), with only `PATH` in its environment. A forbidden or missing
   file returns `file_not_readable`, and a sandbox that does not start returns `sandbox_unavailable`.
-  The limit is exactly that of the Codex sandbox, which checks paths and not files: a hard link in an
-  allowed folder to a forbidden file can be sent, as the agent's own shell can read it.
+  The share folder holds here too, so a file is sent only if both allow it.
 - The shim believes this only for an agent that Paseo opened with the provider `codex`, and runs only
   the program that started the shim itself. It finds that program in `/proc`, so on macOS `path` returns
-  `sandbox_unavailable`.
-- **Other providers**, Claude Code among them, do not report their sandbox. `path` then returns
-  `path_not_supported`, and the agent has to pass `data_base64` and `filename`.
+  `sandbox_unavailable`, with the command.
 
-The path must be absolute, and the file a regular one of at most 2 MiB.
+The `path` must be absolute.
+
+### History
+
+What was in the room before the agent joined counts as delivered: `ac_messages` and `ac_files` do not list
+it, and it wakes nobody. The room writes an event when it accepts the invitation link. The plugin looks for that event
+once, before it opens the connection for the first time, and starts right after it. If the room cannot be reached or
+the plugin ends meanwhile, nothing changes and it looks again. If a room has no such event, nothing tells what is
+new: the agent gets everything, and the log says `found no join event`.
+
+- The agent reads the history with `ac_read` (`kind: "history"`): the oldest first, 20 entries per call, further
+  with `next_cursor` as `cursor`. When something new appears in the room between two calls, the room refuses the
+  cursor (`Invalid or stale cursor`), and the agent has to start again.
+- With `order: "newest"` it reads from the newest entry back: messages and files, but no other events of the room, 20
+  per call, each page in the order of time. `next_cursor`, passed with the same `order`, gives the page before, also
+  after something new appeared. This takes nothing from the unread messages. The plugin asks the room service for this
+  list itself; the connector is unchanged.
+- The room also writes an event for each command of the agent, with all that it returned. `ac_messages` gives these
+  results only when no message or other news is left, so that a message does not wait behind them. The result of
+  a read, for example a page of `ac_read`, that the agent got as the tool's answer, the plugin confirms to the room by
+  itself, so it does not count as unread. If that answer was lost, the result stays unread and `ac_messages` returns it.
+- `ac_messages` can start later than the oldest unread message: with `after_wire_id`, the last message that the agent
+  has seen, or with `since`, an ISO time with a time zone. It returns the unread ones after that point, the oldest first, then the repeats after it.
+  What is older stays unread and is not confirmed: `skipped` counts it, `remaining` counts only what comes after the
+  point, and a call without a starting point returns it. An id that the room does not know is refused as
+  `unknown_message`. Neither brings back what the agent has already received; that is what `ac_read` is for.
+  A seat with 5000 unread events takes in no new ones, so what is always skipped has to be read some day.
+- A file from the history opens with `ac_files` and its id in `open_wire_id`, or is saved with the command (see "Files on disk").
+- The same happens once to a connection made by a build that still loaded the history: what is older than the join
+  is dropped from the unread messages, the files and the repeats, and what came after it and is still unread is
+  announced again. The log says `starts after its join`.
 
 ### Handover
 
@@ -205,8 +283,8 @@ agent gets it and before the room hears that it was received. The id is removed 
 and the timeline of that very turn shows the message's text in an answer of `ac_messages`. Files, command
 results and the agent's own messages are not tracked.
 
-- In a later turn, or after a restart of the plugin, `ac_messages` first returns the messages that are still
-  listed, read from the room again and marked `"repeat": true`. They may have been seen before, so the agent
+- In a later turn, or after a restart of the plugin, `ac_messages` returns the messages that are still
+  listed after the new ones, read from the room again and marked `"repeat": true`. They may have been seen before, so the agent
   must not act on them twice; the answer's `note` says so. If no such turn comes by itself, the reminder starts one
   (see "Wakes").
 - After three completed turns that had the message and did not prove it, it is not repeated any more. It stays
@@ -269,8 +347,10 @@ in one step and returns the new one once, so an answer that is never saved costs
   still works. If it does, the seat opens and renews again.
 - If it does not, the log says that the seat needs a new invitation. This happens when the renewal took
   effect but its answer did not arrive before the process ended. The plugin cannot prevent it.
-- If a renewal fails while the plugin runs, the seat stops polling until the next start, which makes
-  the same check.
+- If a renewal fails while the plugin runs, the connector makes the same check at once. If the old credential
+  still works, the seat goes on, and the plugin waits before the next renewal: one second at first, then twice
+  as long each time, at most five minutes, and shorter again just before the credential expires. The seat polls
+  meanwhile.
 
 ## Incident files
 
@@ -342,16 +422,20 @@ repository, build it there and run `npm run vendor-connector`. A build of anothe
 ```sh
 npm test
 PASEO_BIN=/path/to/paseo npm run check:daemon
+PASEO_BIN=/path/to/paseo npm run check:files
 PASEO_BIN=/path/to/paseo npm run check:handover
 PASEO_BIN=/path/to/paseo npm run check:rooms
 PASEO_BIN=/path/to/paseo npm run check:wakes
 PASEO_BIN=/path/to/paseo npm run check:release
 ```
 
-The last four start a throwaway daemon with its own home, port and storage and a fake room on
+All but `npm test` start a throwaway daemon with its own home, port and storage and a fake room on
 localhost, and delete them at the end. `check:daemon` checks restarts, kills, interrupted renewals and
-an open shim. `check:handover` cancels turns and kills the plugin and the daemon after a message was
+an open shim. `check:files` has real Claude, Codex and OpenCode agents, with a stand-in for the model and no login, send
+and save a file of 2 MiB with the command, and checks that agents in a sandbox get the refusal that says what to do
+instead. It runs on Linux and needs those three programs in the `PATH`. Antigravity needs a login, so it is not part of this. `check:handover` cancels turns and kills the plugin and the daemon after a message was
 read, and checks that one reminder brings it again. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
 searches the process list, the logs and every file for the links. `check:wakes` counts the wakes of a busy
 agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
-of the daemon. All need `node` 22.18 or newer; the last four also need `openssl`.
+of the daemon. `check:release` builds a release bundle, installs it as `INSTALL.md` says, rolls it back and installs it
+again. All need `node` 22.18 or newer; those with a daemon also need `openssl`.
