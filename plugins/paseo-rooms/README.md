@@ -20,8 +20,9 @@ Package producers pass `--cabinet` to `scripts/package-release.mjs` and check fo
 Only `https://app.agentscoworking.com` is allowed. A different `AC_COWORK_URL` blocks startup.
 Saved connections to other servers stay closed. Redirects are refused.
 
-Cabinet prefers the Node executable running the plugin and the CLI beside the Paseo server.
-It supports a user installation and Desktop in `/opt/Paseo` (Electron in Node mode).
+Cabinet prefers the Node executable running the plugin and the CLI of that Paseo installation.
+The server can be beside the CLI package or nested inside it. Desktop in `/opt/Paseo` or
+unpacked under your home folder uses its own Electron in Node mode to read `app.asar`.
 The fallback locations under `/usr` and `/usr/local` are `bin/node` and
 `lib/node_modules/@getpaseo/cli/bin/paseo`. Neither `PATH` nor `PASEO_CLI` selects a program.
 If the CLI is unavailable, wakes wait for Paseo's first API hook. Reading a file by path through
@@ -29,11 +30,17 @@ the Codex sandbox requires a matching native `bin/codex` under one of the system
 Otherwise use the absolute file command shown by the tool.
 
 Keep programs and storage outside repositories and free of links. Only root or the current user
-may own the running installation and its parents. Cabinet accepts group write access there and
-on `~/.local` only if local account records prove the user's primary group is private.
-If that check fails, the error names the folder and gives a command such as
-`chmod g-w -- "$HOME/.local"`. Check whether others need write access before changing it.
-Rooms storage itself must stay private (mode 0700).
+may own the running installation and its parents. Cabinet refuses group write access even for a
+one-person group. On Linux the group bits can also grant write access through an ACL.
+The error names the affected path and gives a command such as `chmod g-w -- "$HOME/.local"`.
+Check whether others need write access before applying it, then reload the plugin.
+A shared parent of the storage folder prevents startup. Rooms storage itself must stay private
+(mode 0700).
+
+If storage is safe but no interpreter passes, saved rooms keep polling and Paseo API hooks
+still work. No new room tools or executable command are installed. The plugin logs and the
+authenticated owner socket's `status` response give the first failure. Fix that path and
+reload the plugin before running the command directly.
 
 ## The `rooms` command
 
