@@ -194,11 +194,11 @@ test('files systemd still permits a private primary group, never another member'
 test('an ACL or an unreadable ACL blocks the exception on files and parents', () => {
   for (const target of [node, prefix + cli, prefix, local]) {
     const { options } = host();
+    let blocked;
+    options.aclFree = paths => !paths.includes(blocked);
     const programs = cabinetPrograms(options);
-    options.aclFree = paths => !paths.includes(target);
-    const changed = cabinetPrograms(options);
-    assert.ok(!changed.node || !changed.script, target);
-    assert.ok(programs.script);
+    blocked = target;
+    assert.throws(() => programs.checkCli(), /chmod g-w/, target);
   }
   const { options } = host();
   options.aclFree = () => { throw new Error('unreadable'); };
@@ -210,7 +210,7 @@ test('real Linux access ACL on a private-group directory prevents reuse', async 
   const { chmodSync } = await import('node:fs');
   const { userInfo } = await import('node:os');
   const root = scratch(t, true), account = { ...userInfo(), homedir: root }, folder = root + '/.local';
-  mkdirSync(folder, { recursive: true });
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
   chmodSync(folder, 0o775);
   const own = account.username + ':x:';
   const io = { ...fs, readFileSync(file, encoding) {
