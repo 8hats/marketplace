@@ -52,7 +52,8 @@ test('Cabinet never claims an unbound ordinary installation, even with saved sea
   await saveSeat({ root: a.storage, room, agentId: 'agent-a' });
   room.requests.length = 0;
   const before = snapshot(home);
-  assert.throws(() => launch(a), error => error.code === 'storage_unbound' && /paseo-rooms\.py activate/.test(error.message));
+  assert.throws(() => launch(a), error => error.code === 'storage_unbound' &&
+    error.message.includes('Run ~/.8hats-packages/paseo-rooms/bin/paseo-rooms.py activate for this daemon.'));
   assert.deepEqual(snapshot(home), before);
   assert.equal(room.requests.length, 0);
   bind(home, a);

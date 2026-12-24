@@ -126,7 +126,18 @@ test('a running agent rechecks the index and its own share before reading any fi
   assert.equal((await send(settings, file, home)).error?.code, 'share_folder_refused');
   writeRecord(grant, original);
   fs.writeFileSync(indexFile(home), '{');
-  assert.equal((await send(settings, file, home)).error?.code, 'share_folder_refused');
+  const damaged = await send(settings, file, home);
+  fs.unlinkSync(indexFile(home));
+  const missing = await shim.call('ac_send_file', { path: file }, {});
+  for (const { error } of [damaged, missing]) {
+    assert.equal(error?.code, 'unsafe_daemon_record');
+    assert.match(error.message, /paseo-rooms\.py activate/);
+    assert.match(error.message, /Nothing was sent/);
+    assert.doesNotMatch(error.message, /AC_COWORK_SHARE_DIR/);
+  }
+  for (const code of ['share_folder_refused', 'unsafe_daemon_record']) {
+    assert.equal(plugin.lines.filter(line => line.includes('code=' + code)).length, 1);
+  }
   assert.equal(fs.existsSync(home + '/opened'), false);
   assert.equal(room.files.length, 0);
   index(a, b);
@@ -153,7 +164,7 @@ test('the appearance of a new default share invalidates an open grant for the le
   fs.mkdirSync(home + '/.local/share/au-cowork-share', { recursive: true, mode: 0o700 });
   const file = a.share_folder + '/old.txt';
   fs.writeFileSync(file, 'synthetic data');
-  assert.equal((await send(settings, file, home)).error?.code, 'share_folder_refused');
+  assert.equal((await send(settings, file, home)).error?.code, 'storage_owner_mismatch');
   assert.equal(fs.existsSync(home + '/opened'), false);
   assert.equal(room.files.length, 0);
 });
