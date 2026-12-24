@@ -13,7 +13,7 @@ const foreignOrigin = () => failure('central_origin_mismatch', 'Cabinet supports
  * The connector recovers the lease of a dead process but does not check the nonce first, so it would
  * also discard a damaged lease. Refuse one here, before the connector sees it, and leave it in place.
  */
-function checkLease(filename) {
+export function checkLease(filename) {
   const malformed = () => failure('malformed_lease', `${filename} is not a valid lease. It was left unchanged.`);
   let lease;
   try {

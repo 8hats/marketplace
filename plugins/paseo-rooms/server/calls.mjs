@@ -92,8 +92,9 @@ export class Calls {
     }
   }
 
+  /** A connection on its way to another agent is no longer this one's to use. */
   #isBound(seat) {
-    return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId);
+    return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId && !connection.move?.to);
   }
 
   /**

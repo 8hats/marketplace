@@ -318,6 +318,16 @@ export class Handover {
     if (!saved) throw failure('list_not_saved', 'The list of given messages could not be saved.');
   }
 
+  /**
+   * The connection goes to another agent. What the old one was given without proof is given again, and the new one gets
+   * all its turns to prove it. What is no longer repeated stays so, and `problems` still names it.
+   */
+  moved(agentId, connectionId) {
+    if (!this.#load(agentId, connectionId).some(item => !isUnconfirmed(item) && (item.unproven > 0 || item.turn))) return;
+    const saved = this.#change(agentId, connectionId, list => { for (const item of list.values()) if (!isUnconfirmed(item)) { item.unproven = 0; delete item.turn; } });
+    if (!saved) throw failure('list_not_saved', 'The list of given messages could not be saved.');
+  }
+
   /** Gives the messages of a list from before the reminders a place in the order of events, so that they get theirs. */
   number(agentId, connectionId, seq) {
     if (this.#load(agentId, connectionId).some(item => item.seq === undefined)) this.#change(agentId, connectionId, list => { for (const item of list.values()) item.seq ??= seq; });
