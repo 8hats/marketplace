@@ -27,9 +27,12 @@ const waitMs = Number(process.env.PASEO_ROOMS_WAIT_MS ?? 30000);
 const maxLost = 3;
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
+// Replaced only in the Cabinet shim installed by the plugin.
+const cabinet = null;
+const node = cabinet?.node ?? process.execPath;
 const quoted = text => `'${text.replaceAll("'", "'\\''")}'`;
 /** What an agent types in its shell to run this file. In the desktop app Node is part of Electron. */
-const command = (...args) => [...(process.versions.electron ? ['ELECTRON_RUN_AS_NODE=1'] : []), ...[process.execPath, shimFile, grantFile].map(quoted), ...args].join(' ');
+const command = (...args) => [...(process.versions.electron ? ['ELECTRON_RUN_AS_NODE=1'] : []), ...[node, shimFile, grantFile].map(quoted), ...args].join(' ');
 // No angle brackets: Claude Code passes them to the model as `&lt;`, and a shell reads them as redirections.
 const sendCommand = command('send', 'FILE'), saveCommand = command('save', 'WIRE_ID', 'NEW_FILE');
 // Codex shows its model only about the first 250 characters, and the descriptions of tools only when it looks for them.
@@ -259,6 +262,7 @@ function notRead(reason, share) {
 function ownProvider(launcher) {
   try {
     const parent = realpathSync(`/proc/${process.ppid}/exe`);
+    if (cabinet && (launcher !== parent || !cabinet.codex.includes(parent))) return null;
     return realpathSync(launcher) === parent ? parent : null;
   } catch { return null; }
 }
@@ -279,12 +283,12 @@ async function readForAgent({ path: file, ...rest }, meta, signal) {
   const codex = ownProvider(launcher);
   if (!codex) throw refusal('sandbox_unavailable', `The sandbox program could not be confirmed as your provider. ${instead}`);
   // The agent may read the environment of the reader in /proc, so it holds nothing but this.
-  const env = Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
+  const env = cabinet ? { PATH: '/dev/null' } : Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
   // The exit code says little; without a complete answer the file counts as not read.
   // The share folder stays open here until the reader ends, so no other folder can get its identity.
   const folders = privateFolders(), share = shareFolder(fileChecks(fs, path, folders)), known = { real: share.real, dev: String(share.info.dev), ino: String(share.info.ino) };
   const output = await new Promise(resolve => {
-    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', process.execPath, '-e', reader, file, String(maxFileBytes), JSON.stringify(folders), JSON.stringify(known)];
+    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', node, '-e', reader, file, String(maxFileBytes), JSON.stringify(folders), JSON.stringify(known)];
     execFile(codex, args, { env, encoding: 'buffer', maxBuffer: maxFileBytes + 1024, timeout: 20000, killSignal: 'SIGKILL', signal }, (_error, stdout) => resolve(stdout ?? Buffer.alloc(0)));
   }).finally(() => closeShare(share));
   signal.throwIfAborted();

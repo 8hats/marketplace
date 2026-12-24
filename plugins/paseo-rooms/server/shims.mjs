@@ -48,11 +48,12 @@ function readGrant(root, agentId) {
  * The file also names the provider, because the shim believes only Codex about its sandbox, and the only folder
  * whose files an agent may send. It comes from the daemon, so that an agent does not choose it with its own shell.
  */
-export function shimSettings(root, shim, agentId, provider, share) {
+export function shimSettings(root, shim, agentId, provider, share, node) {
   const filename = path.join(shimDirectory(root, agentId, { create: true }), 'grant.json'), socket = socketFile(root), saved = readGrant(root, agentId);
   if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen) {
     writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share })}\n`);
   }
+  if (node) return { type: 'stdio', command: node, args: [shim, filename], env: { NODE_OPTIONS: '', NODE_PATH: '', PATH: '/dev/null' } };
   // In the desktop app Node is part of Electron, which runs a script only when told to.
   return { type: 'stdio', command: process.execPath, args: [shim, filename], env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {} };
 }

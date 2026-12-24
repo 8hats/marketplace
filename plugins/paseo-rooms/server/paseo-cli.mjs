@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { cabinetNode, cabinetPaseo } from './programs.mjs';
 import { failure } from './failure.mjs';
 import { writeFileAtomically } from './files.mjs';
 
@@ -35,7 +36,17 @@ export class PaseoCli {
   #stopping = new AbortController();
 
   /** @param entry a file of the daemon's own installation. Paseo runs each plugin from one. */
-  static find({ root, env = process.env, entry = process.argv[1], timeoutMs = 30000 }) {
+  static find({ root, env = process.env, entry = process.argv[1], timeoutMs = 30000, cabinet = false, log = () => {} }) {
+    if (cabinet) {
+      if (!env.PASEO_HOME) return null;
+      const script = cabinetPaseo(env.PASEO_CLI);
+      if (!script) {
+        log('paseo_cli_not_found: no safe system Paseo CLI was found. Wakes need the Paseo API.');
+        return null;
+      }
+      const command = [cabinetNode(), '--import', limit(timeoutMs), script];
+      return new PaseoCli({ root, env: { ...env, PATH: '/dev/null' }, command, timeoutMs });
+    }
     const command = findCommand(env, entry, timeoutMs);
     // Without a home the CLI would choose a daemon by itself, perhaps another one.
     return command && env.PASEO_HOME ? new PaseoCli({ root, env, command, timeoutMs }) : null;

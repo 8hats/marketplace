@@ -29,7 +29,11 @@ function explain(error, name) {
  * Writes the `rooms` command and the file that lets it reach this plugin process. The command finds
  * that file next to itself, so it needs no setting when the storage folder is not the usual one.
  */
-export function installCommand(root, source) {
+export function installCommand(root, source, node) {
+  if (node) {
+    if (!source.startsWith('#!/usr/bin/env node\n')) throw failure('invalid_command', 'Unknown rooms interpreter.');
+    source = '#!' + node + source.slice(source.indexOf('\n'));
+  }
   const directory = path.join(root, 'runtime'), command = path.join(directory, 'rooms.mjs'), token = randomBytes(32).toString('base64url');
   writeFileAtomically(command, source);
   chmodSync(command, 0o700);

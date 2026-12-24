@@ -4,6 +4,7 @@ import { codeOf, failure } from './failure.mjs';
 import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
 import { Handover } from './handover.mjs';
 import { Health } from './health.mjs';
+import { cabinetNode, cabinetShim, checkRuntime } from './programs.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
 import { hasLeft, Seats, usualServer } from './seats.mjs';
@@ -21,14 +22,16 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
     if (cabinet && env.AC_COWORK_URL && ![usualServer, usualServer + '/'].includes(env.AC_COWORK_URL)) {
       throw failure('central_origin_mismatch', 'Remove AC_COWORK_URL from the daemon environment. Cabinet supports only the declared room service.');
     }
+    const node = cabinet ? cabinetNode() : null;
     const root = storageRoot({ env });
+    if (cabinet) checkRuntime(root);
     socketFile(root);
     prepareStorage(root);
     const bindings = new Bindings(root);
-    const filename = installConnector(root, connectorSource), shim = installShim(root, shimSource);
+    const filename = installConnector(root, connectorSource), shim = installShim(root, cabinet ? cabinetShim(shimSource, node) : shimSource);
     const handover = new Handover({ root, bindings, log });
-    const rooms = new Rooms({ root, bindings, handover, log, token: installCommand(root, commandSource), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
-    const wakes = new Wakes({ bindings, handover, log, cli: PaseoCli.find({ root, env }), awaitsTools: agentId => rooms.awaitsTools(agentId),
+    const rooms = new Rooms({ root, bindings, handover, log, token: installCommand(root, commandSource, node), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
+    const wakes = new Wakes({ bindings, handover, log, cli: PaseoCli.find({ root, env, cabinet, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
       recoverTools: agentId => rooms.recoverTools(agentId), ...wakeOptions });
     let faults = null;
     rooms.onDisconnected = (agentId, connection) => { wakes.disconnected(agentId, connection); faults?.close(agentId); };
@@ -44,7 +47,7 @@ export function createPlugin({ cabinet = false, connectorSource, shimSource, com
       wakes.opened(request.agentId);
       if (!request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
-        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env));
+        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env), node);
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);
         return { ...request, mcpServers: { ...request.mcpServers, [SERVER_NAME]: settings } };
