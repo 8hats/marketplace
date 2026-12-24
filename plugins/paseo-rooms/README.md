@@ -61,7 +61,9 @@ Then use the absolute file command shown by the tool.
 
 Keep programs and storage outside repositories and free of links. That includes the home folder: the account
 entry must name its real path, because neither the plugin nor activation accepts a home folder behind a link
-(`linked_home_folder`), and no setting of Rooms changes that. Only root or the current user
+(`linked_home_folder`), and no setting of Rooms changes that.
+A version manager installed as a Git clone, as nvm often is, counts as a repository: use Node and Paseo installed as
+system packages, or a version manager installed without Git. Only root or the current user
 may own the running installation and its parents. Cabinet refuses group write access even for a
 one-person group. On Linux the group bits can also grant write access through an ACL.
 The error lists the affected paths together in one command, for example `chmod g-w -- "$HOME/.local"`.
