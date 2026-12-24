@@ -1,5 +1,6 @@
 // Proves on a real, throwaway Paseo daemon that `rooms connect` lets a busy agent finish its turn and
 // then gives it room tools, and that the invitation link is in no log, no file and no process list.
+// Then a connection moves to another agent with its unread messages, and its credentials are in no other file.
 // The agents run a stand-in provider without a model or a login (`test-support/acp-agent.mjs`). Usage:
 //   PASEO_BIN=/path/to/paseo node scripts/rooms-check.mjs [evidence.json]
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ThrowawayDaemon } from '../test-support/daemon.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { filesWith } from '../test-support/files-with.mjs';
-import { leases, until } from '../test-support/storage.mjs';
+import { leases, readRecord, until } from '../test-support/storage.mjs';
 
 const daemon = new ThrowawayDaemon(), { work, root, paseo } = daemon;
 const room = new FakeRoom({ pollMs: 300 });
@@ -155,6 +156,43 @@ try {
   await paseo('send', busy.id, 'post after the disconnect');
   assert.equal(room.posted.length, posted);
   step({ step: 'disconnected', disconnect: gone.text, agentsNextCall: events().findLast(item => item.event === 'posted').answer.code, status: (await rooms(['status'])).text });
+
+  // To another agent, from one that is still open and then from one that is archived.
+  const connectionOf = agent => JSON.parse(readFileSync(path.join(root, 'bindings.json'), 'utf8')).agents[agent]?.connections[0];
+  const credentialOf = agent => readRecord(root, agent, connectionOf(agent).connection_id).credential;
+  const startIdle = async name => {
+    release(name);
+    const agent = await startAgent(`hold ${name}`);
+    await until(async () => await statusOf(agent.id) === 'idle', 'the agent to be idle', 30000);
+    return agent;
+  };
+  const second = await startIdle('second-seat'), third = await startIdle('third-seat'), credentials = [credentialOf(idle.id)];
+  const toSecond = await rooms(['move', idle.id, second.id]);
+  assert.equal(toSecond.code, 0, toSecond.text);
+  assert.match(toSecond.text, /has been reopened and has its room tools/);
+  assert.equal(connectionOf(idle.id), undefined);
+  credentials.push(credentialOf(second.id));
+  const beforeMove = room.posted.length, sameName = room.posted.findLast(item => item.text === 'after a plugin reload').agent;
+  await paseo('send', idle.id, 'post from the old agent');
+  assert.equal(room.posted.length, beforeMove, 'the old agent has no access');
+  await paseo('send', second.id, 'post from the new agent');
+  assert.deepEqual([room.posted.length, room.posted.at(-1).text, room.posted.at(-1).agent], [beforeMove + 1, 'from the new agent', sameName]);
+  step({ step: 'a connection moved to another agent', move: toSecond.text, oldAgentPosts: false, newAgentPosts: true, sameNameInTheRoom: true });
+
+  await paseo('archive', second.id);
+  await until(() => connectionOf(second.id).state === 'paused', 'the seat of the archived agent to be paused', 30000);
+  room.post('postMessage', 'While its agent was archived');
+  const toThird = await rooms(['move', second.id, third.id]);
+  assert.equal(toThird.code, 0, toThird.text);
+  credentials.push(credentialOf(third.id));
+  await until(() => events().some(item => item.event === 'read' && item.sessionId === third.sessionId && item.texts?.includes('While its agent was archived')), 'the third agent to be woken and to read the message', 30000);
+  assert.deepEqual(credentials.map(room.accepts, room), [false, false, true]);
+  const credentialFiles = credentials.map(credential => filesWith(work, credential)), seats = `${path.relative(work, path.join(root, 'seats'))}${path.sep}`;
+  assert.deepEqual(credentialFiles.map(files => files.length), [0, 0, 1], 'only the credential in use is on the disk');
+  assert.ok(credentialFiles[2][0].startsWith(seats));
+  const written = [await pluginLog(), JSON.stringify(evidence.steps), toThird.text];
+  assert.ok(!credentials.some(credential => written.some(text => text.includes(credential))), 'a credential in the plugin log or an answer');
+  step({ step: 'the connection of an archived agent moved, and its unread message was read', move: toThird.text, credentialsAccepted: 1, filesWithAnOldCredential: 0, filesWithTheCredentialInUse: 1 });
 
   // Both searches must find a text that really is there.
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', decoy], { env: daemon.env });

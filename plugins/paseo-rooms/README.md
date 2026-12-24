@@ -493,7 +493,8 @@ an open shim. `check:files` has real Claude, Codex and OpenCode agents, with a s
 and save a file of 2 MiB with the command, and checks that agents in a sandbox get the refusal that says what to do
 instead. It runs on Linux and needs those three programs in the `PATH`. Antigravity needs a login, so it is not part of this. `check:handover` cancels turns and kills the plugin and the daemon after a message was
 read, and checks that one queued notice or reminder brings it back. The result says whether a reminder was seen. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
-searches the process list, the logs and every file for the links. `check:wakes` counts the wakes of a busy
+searches the process list, the logs and every file for the links. It also moves a connection, from an open and from an archived agent, and
+searches for the credentials. `check:wakes` counts the wakes of a busy
 agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
 of the daemon. `check:release` builds a release bundle, installs it as `INSTALL.md` says, rolls it back and installs it
 again. All need `node` 22.18 or newer; those with a daemon also need `openssl`.
