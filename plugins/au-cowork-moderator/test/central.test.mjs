@@ -5,7 +5,7 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {zodToJsonSchema} from 'zod-to-json-schema';
+import {inputSchema} from '../src/validation.mjs';
 import {CentralClient,ConnectionStore,invitation} from '../src/central-client.mjs';
 import {centralTools} from '../src/central-tools.mjs';
 import {createRuntime} from '../src/server.mjs';
@@ -31,7 +31,7 @@ const json=data=>new Response(JSON.stringify({data}),{headers:{'content-type':'a
 test('product tool names and JSON schemas match the baseline transport',async()=>{
  const baseline=JSON.parse(await fs.readFile(new URL('./baseline-tool-schemas.json',import.meta.url),'utf8'));
  const tools=centralTools({});
- for(const tool of tools)assert.equal(createHash('sha256').update(JSON.stringify(zodToJsonSchema(tool.inputSchema,{$refStrategy:'none'}))).digest('hex'),baseline[tool.name],tool.name);
+ for(const tool of tools)assert.equal(createHash('sha256').update(JSON.stringify(inputSchema(tool.inputSchema))).digest('hex'),baseline[tool.name],tool.name);
  const omitted=new Set(['ac_room_status_set','ac_room_heartbeat_set','ac_join','ac_request_route','ac_review_publish','ac_publication_propose','ac_intervention_record','ac_stage_explain','ac_result_create']);
  assert.deepEqual(tools.map(tool=>tool.name).sort(),Object.keys(baseline).filter(name=>!omitted.has(name)).sort());
 });
@@ -43,7 +43,7 @@ test('moderator tool schemas match the baseline without granting a local permiss
  const baseline=JSON.parse(await fs.readFile(new URL('./baseline-tool-schemas.json',import.meta.url),'utf8'));
  const tools=centralTools({},'moderator');
  assert.deepEqual(tools.map(tool=>tool.name).sort(),Object.keys(baseline).filter(name=>name!=='ac_join').sort());
- for(const tool of tools)assert.equal(createHash('sha256').update(JSON.stringify(zodToJsonSchema(tool.inputSchema,{$refStrategy:'none'}))).digest('hex'),baseline[tool.name],tool.name);
+ for(const tool of tools)assert.equal(createHash('sha256').update(JSON.stringify(inputSchema(tool.inputSchema))).digest('hex'),baseline[tool.name],tool.name);
 });
 test('credential renewal persists before use and a lost rotation response stops without replay',async()=>{
  for(const lost of [false,true]){

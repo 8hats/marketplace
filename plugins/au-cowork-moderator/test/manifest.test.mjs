@@ -6,8 +6,6 @@ import {createRuntime} from '../src/server.mjs';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {centralTools} from '../src/central-tools.mjs';
-import {z} from 'zod';
-import {zodToJsonSchema} from 'zod-to-json-schema';
 
 const read = async (p) => JSON.parse(await fs.readFile(new URL(p, import.meta.url), 'utf8'));
 
@@ -39,8 +37,10 @@ test('default Moderator MCP exposes all Moderator tools without granting client 
   await runtime.server.connect(serverTransport);await host.connect(clientTransport);
   assert.equal(host.getServerVersion().name,'au-cowork-moderator');
   const descriptors=(await host.listTools()).tools,names=descriptors.map(tool=>tool.name);
-  const baselineConnect=z.object({invite:z.string().min(1).optional(),connection_id:z.string().uuid().optional()}).strict().refine(input=>Boolean(input.invite)!==Boolean(input.connection_id));
-  assert.deepEqual(descriptors.find(tool=>tool.name==='connect_to_room').inputSchema,{...zodToJsonSchema(baselineConnect,{$refStrategy:'none'}),type:'object'});
+  assert.deepEqual(descriptors.find(tool=>tool.name==="connect_to_room").inputSchema,{
+   type:"object",properties:{invite:{type:"string",minLength:1},connection_id:{type:"string",format:"uuid"}},
+   additionalProperties:false,$schema:"http://json-schema.org/draft-07/schema#"
+  });
   for(const input of [{},{invite:'invite',connection_id:'11111111-1111-1111-1111-111111111111'},{room_name:'Room'}]){
    const invalid=await host.callTool({name:'connect_to_room',arguments:input});assert.equal(invalid.isError,true);assert.equal(JSON.parse(invalid.content[0].text).error.code,'invalid_request');
   }
