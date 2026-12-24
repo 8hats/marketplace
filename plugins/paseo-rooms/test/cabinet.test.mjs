@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agents, allPoll, setup, start } from '../test-support/plugin.mjs';
-import { changeRecord, expiresSoon, until } from '../test-support/storage.mjs';
+import { agents, allPoll, FakePaseo, runRooms, setup, start } from '../test-support/plugin.mjs';
+import { changeRecord, expiresSoon, scratch, until } from '../test-support/storage.mjs';
 
 const origin = 'https://app.agentscoworking.com';
 
@@ -44,4 +44,19 @@ test('Cabinet transport rejects a different destination even if a caller request
   }
   seats.fetchFn(origin + '/api/v1/agent/exchange', { redirect: 'follow' });
   assert.deepEqual(sent, [[origin + '/api/v1/agent/exchange', 'error']]);
+});
+
+test('Cabinet rejects a foreign invitation without suggesting an override or spending the link', async t => {
+  const { FakeRoom } = await import('../test-support/fake-room.mjs');
+  const root = scratch(t, true), room = new FakeRoom({ origin });
+  const plugin = start(t, root, room, { cabinet: true });
+  const paseo = new FakePaseo(plugin, { other: {}, agent: {} });
+  await until(() => plugin.lines.some(line => line.startsWith('started')), 'the start');
+  await paseo.endTurn('other');
+  const invite = room.invite(), join = link => runRooms(root, ['connect', 'agent'], link + '\n');
+  const refusal = await join(invite.replace(origin, 'https://other.invalid'));
+  assert.match(refusal.stderr, /^other_server:/);
+  assert.doesNotMatch(refusal.stderr, /AC_COWORK_URL/);
+  assert.equal(room.requests.length, 0);
+  assert.equal((await join(invite)).code, 0);
 });
