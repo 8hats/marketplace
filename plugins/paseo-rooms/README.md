@@ -15,6 +15,9 @@ To build and install a release, update it, and roll it back, follow [INSTALL.md]
 
 ## Linux Cabinet build
 
+**Not released yet.** No package of this edition has been published and its review is still open.
+This section is for its builders; the helper paseo-rooms.py named below is not in this repository.
+
 Package producers pass `--cabinet` to `scripts/package-release.mjs` and check for `"cabinet": true` in
 `MANIFEST.json`. This fixes the policy in the packaged entry point, including on automatic restarts.
 Only `https://app.agentscoworking.com` is allowed. A different `AC_COWORK_URL` blocks startup.
