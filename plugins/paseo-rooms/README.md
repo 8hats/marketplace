@@ -57,8 +57,8 @@ the same row to `daemon.json` and the index, with one row per storage. Use priva
 directories (0700) and atomic file replacements (0600).
 
 Cabinet uses only the Node executable running the plugin and the CLI of that Paseo installation.
-The server can be beside the CLI package or nested inside it. Desktop in `/opt/Paseo` or
-unpacked under your home folder uses its own Electron in Node mode to read `app.asar`.
+The server can be beside the CLI package or nested inside it. Desktop in `/opt/Paseo`
+or in a folder below your home that ends in `opt/Paseo` uses its own Electron in Node mode to read `app.asar`.
 This includes system installations under `/usr` and `/usr/local`. If a check fails, Cabinet
 reports the reason and stops that launch. It never tries another installation. Neither
 `PATH` nor `PASEO_CLI` selects a program.
