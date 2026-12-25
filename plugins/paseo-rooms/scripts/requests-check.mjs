@@ -93,7 +93,8 @@ try {
   firefox = await Firefox.start();
   const setTheme = async theme => { await firefox.run(`(() => { localStorage.setItem('@paseo:onboarding', JSON.stringify({ completedAt: new Date().toISOString() })); const key = '@paseo:app-settings', old = JSON.parse(localStorage.getItem(key) ?? '{}'); localStorage.setItem(key, JSON.stringify({ ...old, theme: ${JSON.stringify(theme)} })); })()`); };
   await firefox.size(1440, 1000);
-  await firefox.open(`${app}/robots.txt`);
+  // An image has the app's storage without starting the app. Paseo sends robots.txt as a download, so the tab would stay blank.
+  await firefox.open(`${app}/favicon.ico`);
   await setTheme('light');
   await firefox.open(app);
   await until(() => firefox.run(`(() => { const item = [...document.querySelectorAll('*')].find(element => element.childElementCount === 0 && element.textContent === 'Room requests'); item?.setAttribute('data-check', 'item'); return Boolean(item); })()`), 'the item in the side bar', 90000);
