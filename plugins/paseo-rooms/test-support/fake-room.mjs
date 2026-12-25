@@ -87,13 +87,13 @@ export class FakeRoom {
   /**
    * Posts a message as another participant and returns its id. As in the room service, every agent gets
    * the event, also the author. `resource` can be `attachment`, for a file. `senders` are all fields of the message
-   * that name people, instead of `author` alone.
+   * that name people, instead of `author` alone. `at` is when it was posted.
    */
-  post(kind = 'postMessage', text = 'Hello', { author = { id: 'person-1', name: 'Person' }, senders = { author }, resource = 'message' } = {}) {
+  post(kind = 'postMessage', text = 'Hello', { author = { id: 'person-1', name: 'Person' }, senders = { author }, resource = 'message', at = new Date().toISOString() } = {}) {
     const seq = this.#events.length + 1, id = randomUUID();
     this.#texts.set(id, text);
     this.#senders.set(id, senders);
-    this.#events.push({ seq, event_id: randomUUID(), kind, resource: { kind: resource, id }, at: new Date().toISOString() });
+    this.#events.push({ seq, event_id: randomUUID(), kind, resource: { kind: resource, id }, at });
     return id;
   }
 

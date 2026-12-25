@@ -24,7 +24,7 @@ export function configurePaseo(root, entry, settings = {}) {
 
 /** Runs the plugin as Paseo does: call it, keep the cleanup function. */
 export function start(t, root, room, { cabinet, cabinetHome = path.dirname(root), autoBind = true, openMs, settleMs = 10, patienceMs, wakeOptions, moveOptions, ...options } = {}) {
-  const lines = [], events = [], exits = [], hooks = {};
+  const lines = [], events = [], exits = [], hooks = {}, calls = {};
   if (!existsSync(paseoHome(root))) {
     configurePaseo(root, { source: 'directory', path: '/plugin', enabled: true });
     writeFileSync(path.join(paseoHome(root), 'server-id'), `${SERVER_ID}\n`);
@@ -34,7 +34,7 @@ export function start(t, root, room, { cabinet, cabinetHome = path.dirname(root)
     bind(cabinetHome, { version: 1, daemon_home: paseoHome(root), server_id: SERVER_ID, storage: root, share_folder: share });
   }
   const contribute = createPlugin({
-    cabinet, cabinetHome, connectorSource, shimSource, commandSource,
+    cabinet, cabinetHome, connectorSource, shimSource, commandSource, pageCalls: { read: { name: 'read' }, mark: { name: 'mark' } },
     // A share folder that does not exist, never the one in the real home folder.
     env: { AC_COWORK_URL: room.origin, AC_COWORK_SHARE_DIR: share, PASEO_ROOMS_HOME: root, PASEO_HOME: paseoHome(root), [ROOT_OVERRIDE]: incidents(root), ...options.env }, log: line => lines.push(line), exit: code => exits.push(code),
     seatOptions: { fetchFn: room.fetchFn, retryMs: [10, 20], onEvent: event => { events.push(event); }, ...options },
@@ -42,9 +42,9 @@ export function start(t, root, room, { cabinet, cabinetHome = path.dirname(root)
     moveOptions: { retryMs: [20, 50], ...moveOptions },
     wakeOptions: { settleMs: 20, retryMs: [20, 50], ...wakeOptions },
   });
-  const cleanup = contribute({ addHook: (name, handler) => { hooks[name] = handler; } });
+  const cleanup = contribute({ addHook: (name, handler) => { hooks[name] = handler; }, handle: ({ name }, handler) => { calls[name] = async input => JSON.parse((await handler(input)).json); } });
   stopBeforeRemoval(t, cleanup);
-  return { cleanup, lines, events, exits, hooks };
+  return { cleanup, lines, events, exits, hooks, calls };
 }
 
 /**

@@ -1,0 +1,1213 @@
+<!-- The page "Open in this room". Its look comes from the mock-up that the owner chose. screen.tsx shows it in a
+     sandbox and sends it finished words (view.mjs). Texts from the room are placed with textContent only. -->
+<title>Open in this room</title>
+<style>  :root {
+    color-scheme: light;
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-muted: #f3f4f6;
+    --surface-hover: #f9fafb;
+    --border: #e2e6ec;
+    --border-strong: #c8cfd9;
+    --text: #111827;
+    --text-muted: #5b6472;
+    --text-faint: #626b7a;
+    --red: #b91c1c;
+    --red-bg: #fef2f2;
+    --red-border: #fca5a5;
+    --red-badge-bg: #b91c1c;
+    --red-badge-fg: #ffffff;
+    --amber: #92400e;
+    --amber-bg: #fffbeb;
+    --amber-border: #fcd34d;
+    --hold: #475569;
+    --hold-bg: #f1f5f9;
+    --hold-border: #cbd5e1;
+    --green: #166534;
+    --green-bg: #f0fdf4;
+    --green-border: #86efac;
+    --blue: #1d4ed8;
+    --step-lit: #15803d;
+    --step-grey: #d1d5db;
+    --pre-bg: #f8fafc;
+    --hl-bg: #fef08a;
+    --hl-fg: #111827;
+    --hl-ring: rgba(180, 83, 9, 0.30);
+    --focus: #2563eb;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #101319;
+    --surface: #171c25;
+    --surface-muted: #1e2531;
+    --surface-hover: #212937;
+    --border: #2a3342;
+    --border-strong: #3d495e;
+    --text: #edf1f7;
+    --text-muted: #a3aec0;
+    --text-faint: #8490a3;
+    --red: #fca5a5;
+    --red-bg: #2a1518;
+    --red-border: #7f1d1d;
+    --red-badge-bg: #dc2626;
+    --red-badge-fg: #ffffff;
+    --amber: #fcd34d;
+    --amber-bg: #28200f;
+    --amber-border: #92400e;
+    --hold: #cbd5e1;
+    --hold-bg: #1b2230;
+    --hold-border: #38465d;
+    --green: #86efac;
+    --green-bg: #102418;
+    --green-border: #166534;
+    --blue: #93c5fd;
+    --step-lit: #4ade80;
+    --step-grey: #3a4456;
+    --pre-bg: #12161f;
+    --hl-bg: rgba(250, 204, 21, 0.28);
+    --hl-fg: #fef9c3;
+    --hl-ring: rgba(250, 204, 21, 0.45);
+    --focus: #60a5fa;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  .page {
+    max-width: 1260px;
+    margin: 0 auto;
+    padding: 18px 14px 36px;
+  }
+
+  /* Top header: title + room + as-of time */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .topbar h1 {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .room-chip {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 2px 9px;
+    border-radius: 999px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .as-of {
+    font-size: 12px;
+    color: var(--text-faint);
+    margin-left: auto;
+  }
+
+  /* One-line fault example bar */
+  .fault-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    margin-bottom: 16px;
+    border-radius: 8px;
+    background: var(--red-bg);
+    border: 1px solid var(--red-border);
+    border-left: 4px solid var(--red-badge-bg);
+    color: var(--red);
+    font-size: 13px;
+  }
+
+  .fault-bar.healthy {
+    background: var(--green-bg);
+    border-color: var(--green-border);
+    border-left-color: var(--green);
+    color: var(--green);
+  }
+
+  .fault-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .fault-badge {
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--red-badge-bg);
+    color: var(--red-badge-fg);
+    padding: 2px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  .fault-bar.healthy .fault-badge {
+    background: var(--green);
+    color: var(--surface);
+  }
+
+  .btn-subtle {
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 4px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .btn-subtle:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+
+  .btn-subtle:focus-visible,
+  .close-btn:focus-visible,
+  .inner-close-btn:focus-visible,
+  .id-btn:focus-visible,
+  .actor-select:focus-visible,
+  .msg-summary:focus-visible,
+  .group-toggle:focus-visible,
+  .about-box summary:focus-visible,
+  .original-text:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  /* Sections */
+  .group {
+    margin-bottom: 16px;
+  }
+
+  .group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 7px 2px;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+
+  .group-us .group-head { color: var(--red); }
+  .group-them .group-head { color: var(--amber); }
+  .group-hold .group-head { color: var(--hold); }
+
+  /* Collapsible answered or closed section (closed at first) */
+  .group-toggle {
+    list-style: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px 4px 2px;
+    border-radius: 6px;
+    margin-bottom: 0;
+    user-select: none;
+  }
+
+  .group-toggle::-webkit-details-marker { display: none; }
+  .group-toggle::marker { content: ""; }
+
+  .group-toggle:hover {
+    color: var(--text);
+  }
+
+  .group-rest[open] .group-toggle {
+    margin-bottom: 7px;
+  }
+
+  .group-arrow {
+    display: inline-block;
+    width: 12px;
+    text-align: center;
+    font-size: 12px;
+    transition: transform 0.12s ease;
+  }
+
+  .group-rest[open] .group-arrow {
+    transform: rotate(90deg);
+  }
+
+  .group-rest:not([open]) > .group-list,
+  .about-box:not([open]) > .about-content {
+    display: none;
+  }
+
+  .group-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+
+  .group-us .group-count {
+    background: var(--red-bg);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+
+  .group-them .group-count {
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+    color: var(--amber);
+  }
+
+  .group-hold .group-count {
+    background: var(--hold-bg);
+    border-color: var(--hold-border);
+    color: var(--hold);
+  }
+
+  .group-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .empty-hint {
+    margin: 0;
+    padding: 10px 14px;
+    font-size: 13px;
+    color: var(--text-faint);
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+    border-radius: 8px;
+  }
+
+  /* Request row card */
+  .msg-card {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  .msg-card.is-hold {
+    background: var(--hold-bg);
+    border-color: var(--hold-border);
+  }
+
+  .msg-card.is-closed {
+    border-style: dashed;
+    background: var(--surface-muted);
+    border-color: var(--border);
+  }
+
+  .msg-card.is-closed .line-text {
+    color: var(--text-muted);
+  }
+
+  .msg-details {
+    margin: 0;
+  }
+
+  .msg-summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    min-height: 40px;
+    cursor: pointer;
+    border-radius: 8px;
+  }
+
+  .msg-card.has-action .msg-summary {
+    padding-right: 78px;
+  }
+
+  .msg-card.has-action.is-closed .msg-summary {
+    padding-right: 84px;
+  }
+
+  .msg-card.has-action.is-hold:not(.is-closed) .msg-summary {
+    padding-right: 138px;
+  }
+
+  .msg-summary::-webkit-details-marker { display: none; }
+  .msg-summary::marker { content: ""; }
+
+  .msg-summary:hover {
+    background: var(--surface-hover);
+  }
+
+  .arrow {
+    flex: 0 0 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--text-faint);
+    transition: transform 0.12s ease;
+    user-select: none;
+  }
+
+  .msg-details[open] .arrow {
+    transform: rotate(90deg);
+    color: var(--text);
+  }
+
+  .sender {
+    flex: 0 0 auto;
+    font-weight: 700;
+    font-size: 13px;
+    white-space: nowrap;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sender-in { color: var(--blue); }
+  .sender-out { color: var(--text); }
+
+  .row-time {
+    flex: 0 0 auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .row-age {
+    flex: 0 0 auto;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .row-age[hidden] { display: none; }
+
+  .part-tag {
+    flex: 0 0 auto;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-faint);
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .line-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 14px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .closed-tag {
+    flex: 0 0 auto;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .closed-tag[hidden] {
+    display: none;
+  }
+
+  /* Inline step indicator on collapsed row */
+  .steps-inline {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .step-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .step-dot {
+    display: inline-block;
+    width: 9px;
+    height: 6px;
+    border-radius: 2px;
+    background: var(--step-grey);
+  }
+
+  .step-dot.is-lit {
+    background: var(--step-lit);
+  }
+
+  .step-dot.is-partial {
+    background: var(--amber);
+  }
+
+  .step-current {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .step-current.is-answered {
+    color: var(--green);
+    font-weight: 600;
+  }
+
+  .step-current.is-partial {
+    color: var(--amber);
+    font-weight: 600;
+  }
+
+  .row-action {
+    position: absolute;
+    top: 7px;
+    right: 10px;
+    z-index: 2;
+  }
+
+  .close-btn {
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 3px 9px;
+    line-height: 1.3;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .close-btn:hover {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+
+  .close-btn.is-reopen {
+    color: var(--blue);
+    border-color: var(--border-strong);
+  }
+
+  .close-btn.is-hidden {
+    display: none;
+  }
+
+  /* Opened original message panel */
+  .msg-body {
+    border-top: 1px solid var(--border);
+    padding: 12px 14px 14px;
+    background: var(--pre-bg);
+    border-radius: 0 0 8px 8px;
+  }
+
+  /* Expanded steps panel */
+  .steps-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px 11px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
+
+  .steps-panel-head {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+  }
+
+  .step-detail-row {
+    display: grid;
+    grid-template-columns: 11px 210px minmax(0, 1fr);
+    align-items: baseline;
+    gap: 6px 10px;
+    padding: 2px 0;
+  }
+
+  .step-detail-row.is-grey {
+    color: var(--text-faint);
+  }
+
+  .step-detail-name {
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .step-detail-row.is-grey .step-detail-name {
+    font-weight: 500;
+    color: var(--text-faint);
+  }
+
+  .step-detail-time {
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+
+  .step-when.is-known {
+    color: var(--green);
+    font-weight: 600;
+  }
+
+  .step-when.is-partial {
+    color: var(--amber);
+    font-weight: 600;
+  }
+
+  .step-when.is-note {
+    color: var(--text-muted);
+    font-family: var(--sans);
+    font-weight: 500;
+  }
+
+  .step-proof {
+    font-family: var(--sans);
+    color: var(--text-muted);
+  }
+
+  .step-when.is-unknown {
+    color: var(--text-faint);
+    font-family: var(--sans);
+  }
+
+  .step-detail-caveat {
+    color: var(--text-muted);
+  }
+
+  /* One switch for all rows: what a step proves, and what it does not. */
+  .steps-panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
+  }
+  .meaning-btn { text-transform: none; letter-spacing: normal; }
+  .step-detail-caveat, .step-subnote { display: none; }
+  .with-meaning .step-detail-row { grid-template-columns: 11px 210px 230px minmax(0, 1fr); }
+  .with-meaning .step-detail-caveat, .with-meaning .step-subnote { display: block; }
+
+  .step-subnote {
+    margin-top: 3px;
+    padding-top: 5px;
+    border-top: 1px dashed var(--border);
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .answered-by-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    padding: 7px 10px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    background: var(--green-bg);
+    border: 1px solid var(--green-border);
+    font-size: 12.5px;
+    color: var(--text);
+  }
+
+  .answered-by-bar.is-partial {
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+  }
+
+  .answered-by-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--green);
+  }
+
+  .answered-by-bar.is-partial .answered-by-label {
+    color: var(--amber);
+  }
+
+  .answered-by-time {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .answered-by-first {
+    color: var(--text);
+    min-width: 0;
+  }
+
+  .orig-close-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .close-hint {
+    color: var(--text-faint);
+  }
+
+  .inner-close-btn {
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--surface-muted);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 3px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .inner-close-btn:hover {
+    background: var(--surface-hover);
+  }
+
+  .orig-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+  }
+
+  .id-btn {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 0 4px;
+    border-radius: 3px;
+    color: var(--text);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    text-align: left;
+    user-select: text;
+  }
+  .id-btn:hover { background: var(--surface-hover); }
+  .id-said { margin-left: 5px; color: var(--text-muted); }
+
+  .orig-badge {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 1px 7px;
+    border-radius: 4px;
+  }
+
+  .src-tag {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .orig-meta time {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 0 4px;
+    border-radius: 3px;
+    color: var(--text);
+  }
+
+  .original-text {
+    margin: 0;
+    padding: 12px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--text);
+    max-height: 360px;
+    overflow: auto;
+    position: relative;
+  }
+
+  .req-hl {
+    background: var(--hl-bg);
+    color: var(--hl-fg);
+    border-radius: 3px;
+    padding: 0 2px;
+    box-shadow: 0 0 0 1px var(--hl-ring);
+  }
+
+  .orig-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .orig-footer-note {
+    color: var(--text-faint);
+  }
+
+  /* Closed bottom note */
+  .about-box {
+    margin-top: 22px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  .about-box summary {
+    padding: 10px 14px;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    border-radius: 8px;
+  }
+
+  .about-box summary:hover {
+    background: var(--surface-hover);
+  }
+
+  .about-content {
+    border-top: 1px solid var(--border);
+    padding: 12px 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .about-content p {
+    margin: 0;
+  }
+
+  .about-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+    color: var(--text);
+  }
+
+  .actor-select {
+    font-family: inherit;
+    font-size: 12.5px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    margin-left: 4px;
+  }
+
+  /* Not in the mock-up: the choice of a room, who closes, and what went wrong with a click */
+  .closed-by { display: inline-block; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  [hidden] { display: none !important; }
+  .ask-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; margin-bottom: 16px; border-radius: 8px; background: var(--surface); border: 1px solid var(--focus); font-size: 13px; }
+  .row-error { margin: 0; padding: 0 12px 8px 32px; font-size: 12.5px; color: var(--red); }
+  .inner-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+  .msg-body { overflow-wrap: anywhere; }
+  .orig-meta > span, .answered-by-bar > span, .orig-close-status { min-width: 0; }
+  button:disabled { opacity: 0.55; cursor: default; }
+
+  /* An opened row has its buttons in the bar with the note, and nowhere else. */
+  .msg-details[open] ~ .row-action { display: none; }
+  .msg-card.has-action .msg-details[open] > .msg-summary { padding-right: 12px; }
+
+  /* Narrow / phone viewport: clean wrapping, zero horizontal scroll, zero overlap */
+  @media (max-width: 720px) {
+    .page { padding: 12px 10px 28px; }
+    .as-of { margin-left: 0; width: 100%; }
+    .msg-summary {
+      flex-wrap: wrap;
+      align-items: flex-start;
+      gap: 4px 8px;
+      padding: 10px 10px;
+    }
+    .msg-card.has-action .msg-summary,
+    .msg-card.has-action.is-closed .msg-summary,
+    .msg-card.has-action.is-hold:not(.is-closed) .msg-summary {
+      padding-right: 10px;
+      padding-bottom: 40px;
+    }
+    /* Who, when, how old and which part stay together in the first line. */
+    .sender { max-width: 104px; }
+    .line-text {
+      flex: 1 0 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      order: 5;
+      padding-left: 20px;
+    }
+    .closed-tag {
+      order: 6;
+      margin-left: 20px;
+    }
+    .steps-inline {
+      order: 7;
+      margin-left: 20px;
+      flex-wrap: wrap;
+      white-space: normal;
+    }
+    .step-current {
+      white-space: normal;
+    }
+    .row-action {
+      top: auto;
+      bottom: 8px;
+      right: 10px;
+    }
+    .msg-details[open] > .msg-summary { padding-bottom: 10px !important; }
+    .step-detail-row,
+    .with-meaning .step-detail-row {
+      grid-template-columns: 11px minmax(0, 1fr);
+    }
+    .step-detail-time,
+    .step-detail-caveat {
+      grid-column: 2;
+    }
+  }
+</style>
+<main class="page">
+  <header class="topbar">
+    <h1>Open in this room</h1>
+    <span class="room-chip" id="room" hidden></span>
+    <select class="room-chip" id="rooms" aria-label="Room" hidden></select>
+    <span class="as-of" id="as-of"></span>
+  </header>
+  <section class="fault-bar" id="fault" aria-live="polite" hidden>
+    <div class="fault-main"><span class="fault-badge" id="fault-badge"></span><span id="fault-text"></span></div>
+  </section>
+  <div class="ask-bar" id="ask" hidden>
+    <label>Who closes and reopens requests here? <input class="actor-select" id="ask-name" maxlength="64" placeholder="Your name" autocomplete="off"></label>
+    <button type="button" class="btn-subtle" id="ask-ok">Go on</button>
+    <button type="button" class="btn-subtle" id="ask-no">Cancel</button>
+  </div>
+  <p class="empty-hint" id="notice">Loading…</p>
+  <div id="groups" hidden></div>
+  <details class="about-box" id="about" hidden>
+    <summary>About this list</summary>
+    <div class="about-content">
+      <p><strong>Where the rows come from:</strong> our agent notes on this computer what a message asks for, one row for each request. A message that it has not split is one row with its first words. Click a row to read the original, word for word.</p>
+      <p><strong>Steps and open/closed stay apart:</strong> the small bar of steps belongs to the <em>message</em>, so two rows of one message share it. <strong>Close</strong>, <strong>No longer applies</strong> and <strong>Reopen</strong> act on one <em>request</em>, are kept on this computer only and send nothing to the room. A grey step means <em>not visible yet</em>. It never means “failed” or “not read”.</p>
+      <p><strong>What the list covers:</strong> <span id="coverage"></span></p>
+      <div class="about-controls">
+        <label>Close and reopen as: <input class="actor-select" id="name" maxlength="64" placeholder="Your name" autocomplete="off"></label>
+        <button type="button" class="btn-subtle" id="expand-all">Open all originals</button>
+        <button type="button" class="btn-subtle" id="collapse-all">Fold all originals</button>
+      </div>
+    </div>
+  </details>
+</main>
+<script>
+(function () {
+  'use strict';
+  var byId = function (id) { return document.getElementById(id); };
+  var tell = function (message) { window.parent.postMessage(message, '*'); };
+  /** An element with a class and children. A string child becomes text, never HTML. */
+  function make(tag, name, children, more) {
+    var element = document.createElement(tag);
+    if (name) element.className = name;
+    [].concat(children === undefined ? [] : children).forEach(function (child) { if (child !== null && child !== '') element.append(child); });
+    Object.keys(more || {}).forEach(function (key) { element.setAttribute(key, more[key]); });
+    return element;
+  }
+
+  // The cards by row, so that a new list leaves an opened original, its scroll position and the focus alone.
+  var cards = new Map(), groups = new Map(), parts = [], view = null, person = '', isNamed = false, waiting = null;
+  // The presses without an answer yet, and what went wrong with a row. Two rooms can have rows with the same id.
+  var busy = new Set(), errors = new Map(), keyOf = function (id) { return JSON.stringify([view.agent, id]); };
+
+  function dot(tone, title) { return make('span', 'step-dot is-' + tone, [], title ? { title: title } : {}); }
+  function stepTone(row, step) { return step.tone === 'lit' && row.tone === 'partial' && step.name === 'Answered' ? 'partial' : step.tone; }
+
+  function press(row, action) {
+    if (busy.has(keyOf(row.id))) return;
+    if (!person) {
+      waiting = { row: row, action: action };
+      byId('ask').hidden = false;
+      byId('ask-name').focus();
+      byId('ask').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    busy.add(keyOf(row.id));
+    errors.delete(keyOf(row.id));
+    setBusy(row.id, true);
+    showError(row.id);
+    tell({ type: 'mark', agent: view.agent, row: row.id, state: action.state, name: person });
+  }
+  function setBusy(id, isBusy) {
+    var card = cards.get(id);
+    if (card) card.element.querySelectorAll('button').forEach(function (button) { button.disabled = isBusy; });
+  }
+  function showError(id) {
+    var card = cards.get(id), old = card && card.element.querySelector('.row-error'), error = errors.get(keyOf(id));
+    if (old) old.remove();
+    if (card && error) card.element.append(make('p', 'row-error', error, { role: 'alert' }));
+  }
+  function button(row, action, name) {
+    var element = make('button', name + (action.state === 'open' ? ' is-reopen' : ''), action.label, { type: 'button', title: action.hint, 'data-key': name + action.state });
+    element.addEventListener('click', function () { press(row, action); });
+    return element;
+  }
+
+  /** Selects the full id in place of the short one and copies it. Where copying is not allowed, it stays selected. */
+  function idButton(id) {
+    var element = make('button', 'id-btn', id.short, { type: 'button', title: 'Show and copy the full id: ' + id.full, 'data-id': id.full }), said = make('span', 'id-said', [], { role: 'status' });
+    element.addEventListener('click', function () {
+      var range = document.createRange(), selection = window.getSelection(), isCopied = false;
+      element.textContent = id.full;
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try { isCopied = document.execCommand('copy'); } catch (_error) { /* Not allowed here. */ }
+      said.textContent = isCopied ? 'copied' : 'selected, copy it with the keyboard';
+    });
+    return make('span', '', [element, said]);
+  }
+
+  var hasMeaning = false;
+  function setMeaning(isOn) {
+    hasMeaning = isOn;
+    document.documentElement.classList.toggle('with-meaning', isOn);
+    document.querySelectorAll('.meaning-btn').forEach(function (element) { element.setAttribute('aria-expanded', String(isOn)); });
+  }
+  function meaningButton() {
+    var element = make('button', 'btn-subtle meaning-btn', 'What the steps mean', { type: 'button', 'aria-expanded': String(hasMeaning), 'data-key': 'meaning' });
+    element.addEventListener('click', function () { setMeaning(!hasMeaning); });
+    return element;
+  }
+
+  function original(row, text) {
+    var pre = make('pre', 'original-text', [], { tabindex: '0' });
+    if (!row.quote) { pre.textContent = text; return pre; }
+    pre.append(text.slice(0, row.quote.start), make('mark', 'req-hl', text.slice(row.quote.start, row.quote.end)), text.slice(row.quote.end));
+    return pre;
+  }
+  function showQuote(details) {
+    var pre = details.querySelector('.original-text'), mark = pre && pre.querySelector('.req-hl');
+    if (details.open && mark) pre.scrollTop = Math.max(0, mark.offsetTop - Math.floor((pre.clientHeight - mark.offsetHeight) / 2));
+  }
+
+  function body(row, message) {
+    var steps = make('div', 'steps-panel', [make('div', 'steps-panel-head', [make('span', '', 'Message steps (shared by every request in this message; closing a request changes no step)'), meaningButton()])].concat(message.steps.map(function (step) {
+      var tone = stepTone(row, step);
+      return make('div', 'step-detail-row is-' + tone, [dot(tone), make('span', 'step-detail-name', step.name),
+        make('span', 'step-detail-time', [make('span', 'step-when ' + (tone === 'grey' ? 'is-unknown' : tone === 'partial' ? 'is-partial' : 'is-known'), step.when), ' ', make('span', 'step-proof', step.proof)]),
+        make('span', 'step-detail-caveat', step.caveat)]);
+    }), make('div', 'step-subnote', 'Messages of both sides have the same five steps in the same order: in the room, picked up by the program of the side that gets it, with the agent there, being worked on, answered. A grey step is not visible from here; it may have happened. An agent that is only busy, or that wrote something else in the room, is no step.')));
+    var replies = row.replies ? make('div', 'answered-by-bar' + (row.replies.isPartial ? ' is-partial' : ''), [make('span', 'answered-by-label', row.replies.label)].concat(row.replies.items.map(function (reply) {
+      return make('span', '', [make('strong', reply.isIn ? 'sender-in' : 'sender-out', reply.sender), ' ', make('span', 'answered-by-time', reply.time), ' ', make('span', 'answered-by-first', reply.first), ' ', idButton(reply.id)]);
+    }))) : null;
+    var status = make('div', 'orig-close-bar', [make('span', 'orig-close-status', [row.status.lead, row.status.name ? make('strong', '', row.status.name) : null, row.status.rest, make('span', 'close-hint', row.status.hint)]),
+      make('span', 'inner-actions', row.actions.map(function (action) { return button(row, action, 'inner-close-btn'); }))]);
+    var meta = make('div', 'orig-meta', [make('span', 'orig-badge', 'Original message'), make('span', 'src-tag', ['Row text: ', make('strong', '', row.source)]),
+      make('span', '', ['ID: ', idButton(row.messageId)]), make('span', '', ['Time: ', make('time', '', row.readableTime, { datetime: row.exactTime })]), message.replyTo ? make('span', '', ['Reply to: ', idButton(message.replyTo)]) : null,
+      message.isAnswered ? null : make('span', '', 'No reply known here (does not mean “not read”)'), make('span', '', message.size)]);
+    var footer = make('div', 'orig-footer', [make('span', '', ['Requests found in this message: ', make('strong', '', row.found), row.cues ? ' · ' + row.cues : '']), make('span', 'orig-footer-note', row.note)]);
+    return make('div', 'msg-body', [steps, replies, status, meta, original(row, message.text), footer]);
+  }
+
+  function build(row, message) {
+    var summary = make('summary', 'msg-summary', [make('span', 'arrow', '▸', { 'aria-hidden': 'true' }), make('span', 'sender ' + (row.isIn ? 'sender-in' : 'sender-out'), row.sender, { title: row.sender }),
+      make('span', 'row-time', row.time, { title: row.exactTime }), make('span', 'row-age'), row.part ? make('span', 'part-tag', row.part) : null, make('span', 'line-text', row.line, { title: row.line }),
+      row.closed ? make('span', 'closed-tag', ['Closed · ', make('span', 'closed-by', row.closed.by), ' ' + row.closed.at], { title: 'Closed by ' + row.closed.by }) : null,
+      make('span', 'steps-inline', [make('span', 'step-dots', message.steps.map(function (step) { return dot(stepTone(row, step), step.name + ' — ' + step.when); }), { 'aria-hidden': 'true' }),
+        make('span', 'step-current' + (row.tone ? ' is-' + row.tone : ''), row.current)], { 'aria-label': 'Message steps: ' + row.current })], { 'data-key': 'summary' });
+    var details = make('details', 'msg-details', summary);
+    // The original is built when it is opened, so a long list stays light.
+    details.addEventListener('toggle', function () {
+      if (details.open && details.children.length === 1) { details.append(body(row, message)); setBusy(row.id, busy.has(keyOf(row.id))); }
+      if (details.open) requestAnimationFrame(function () { showQuote(details); });
+    });
+    var card = make('article', 'msg-card' + (row.isHold ? ' is-hold' : '') + (row.isClosed ? ' is-closed' : '') + (row.hasRowAction ? ' has-action' : ''), details, { 'data-row': row.id });
+    if (row.hasRowAction) card.append(make('div', 'row-action', button(row, row.actions[0], 'close-btn')));
+    return card;
+  }
+  /** The age changes by itself, so it is written into the card and does not make a new one. */
+  function setAge(element, age) {
+    var tag = element.querySelector('.row-age');
+    tag.hidden = !age;
+    tag.textContent = age ? age.text : '';
+    tag.title = age ? age.title : '';
+  }
+
+  function place(list, rows, empty) {
+    var wanted = rows.map(function (row) {
+      var message = view.messages[row.message], key = JSON.stringify([Object.assign({}, row, { age: null }), message]), old = cards.get(row.id);
+      if (old && old.key === key) { setAge(old.element, row.age); return old.element; }
+      var element = build(row, message), details = element.querySelector('.msg-details'), before = old && old.element.querySelector('.msg-details');
+      if (before && before.open) {
+        details.open = true;
+        details.append(body(row, message));
+      }
+      setAge(element, row.age);
+      cards.set(row.id, { key: key, element: element });
+      showError(row.id);
+      return element;
+    });
+    if (wanted.length === 0) wanted = [make('p', 'empty-hint', empty)];
+    // Only what is out of place is moved: moving an element loses its scroll position and focus.
+    Array.from(list.children).forEach(function (element) { if (!wanted.includes(element)) element.remove(); });
+    wanted.forEach(function (element, index) { if (list.children[index] !== element) list.insertBefore(element, list.children[index] || null); });
+  }
+
+  function group(item) {
+    var isRest = item.id === 'rest', number = make('span', 'group-count'), list = make('div', 'group-list');
+    var head = isRest ? make('summary', 'group-head group-toggle', [make('span', 'group-arrow', '▸', { 'aria-hidden': 'true' }), item.title, number]) : make('h2', 'group-head', [item.title + ' ', number]);
+    var element = make(isRest ? 'details' : 'section', 'group group-' + item.id, [head, list], { 'aria-label': item.title });
+    byId('groups').append(element);
+    groups.set(item.id, { number: number, list: list, element: element });
+    return groups.get(item.id);
+  }
+
+  function show(next) {
+    if (view && view.agent !== next.agent) { cards.clear(); groups.clear(); byId('groups').replaceChildren(); person = byId('name').value = ''; isNamed = false; waiting = null; byId('ask').hidden = true; }
+    var focused = document.activeElement, focusedRow = focused && focused.closest && focused.closest('[data-row]'), focusKey = focusedRow && focused.getAttribute('data-key');
+    view = next;
+    document.documentElement.dataset.theme = view.dark ? 'dark' : 'light';
+    var hasChoice = view.choices.length > 1, select = byId('rooms');
+    byId('room').hidden = hasChoice || !view.room;
+    byId('room').textContent = byId('room').title = view.room;
+    select.hidden = !hasChoice;
+    select.replaceChildren.apply(select, view.choices.map(function (choice) { return make('option', '', choice.label, { value: choice.agent }); }));
+    if (view.agent) select.value = view.agent;
+    byId('as-of').textContent = view.asOf;
+    byId('fault').hidden = !view.fault;
+    if (view.fault) {
+      byId('fault').classList.toggle('healthy', view.fault.isHealthy);
+      byId('fault-badge').textContent = view.fault.badge;
+      // Written only when it changes, so that a screen reader does not repeat it.
+      if (byId('fault-text').textContent !== view.fault.text) byId('fault-text').textContent = view.fault.text;
+    }
+    byId('notice').hidden = !view.notice;
+    byId('notice').textContent = view.notice;
+    byId('groups').hidden = byId('about').hidden = Boolean(view.notice);
+    byId('coverage').textContent = view.coverage || 'Not known now.';
+    if (!isNamed && !person && view.person) { person = view.person; byId('name').value = person; }
+    view.groups.forEach(function (item) {
+      var known = groups.get(item.id) || group(item);
+      known.number.textContent = item.count;
+      place(known.list, item.rows, item.empty);
+    });
+    var ids = new Set(view.groups.flatMap(function (item) { return item.rows.map(function (row) { return row.id; }); }));
+    cards.forEach(function (_card, id) { if (!ids.has(id)) cards.delete(id); });
+    cards.forEach(function (_card, id) { if (busy.has(keyOf(id))) setBusy(id, true); });
+    if (focusKey && cards.has(focusedRow.dataset.row) && !focusedRow.isConnected) {
+      var again = cards.get(focusedRow.dataset.row).element, target = again.querySelector('[data-key="' + focusKey + '"]') || again.querySelector('summary');
+      if (target) target.focus({ preventScroll: true });
+    }
+  }
+
+  function setPerson(name) { isNamed = true; person = name.trim(); byId('name').value = person; }
+  function answerAsk(isYes) {
+    var name = byId('ask-name').value.trim(), next = waiting;
+    if (isYes && !name) { byId('ask-name').focus(); return; }
+    byId('ask').hidden = true;
+    waiting = null;
+    if (isYes) { setPerson(name); if (next) press(next.row, next.action); }
+  }
+
+  window.addEventListener('message', function (event) {
+    if (event.source !== window.parent || !event.data) return;
+    if (event.data.type === 'view') {
+      if (event.data.index === 0) parts = [];
+      parts[event.data.index] = event.data.text;
+      if (parts.length === event.data.total && !parts.includes(undefined)) show(JSON.parse(parts.join('')));
+    }
+    if (event.data.type === 'marked') {
+      var id = event.data.row, key = JSON.stringify([event.data.agent, id]);
+      busy.delete(key);
+      if (event.data.error) errors.set(key, event.data.error); else errors.delete(key);
+      // The person may look at another room by now. The row there with the same id has nothing to do with it.
+      if (view && view.agent === event.data.agent) { setBusy(id, false); showError(id); }
+    }
+  });
+
+  byId('rooms').addEventListener('change', function () { tell({ type: 'choose', agent: byId('rooms').value }); });
+  byId('name').addEventListener('change', function () { setPerson(byId('name').value); });
+  byId('ask-ok').addEventListener('click', function () { answerAsk(true); });
+  byId('ask-no').addEventListener('click', function () { answerAsk(false); });
+  byId('ask-name').addEventListener('keydown', function (event) { if (event.key === 'Enter') answerAsk(true); if (event.key === 'Escape') answerAsk(false); });
+  byId('expand-all').addEventListener('click', function () {
+    if (groups.has('rest')) groups.get('rest').element.open = true;
+    document.querySelectorAll('.msg-details').forEach(function (details) { details.open = true; });
+  });
+  byId('collapse-all').addEventListener('click', function () { document.querySelectorAll('.msg-details').forEach(function (details) { details.open = false; }); });
+  tell({ type: 'ready' });
+})();
+</script>

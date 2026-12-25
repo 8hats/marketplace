@@ -57,7 +57,7 @@ test('bindings.json has the version 1 format, mode 0600 and no leftovers', t => 
   const file = path.join(root, 'bindings.json');
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { version: 1, agents: { 'agent-a': { connections: [{ ...connection, state: 'active', announced_seq: 0 }] } } });
   assert.equal(mode(file), 0o600);
-  assert.deepEqual(readdirSync(root).sort(), ['bindings.json', 'handover', 'runtime', 'seats', 'shims']);
+  assert.deepEqual(readdirSync(root).sort(), ['bindings.json', 'handover', 'requests', 'runtime', 'seats', 'shims']);
   assert.deepEqual(new Bindings(root).list(), [{ agentId: 'agent-a', connection: { ...connection, state: 'active', announced_seq: 0 } }]);
 });
 

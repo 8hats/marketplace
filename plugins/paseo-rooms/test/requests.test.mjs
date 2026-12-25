@@ -1,0 +1,491 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { countCues, firstWords, Requests, TIMES_MS } from '../server/requests.mjs';
+import { agents, openRequest, runRooms, start, withPaseo } from '../test-support/plugin.mjs';
+import { ShimClient } from '../test-support/shim.mjs';
+import { readRecord, scratch, stopBeforeRemoval, until } from '../test-support/storage.mjs';
+
+const [a, b] = agents, tool = 'room_requests_record';
+const other = { id: 'person-1', name: 'Robin', kind: 'human' };
+const file = ({ root, ids }) => path.join(root, 'requests', `${ids[a]}.json`);
+/** The saved marks. The plugin saves the time of a hand-over shortly after the answer, so there may be no file yet. */
+const saved = context => (existsSync(file(context)) ? JSON.parse(readFileSync(file(context), 'utf8')).messages : {});
+const stepOf = (message, step) => message.steps.find(item => item.step === step);
+
+/** Agent `a` with its tools. `theirs` and `ours` post a message, `list` reads the list as the owner does. */
+async function open(t) {
+  const context = await withPaseo(t), { root, room, ids, plugin, paseo } = context;
+  const { mcpServers } = await plugin.hooks['agent.open.before']({ request: openRequest(a) }, { paseo: paseo.api });
+  const shim = new ShimClient(mcpServers['paseo-rooms']);
+  stopBeforeRemoval(t, () => shim.close());
+  await shim.open();
+  const me = { id: readRecord(root, a, ids[a]).agent_id, name: a, kind: 'agent' };
+  // Two messages never get the same time, so that their order is certain.
+  const post = async (author, text, reply) => { await delay(2); return room.post('postMessage', text, { senders: { author, ...(reply && { reply_to: { kind: 'message', id: reply } }) } }); };
+  const list = async () => {
+    const { code, stdout, stderr } = await runRooms(root, ['requests', a]);
+    assert.deepEqual([code, stderr], [0, '']);
+    return JSON.parse(stdout);
+  };
+  return {
+    ...context, shim, me, list, theirs: (text, reply) => post(other, text, reply), ours: (text, reply) => post(me, text, reply),
+    row: async id => (await list()).rows.find(row => row.id === id), record: args => shim.call(tool, args),
+    rooms: (...args) => runRooms(root, args),
+  };
+}
+
+test('a message that nobody split is one row with its first words, open until a person closes it', async t => {
+  const { list, theirs, ours, me } = await open(t), before = Date.now();
+  const asked = await theirs('# Hello\n\nCould you look at **this**?\nSecond line'), told = await ours('Merge nothing yet.');
+  const { version, as_of, agent_id, room, me: self, looked_at, problems, rows, messages } = await list();
+  assert.deepEqual([version, agent_id, room, self, problems], [1, a, { name: 'Fake room' }, { id: me.id, name: a }, { damaged: 0, unsaved: null }]);
+  assert.ok(Date.parse(as_of) >= before);
+  assert.deepEqual(looked_at, { messages: 2, from: messages[asked].at, complete: true, files_left_out: 0, notices_left_out: 0, older_gone: 0, older_not_loaded: 0 });
+  assert.deepEqual(rows.map(row => [row.id, row.group, row.kind, row.line, row.line_from, row.state, row.part, row.parts, row.now]), [
+    [`${told}/1`, 'them', 'unknown', 'Merge nothing yet.', 'first_words', 'open', 1, 1, 'in_the_room'],
+    [`${asked}/1`, 'us', 'unknown', 'Hello Could you look at **this**? Second line', 'first_words', 'open', 1, 1, 'received'],
+  ]);
+  assert.equal(messages[asked].text, '# Hello\n\nCould you look at **this**?\nSecond line');
+  assert.deepEqual([messages[asked].direction, messages[asked].from, messages[told].direction], ['in', other, 'out']);
+});
+
+test('steps that nobody here can see are not visible, never "no"', async t => {
+  const { list, theirs, ours } = await open(t), asked = await theirs('One?'), told = await ours('Two?'), { messages } = await list();
+  const steps = id => messages[id].steps.map(({ step, state, at, reason }) => [step, state, at === null, reason]);
+  assert.deepEqual(steps(asked), [['received', 'known', false, undefined], ['picked_up_by_our_program', 'not_visible', true, 'not_recorded'], ['with_our_agent', 'not_visible', true, 'not_recorded'], ['being_worked_on', 'not_visible', true, 'not_built'], ['answered', 'not_visible', true, 'no_reply_known']]);
+  // The same number of steps on both sides, and each in the same place.
+  assert.deepEqual([asked, told].map(id => steps(id).length), [5, 5]);
+  assert.deepEqual(steps(told), [['in_the_room', 'known', false, undefined], ['picked_up_by_their_program', 'not_visible', true, 'needs_room_service'],
+    ['with_their_agent', 'not_visible', true, 'needs_room_service'], ['being_worked_on', 'not_visible', true, 'needs_room_service'], ['answered', 'not_visible', true, 'no_reply_known']]);
+});
+
+test('the plugin itself notes when it handed a message over, and shows it only once a turn proves it', async t => {
+  const context = await open(t), { root, paseo, shim, list, theirs, ids } = context, id = await theirs('Please read this.');
+  await until(() => readRecord(root, a, ids[a]).staged.length === 1, 'the message');
+  await paseo.startTurn(a);
+  const answer = await shim.call('ac_messages');
+  assert.deepEqual(answer.messages.map(message => message.text), ['Please read this.']);
+  await until(() => saved(context)[id]?.given_at, 'the time');
+  const { given_at } = saved(context)[id], given = stepOf((await list()).messages[id], 'with_our_agent');
+  assert.deepEqual(given, { step: 'with_our_agent', state: 'not_visible', at: null, reason: 'given_not_proven', given_at });
+  // What was given had been picked up before, at the latest then.
+  const before = await list();
+  assert.deepEqual(stepOf(before.messages[id], 'picked_up_by_our_program'), { step: 'picked_up_by_our_program', state: 'known', at: given_at, at_is: 'latest' });
+  assert.equal(before.rows[0].now, 'picked_up_by_our_program');
+  paseo.record(a, answer);
+  await paseo.endTurn(a);
+  await until(() => saved(context)[id].proven_at, 'the proof');
+  const { messages, rows: [row] } = await list();
+  assert.deepEqual(stepOf(messages[id], 'with_our_agent'), { step: 'with_our_agent', state: 'known', at: given_at, proven_at: saved(context)[id].proven_at });
+  assert.deepEqual([row.now, row.state], ['with_our_agent', 'open']);
+  assert.equal(saved(context)[id].agent, a);
+});
+
+test('a turn that does not show the text proves nothing', async t => {
+  const context = await open(t), { root, paseo, shim, list, theirs, ids } = context, id = await theirs('Lost on the way.');
+  await until(() => readRecord(root, a, ids[a]).staged.length === 1, 'the message');
+  await paseo.startTurn(a);
+  await shim.call('ac_messages');
+  await until(() => saved(context)[id]?.given_at, 'the time');
+  await paseo.endTurn(a);
+  await until(() => JSON.parse(readFileSync(path.join(root, 'handover', `${ids[a]}.json`), 'utf8')).messages[0].unproven === 1, 'the check of the turn');
+  assert.equal(stepOf((await list()).messages[id], 'with_our_agent').state, 'not_visible');
+});
+
+test('the agent splits a message: one row for each request, in the order of the message, holds on their own', async t => {
+  const { list, theirs, record } = await open(t), text = 'Please send the log. Nice if it had colours. Do not merge until Friday.';
+  const id = await theirs(text);
+  assert.deepEqual(await record({ message: id, requests: [
+    { kind: 'request', line: 'Send the log', quote: 'Please send the log.' }, { kind: 'wish', line: 'Colours', quote: 'Nice if it had colours.' },
+    { kind: 'hold', line: 'Merge nothing', quote: 'Do not merge', until: 'Friday' },
+  ] }), { status: 'recorded', rows: [`${id}/1`, `${id}/2`, `${id}/3`], answered: [], note: 'Saved here only. Nothing was sent to the room.' });
+  const { rows, messages } = await list();
+  assert.deepEqual(rows.map(row => [row.part, row.parts, row.kind, row.group, row.line, row.line_from, row.until, text.slice(row.quote.start, row.quote.end)]), [
+    [1, 3, 'request', 'us', 'Send the log', 'agent', null, 'Please send the log.'], [2, 3, 'wish', 'us', 'Colours', 'agent', null, 'Nice if it had colours.'], [3, 3, 'hold', 'hold', 'Merge nothing', 'agent', 'Friday', 'Do not merge'],
+  ]);
+  assert.deepEqual([messages[id].split.requests, messages[id].split.by, messages[id].cues], [3, { kind: 'agent', id: a }, 1]);
+});
+
+test('a message that asks nothing is one finished row with the line of the agent', async t => {
+  const { theirs, record, row } = await open(t), id = await theirs('Thank you, it works.');
+  assert.deepEqual((await record({ message: id, requests: [], line: 'It works' })).rows, []);
+  const { parts, group, kind, line, line_from, now } = await row(`${id}/1`);
+  assert.deepEqual([parts, group, kind, line, line_from, now], [0, 'rest', 'none', 'It works', 'agent', 'received']);
+});
+
+test('the agent can add a request that it missed, and can take none off the list', async t => {
+  const context = await open(t), { theirs, ours, record, list, row } = context, id = await theirs('Send it. Do not merge until Friday. Call us?');
+  const send = { kind: 'request', line: 'Send', quote: 'Send it.' }, hold = { kind: 'hold', line: 'No merge', quote: 'Do not merge', until: 'Friday' }, call = { kind: 'request', line: 'Call', quote: 'Call us?' };
+  await record({ message: id, requests: [send, hold] });
+  const reply = await ours('Sent.');
+  await record({ answers: [{ message: id, part: 1, reply }] });
+  const before = saved(context);
+  for (const requests of [[], [send], [hold, send], [send, { ...hold, kind: 'wish' }], [send, { ...hold, line: 'Merge' }], [send, { ...hold, quote: 'Call us?' }], [send, { kind: 'hold', line: 'No merge', quote: 'Do not merge' }]]) {
+    const { error } = await record({ message: id, requests });
+    assert.equal(error.code, 'requests_stay', JSON.stringify(requests));
+    // The agent may have forgotten what it recorded, so the refusal says it.
+    assert.deepEqual(JSON.parse(/unchanged: (.*)$/.exec(error.message)[1]), [send, hold]);
+  }
+  await record({ message: id, requests: [send, hold] });
+  assert.deepEqual(saved(context), before);
+  await record({ message: id, requests: [send, hold, call] });
+  assert.deepEqual((await list()).rows.filter(item => item.message === id).map(item => [item.part, item.parts, item.group, item.line, item.answered?.id]), [[1, 3, 'rest', 'Send', reply], [2, 3, 'hold', 'No merge', undefined], [3, 3, 'us', 'Call', undefined]]);
+  // A message that asked nothing at first can still get its requests.
+  const other = await theirs('Thanks. Call us?');
+  await record({ message: other, requests: [] });
+  await record({ message: other, requests: [call] });
+  assert.deepEqual([(await row(`${other}/1`)).group, (await row(`${other}/1`)).line], ['us', 'Call']);
+});
+
+test('a person can put a message back on the list in which the agent found no request', async t => {
+  const { theirs, ours, record, rooms, row, room, list } = await open(t), id = await theirs('Thanks. Merge nothing today.');
+  await record({ message: id, requests: [], line: 'They say thanks' });
+  assert.equal((await row(`${id}/1`)).group, 'rest');
+  assert.match((await rooms('reopen', a, `${id}/1`, '--by', 'Kim')).stdout, /is open, by Kim at /);
+  const pick = ({ group, kind, state, parts, line, line_from, by }) => [group, kind, state, parts, line, line_from, by?.name];
+  const back = ['us', 'unknown', 'open', 1, 'Thanks. Merge nothing today.', 'first_words', 'Kim'];
+  assert.deepEqual(pick(await row(`${id}/1`)), back);
+  assert.match((await rooms('reopen', a, `${id}/1`, '--by', 'Alex')).stdout, /is open already, by Kim/);
+  assert.equal((await record({ message: id, requests: [] })).error.code, 'marked_by_person');
+  // Closed later, it is a closed request, and not again what the agent said of it.
+  await ours('Fine.', id);
+  await rooms('close', a, `${id}/1`, '--by', 'Alex');
+  const closed = await row(`${id}/1`);
+  assert.deepEqual([pick(closed), closed.now], [['rest', 'unknown', 'closed', 1, 'Thanks. Merge nothing today.', 'first_words', 'Alex'], 'reply_sent_still_open']);
+  await rooms('reopen', a, `${id}/1`, '--by', 'Kim');
+  assert.deepEqual(pick(await row(`${id}/1`)), back);
+  // It stays in the list as an open row, however old it is.
+  for (let count = 0; count < 200; count++) room.post('postMessage', `new ${count}`);
+  assert.deepEqual((await list()).rows.filter(item => item.message === id).map(pick), [back]);
+});
+
+test('a message without a request that a person closes at once is a closed row, not a pure answer', async t => {
+  const { theirs, record, rooms, row } = await open(t), id = await theirs('Thanks. Merge nothing today.');
+  await record({ message: id, requests: [], line: 'They say thanks' });
+  await rooms('close', a, `${id}/1`, '--by', 'Alex');
+  const { group, kind, state, parts, line, line_from, by } = await row(`${id}/1`);
+  assert.deepEqual([group, kind, state, parts, line, line_from, by.name], ['rest', 'unknown', 'closed', 1, 'Thanks. Merge nothing today.', 'first_words', 'Alex']);
+});
+
+test('close and reopen: who and when, on one row only, no step changes and nothing goes to the room', async t => {
+  const context = await open(t), { theirs, record, list, rooms, room } = context, id = await theirs('First? Second?');
+  await record({ message: id, requests: [{ kind: 'request', line: 'One', quote: 'First?' }, { kind: 'request', line: 'Two', quote: 'Second?' }] });
+  const before = await list(), posted = room.posted.length, events = room.lastSeq;
+  const { code, stdout } = await rooms('close', a, `${id}/2`, '--by', 'Kim');
+  const closed = await list(), [first, second] = closed.rows;
+  assert.deepEqual([code, stdout], [0, `${id}/2 is closed, by Kim at ${second.at}. Nothing was sent to the room.\n`]);
+  assert.deepEqual([first.state, first.group, second.state, second.group, second.by], ['open', 'us', 'closed', 'rest', { kind: 'person', name: 'Kim' }]);
+  assert.deepEqual(closed.messages, before.messages);
+  // The second person changes nothing: the first one closed it.
+  assert.equal((await rooms('close', a, `${id}/2`, '--by', 'Alex')).stdout, `${id}/2 is closed already, by Kim at ${second.at}. Nothing was sent to the room.\n`);
+  assert.match((await rooms('reopen', a, `${id}/2`, '--by', 'Alex')).stdout, /is open, by Alex at /);
+  const again = await context.row(`${id}/2`);
+  assert.deepEqual([again.state, again.group, again.by.name], ['open', 'us', 'Alex']);
+  assert.deepEqual([room.posted.length, room.lastSeq, room.requests.some(({ method, route }) => method === 'POST' && ['/messages', '/commands'].includes(route))], [posted, events, false]);
+});
+
+test('a row that was never closed is open already, and reopening it saves nothing', async t => {
+  const context = await open(t), id = await context.theirs('Hello');
+  assert.equal((await context.rooms('reopen', a, `${id}/1`, '--by', 'Kim')).stdout, `${id}/1 is open already. Nothing was sent to the room.\n`);
+  assert.deepEqual(readdirSync(path.join(context.root, 'requests')), []);
+});
+
+test('a reply closes no request and ends no hold', async t => {
+  const { theirs, ours, record, list } = await open(t), id = await theirs('Send it. Do not merge.');
+  await record({ message: id, requests: [{ kind: 'request', line: 'Send', quote: 'Send it.' }, { kind: 'hold', line: 'No merge', quote: 'Do not merge.' }] });
+  const reply = await ours('Later.', id), told = await ours('Can you check?'), back = await theirs('Not yet', told), { rows, messages } = await list();
+  assert.deepEqual(rows.filter(row => [id, told].includes(row.message)).map(row => [row.message, row.group, row.state, row.now]),
+    [[told, 'them', 'open', 'reply_came_still_open'], [id, 'us', 'open', 'reply_sent_still_open'], [id, 'hold', 'open', 'reply_check']]);
+  assert.deepEqual(messages[id].answers, [{ id: reply, at: messages[reply].at, linked: true, recorded: [] }]);
+  assert.deepEqual(stepOf(messages[told], 'answered'), { step: 'answered', state: 'known', at: messages[back].at, by: back });
+});
+
+test('a reply of the same side to itself is no answer', async t => {
+  const { theirs, list } = await open(t), id = await theirs('Hello'), more = await theirs('And this', id), { messages } = await list();
+  assert.deepEqual([messages[id].answers, messages[more].reply_to], [[], id]);
+});
+
+test('the agent says which request a message answered; a person who reopens it counts more', async t => {
+  const { theirs, ours, record, list, rooms, row } = await open(t), id = await theirs('One? Two?');
+  await record({ message: id, requests: [{ kind: 'request', line: 'One', quote: 'One?' }, { kind: 'request', line: 'Two', quote: 'Two?' }] });
+  const reply = await ours('Yes to the first.');
+  assert.deepEqual((await record({ answers: [{ message: id, part: 1, reply }] })).answered, [`${id}/1`]);
+  const { rows, messages } = await list(), [first, second] = rows.filter(item => item.message === id);
+  assert.deepEqual([first.group, first.state, first.answered.id, first.now], ['rest', 'open', reply, 'answered']);
+  assert.deepEqual([second.group, second.answered, second.now], ['us', null, 'reply_sent_still_open']);
+  assert.deepEqual(messages[id].answers.map(({ id: answer, linked, recorded }) => [answer, linked, recorded.map(({ part, by }) => [part, by.id])]), [[reply, false, [[1, a]]]]);
+  await rooms('reopen', a, `${id}/1`, '--by', 'Kim');
+  const reopened = await row(`${id}/1`);
+  assert.deepEqual([reopened.group, reopened.answered, reopened.by.name], ['us', null, 'Kim']);
+  assert.equal((await record({ answers: [{ message: id, part: 1, reply }] })).error.code, 'marked_by_person');
+  // The person closes it later for a reason of their own: the answer that they rejected does not come back.
+  await rooms('close', a, `${id}/1`, '--by', 'Kim');
+  const closed = await row(`${id}/1`);
+  assert.deepEqual([closed.state, closed.group, closed.answered, closed.now], ['closed', 'rest', null, 'received']);
+  // Only the agent's word made that message an answer, so it is none any more.
+  const { answers, steps } = (await list()).messages[id];
+  assert.deepEqual([answers, steps.at(-1).state], [[], 'not_visible']);
+});
+
+test('a rejected answer stays a reply when the room links it or when it answers another request too', async t => {
+  const { theirs, ours, record, rooms, list } = await open(t), linked = await theirs('One?'), both = await theirs('Two? Three?');
+  await record({ message: both, requests: [{ kind: 'request', line: 'Two', quote: 'Two?' }, { kind: 'request', line: 'Three', quote: 'Three?' }] });
+  const reply = await ours('Later.', linked), other = await ours('Yes to both.');
+  await record({ answers: [{ message: linked, part: 1, reply }, { message: both, part: 1, reply: other }, { message: both, part: 2, reply: other }] });
+  await rooms('reopen', a, `${linked}/1`, '--by', 'Kim');
+  await rooms('reopen', a, `${both}/1`, '--by', 'Kim');
+  const { rows, messages } = await list(), pick = id => messages[id].answers.map(answer => [answer.id, answer.linked, answer.recorded.map(({ part, rejected }) => [part, rejected])]);
+  assert.deepEqual([pick(linked), pick(both)], [[[reply, true, [[1, true]]]], [[other, false, [[1, true], [2, undefined]]]]]);
+  assert.deepEqual([linked, both].map(id => messages[id].steps.at(-1).state), ['known', 'known']);
+  assert.deepEqual(rows.filter(row => row.id === `${linked}/1`).map(row => row.now), ['reply_sent_still_open']);
+});
+
+test('an answer that no person rejected stays when a person closes the row', async t => {
+  const { theirs, ours, record, rooms, row } = await open(t), id = await theirs('One?'), reply = await ours('Yes.');
+  await record({ answers: [{ message: id, part: 1, reply }] });
+  await rooms('close', a, `${id}/1`, '--by', 'Kim');
+  assert.deepEqual((({ state, answered, now }) => [state, answered.id, now])(await row(`${id}/1`)), ['closed', reply, 'answered']);
+});
+
+test('what the agent may not record: nothing of it is saved', async t => {
+  const context = await open(t), { theirs, ours, record, rooms } = context, early = await ours('Early'), id = await theirs('Send it. Wait.'), same = await theirs('More'), reply = await ours('Done');
+  const send = { kind: 'request', line: 'Send', quote: 'Send it.' }, hold = { kind: 'hold', line: 'Wait', quote: 'Wait.' };
+  const code = async args => { const answer = await record(args); assert.equal(answer.isError, true, JSON.stringify(answer)); return answer.error.code; };
+  assert.equal(await code({ message: id, requests: [send, { ...hold, quote: 'wait.' }] }), 'quote_not_found');
+  assert.equal(await code({ message: 'no-such-message', requests: [] }), 'no_such_message');
+  assert.equal(await code({ message: id, requests: [send], answers: [{ message: id, part: 2, reply }] }), 'no_such_row');
+  assert.deepEqual(readdirSync(path.join(context.root, 'requests')), []);
+  await record({ message: id, requests: [send, hold] });
+  const before = saved(context);
+  assert.equal(await code({ answers: [{ message: id, part: 1, reply }, { message: id, part: 2, reply }] }), 'hold_stays');
+  for (const wrong of [same, early]) assert.equal(await code({ answers: [{ message: id, part: 1, reply: wrong }] }), 'no_reply');
+  assert.deepEqual(saved(context), before);
+  await rooms('close', a, `${id}/1`, '--by', 'Kim');
+  assert.equal(await code({ message: id, requests: [] }), 'marked_by_person');
+  for (const args of [{}, { message: id }, { requests: [] }, { answers: [] }, { message: id, requests: [{ ...send, kind: 'order' }] }, { message: id, requests: [{ ...send, line: 'two\nlines' }] },
+    { message: id, requests: [{ ...send, line: 'x\u202ey' }] }, { message: id, requests: [send], line: 'x' }, { message: id, requests: [], state: 'closed' }, { message: '../x', requests: [] }, { answers: [{ message: id, part: 0, reply }] }]) {
+    assert.equal(await code(args), 'invalid_request', JSON.stringify(args));
+  }
+});
+
+test('the marks belong to one room connection', async t => {
+  const { theirs, rooms, root } = await open(t), id = await theirs('Hello');
+  await rooms('close', a, `${id}/1`, '--by', 'Kim');
+  const { rows } = JSON.parse((await runRooms(root, ['requests', b])).stdout);
+  assert.deepEqual(rows.map(row => [row.id, row.state]), [[`${id}/1`, 'open']]);
+});
+
+test('the marks survive a restart, are private, hold no text of the room and go with the connection', async t => {
+  const context = await open(t), { theirs, record, rooms, plugin, root, room, ids } = context, id = await theirs('Secret words here.');
+  await record({ message: id, requests: [{ kind: 'request', line: 'Short', quote: 'words' }] });
+  await rooms('close', a, `${id}/1`, '--by', 'Kim');
+  assert.equal(statSync(file(context)).mode & 0o777, 0o600);
+  assert.equal(statSync(path.dirname(file(context))).mode & 0o777, 0o700);
+  assert.doesNotMatch(readFileSync(file(context), 'utf8'), /Secret|words/);
+  await plugin.cleanup();
+  const next = start(t, root, room);
+  await until(() => next.lines.some(line => line.startsWith('started')), 'the start');
+  await until(async () => (await rooms('requests', a)).code === 0, 'the room');
+  const row = await context.row(`${id}/1`);
+  assert.deepEqual([row.state, row.by.name, row.line], ['closed', 'Kim', 'Short']);
+  writeFileSync(`${file(context)}.old.damaged`, 'x', { mode: 0o600 });
+  assert.equal((await rooms('disconnect', a)).code, 0);
+  assert.deepEqual(readdirSync(path.join(root, 'requests')).filter(name => name.startsWith(ids[a])), []);
+});
+
+test('an open row of an older message stays in the list; a closed one leaves with its message', async t => {
+  const { theirs, record, rooms, list, room } = await open(t), kept = await theirs('Old and open'), closed = await theirs('Old and closed'), gone = await theirs('Old and deleted'), silent = await theirs('Old and never split');
+  for (const id of [kept, closed, gone]) await record({ message: id, requests: [{ kind: 'request', line: 'Old', quote: 'Old' }] });
+  await rooms('close', a, `${closed}/1`, '--by', 'Kim');
+  room.gone.add(gone);
+  for (let count = 0; count < 200; count++) room.post('postMessage', `new ${count}`);
+  const { rows, looked_at, messages } = await list();
+  assert.equal(rows.length, 201);
+  assert.deepEqual([looked_at.complete, looked_at.older_gone, looked_at.older_not_loaded, looked_at.messages], [false, 1, 0, 201]);
+  assert.ok(looked_at.from > messages[kept].at);
+  assert.deepEqual([kept, closed, gone, silent].map(id => rows.some(row => row.message === id)), [true, false, false, false]);
+  room.gone.clear();
+  room.unreadable.add(kept);
+  assert.deepEqual((({ older_gone, older_not_loaded }) => [older_gone, older_not_loaded])((await list()).looked_at), [0, 1]);
+});
+
+test('files and notices of the room are counted, not listed', async t => {
+  const { room, list } = await open(t);
+  room.post('postFile', 'x.txt', { senders: { author: other, attachment: { filename: 'x.txt' } }, resource: 'attachment' });
+  room.post('postMessage', 'The room is open', { author: { id: 'system:room', kind: 'room' } });
+  const { rows, looked_at } = await list();
+  assert.deepEqual([rows, looked_at.files_left_out, looked_at.notices_left_out, looked_at.from], [[], 1, 1, null]);
+});
+
+test('a file and a notice of the room get no mark and answer nothing', async t => {
+  const context = await open(t), { theirs, ours, record, rooms, room, list, me, root } = context, id = await theirs('Is it done?'), told = await ours('Is yours?');
+  const notices = [{ id: 'system:room', kind: 'room' }, { ...me, kind: 'room' }].map(author => room.post('postMessage', 'Done?', { senders: { author } }));
+  notices.push(room.post('postMessage', 'Done?', { senders: { author: { id: 'system:room', kind: 'room' }, recorded_by: other } }));
+  notices.push(room.post('postMessage', 'Done?', { senders: { author: me, attachment: { filename: 'x.txt' } } }));
+  for (const notice of notices) {
+    for (const args of [{ answers: [{ message: id, part: 1, reply: notice }] }, { answers: [{ message: told, part: 1, reply: notice }] }, { answers: [{ message: notice, part: 1, reply: told }] }, { message: notice, requests: [{ kind: 'request', line: 'Done', quote: 'Done?' }] }]) {
+      assert.equal((await record(args)).error.code, 'no_such_message', JSON.stringify(args));
+    }
+    assert.match((await rooms('close', a, `${notice}/1`, '--by', 'Kim')).stderr, /^no_such_message/);
+  }
+  assert.deepEqual(readdirSync(path.join(root, 'requests')), []);
+  const { looked_at, rows } = await list();
+  assert.deepEqual([looked_at.notices_left_out, looked_at.files_left_out, rows.length], [3, 1, 2]);
+});
+
+test('text of the room reaches the terminal as plain ASCII and comes back letter by letter', async t => {
+  const { theirs, root, rooms } = await open(t), text = 'a \u001b[31mred\u001b[0m \u009b2J \u202egnp.exe \u2028 <b onclick="x">ü 🙂</b> `$(id)`', id = await theirs(text), { stdout } = await rooms('requests', a);
+  assert.match(stdout, /^[\n\x20-\x7e]*$/);
+  const { messages, rows } = JSON.parse(stdout);
+  assert.equal(messages[id].text, text);
+  assert.equal(rows[0].line, 'a [31mred [0m 2J gnp.exe <b onclick="x">ü 🙂</b> `$(id)`');
+  assert.ok(root);
+});
+
+test('looking changes nothing: no file, no read mark, no confirmation', async t => {
+  const { theirs, list, root, room } = await open(t);
+  await theirs('Hello');
+  await list();
+  assert.deepEqual([readdirSync(path.join(root, 'requests')), room.acknowledged, room.posted], [[], [], []]);
+});
+
+test('wrong use of the command', async t => {
+  const { rooms, theirs, room, root } = await open(t), id = await theirs('Hello');
+  for (const args of [['requests'], ['requests', a, 'x'], ['close', a], ['close', a, `${id}/1`], ['reopen', a, `${id}/1`, 'x', '--by', 'Kim'], ['status', '--by', 'Kim']]) {
+    const { code, stderr } = await rooms(...args);
+    assert.equal(code, 1);
+    assert.match(stderr, /Usage:/, args.join(' '));
+  }
+  const refused = async (...args) => { const { code, stderr } = await rooms(...args); assert.equal(code, 1); return stderr.split(':')[0]; };
+  assert.equal(await refused('close', a, id, '--by', 'Kim'), 'invalid_request');
+  assert.equal(await refused('close', a, `${id}/1`, '--by', ' '), 'invalid_request');
+  assert.equal(await refused('close', a, `${id}/2`, '--by', 'Kim'), 'no_such_row');
+  assert.equal(await refused('close', a, 'no-such-message/1', '--by', 'Kim'), 'no_such_message');
+  assert.equal(await refused('requests', 'nobody'), 'not_connected');
+  room.offline = true;
+  assert.equal((await rooms('requests', a)).code, 1);
+  room.offline = false;
+  assert.deepEqual(readdirSync(path.join(root, 'requests')), []);
+});
+
+test('a damaged file is set aside and shown, one of a newer version is left alone', async t => {
+  const context = await open(t), { list, rooms, theirs, root } = context, id = await theirs('Hello');
+  writeFileSync(file(context), '{"version":1,"messages":{"x":{"marks":{"1":{"state":"gone"}}}}}', { mode: 0o600 });
+  assert.equal((await list()).problems.damaged, 1);
+  assert.equal(readdirSync(path.join(root, 'requests')).length, 1);
+  writeFileSync(file(context), '{"version":2}', { mode: 0o600 });
+  assert.match((await rooms('close', a, `${id}/1`, '--by', 'Kim')).stderr, /^unsupported_requests_version/);
+  assert.equal(readFileSync(file(context), 'utf8'), '{"version":2}');
+});
+
+/** The module alone, with one connection. */
+function alone(t) {
+  const root = scratch(t), lines = [], list = [{ connection: { connection_id: 'c' } }];
+  mkdirSync(path.join(root, 'requests'), { recursive: true, mode: 0o700 });
+  const requests = new Requests({ root, bindings: { list: () => list }, log: line => lines.push(line) }), name = path.join(root, 'requests', 'c.json');
+  /** A room with these messages, by id. A test can change them, as the real room service never should. */
+  const messages = {}, client = { row: { agent_id: 'me', display_name: 'Me' }, request: async route => (route.startsWith('/messages?') ? { items: Object.values(messages).filter(({ hidden }) => !hidden) } : structuredClone(messages[route.split('/').at(-1)])) };
+  const put = (id, text, at, more) => { messages[id] = { id, text, at, author: other, ...more }; };
+  const seat = { agentId: a, connectionId: 'c', roomName: 'Room', client };
+  return { root, lines, list, requests, name, messages, put, seat, read: () => JSON.parse(readFileSync(name, 'utf8')).messages };
+}
+
+test('a message without a valid time is refused and costs no mark of a person', async t => {
+  const { requests, put, seat, read } = alone(t), me = { id: 'me', kind: 'agent' };
+  put('asked', 'One?', '2030-01-01T10:00:00Z');
+  put('kept', 'Two?', '2030-01-01T10:00:00Z');
+  await requests.mark(seat, 'kept/1', 'closed', 'Kim');
+  const before = read();
+  for (const at of ['not-a-time', undefined, null, 5]) {
+    put('reply', 'Yes', at, { author: me, hidden: true });
+    await assert.rejects(requests.record(seat, { answers: [{ message: 'asked', part: 1, reply: 'reply' }] }), { code: 'invalid_central_response' });
+    await assert.rejects(requests.mark(seat, 'reply/1', 'closed', 'Kim'), { code: 'invalid_central_response' });
+  }
+  assert.deepEqual(read(), before);
+  const { problems, rows } = await requests.list(seat);
+  assert.deepEqual([problems.damaged, rows.find(({ id }) => id === 'kept/1').by], [0, { kind: 'person', name: 'Kim' }]);
+});
+
+test('nothing is saved that would make the file damaged', async t => {
+  const { requests, put, seat, read } = alone(t);
+  put('m', 'One?', '2030-01-01T10:00:00Z');
+  await requests.mark(seat, 'm/1', 'closed', 'Kim');
+  const before = read();
+  put('m2', 'Two?', '2030-01-01T10:00:00Z');
+  await assert.rejects(requests.record({ ...seat, agentId: 'not an id' }, { message: 'm2', requests: [] }), { code: 'invalid_marks' });
+  assert.deepEqual(read(), before);
+});
+
+test('if the text is not the one that was split, no words of it are marked', async t => {
+  const { requests, put, seat } = alone(t), at = '2030-01-01T10:00:00Z', quote = async () => (await requests.list(seat)).rows[0].quote;
+  put('m', 'Hello. Send it.', at);
+  await requests.record(seat, { message: 'm', requests: [{ kind: 'request', line: 'Send', quote: 'Send it.' }] });
+  assert.deepEqual(await quote(), { start: 7, end: 15 });
+  put('m', 'Goodbye. Send it.', at);
+  assert.equal(await quote(), null);
+});
+
+test('the list begins at the oldest message, however its time is written', async t => {
+  const { requests, put, seat } = alone(t);
+  put('late', 'Late', '2030-01-01T10:00:00Z');
+  put('early', 'Early', '2030-01-01T11:00:00+02:00');
+  assert.equal((await requests.list(seat)).looked_at.from, '2030-01-01T11:00:00+02:00');
+});
+
+test('marks that could not be saved are shown until they can be', async t => {
+  const { requests, put, seat, name } = alone(t), unsaved = async () => (await requests.list(seat)).problems.unsaved;
+  put('m', 'One?', '2030-01-01T10:00:00Z');
+  chmodSync(path.dirname(name), 0o500);
+  try {
+    await assert.rejects(requests.mark(seat, 'm/1', 'closed', 'Kim'), { code: 'EACCES' });
+    assert.equal(await unsaved(), 'EACCES');
+    assert.equal((await requests.list(seat)).rows[0].state, 'open');
+  } finally { chmodSync(path.dirname(name), 0o700); }
+  await requests.mark(seat, 'm/1', 'closed', 'Kim');
+  assert.equal(await unsaved(), null);
+});
+
+test('the time of the hand-over: the last one before the proof, and the proof stays', async t => {
+  const { requests, read } = alone(t);
+  requests.given(a, 'c', ['m']);
+  const first = read().m.given_at;
+  await delay(3);
+  requests.given(a, 'c', ['m']);
+  const second = read().m;
+  assert.ok(second.given_at > first);
+  requests.proven(a, 'c', ['m']);
+  const proven = read().m;
+  await delay(3);
+  requests.given(b, 'c', ['m']);
+  requests.proven(b, 'c', ['m']);
+  assert.deepEqual([read().m, proven.given_at, proven.agent], [proven, second.given_at, a]);
+});
+
+test('a hand-over time that cannot be saved stops nothing, and an ended connection gets no file', t => {
+  const { requests, lines, list, name, root } = alone(t);
+  list.length = 0;
+  requests.given(a, 'c', ['m']);
+  assert.match(lines[0], /could not save when messages were given code=not_connected/);
+  assert.deepEqual(readdirSync(path.dirname(name)), []);
+  list.push({ connection: { connection_id: 'c' } });
+  requests.close();
+  requests.given(a, 'c', ['m']);
+  assert.deepEqual(readdirSync(path.join(root, 'requests')), []);
+});
+
+test('times without any other mark are forgotten after a while, marks of a person never', t => {
+  const { requests, name, read } = alone(t), old = new Date(Date.now() - TIMES_MS - 1000).toISOString();
+  const marks = { 1: { state: 'closed', by: { kind: 'person', name: 'Kim' }, at: old } };
+  writeFileSync(name, JSON.stringify({ version: 1, messages: { times: { given_at: old, proven_at: old, agent: a }, marked: { given_at: old, marks } } }), { mode: 0o600 });
+  requests.given(a, 'c', ['new']);
+  assert.deepEqual(Object.keys(read()), ['marked', 'new']);
+});
+
+test('the count of sentences that look like a request, and the first words', () => {
+  assert.deepEqual(['Thanks.', 'Could you please look?', 'Could you look? Please.', '1. one\n2) two', '1. Could you look? It is urgent.\n2. Is it dry? Can you come?', 'Merge nothing. Let us know'].map(countCues), [0, 1, 2, 2, 3, 2]);
+  assert.equal(firstWords(`> ${'🙂'.repeat(200)}`), `${'🙂'.repeat(159)}…`);
+  assert.equal(firstWords('\n- a\n\n b '), 'a b');
+});

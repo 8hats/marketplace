@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { chmodSync, renameSync } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
-import { codeOf } from './failure.mjs';
+import { codeOf, problemOf } from './failure.mjs';
 import { authenticate, socketFile } from './shims.mjs';
 
 // A file of 2 MiB in base64, with room for the rest of the request.
@@ -70,9 +70,9 @@ export class ShimSocket {
     socket.on('error', () => {}).once('close', () => this.#sockets.delete(socket));
     this.#serve(socket).catch(error => {
       if (error.code === 'stopping') { socket.destroy(); return; }
-      const code = codeOf(error);
-      if (code === 'internal_error') this.log('a shim request failed code=internal_error');
-      this.#end(socket, { error: { code, message: code === 'internal_error' ? 'The request failed.' : error.message.replace(`${code}: `, '') } });
+      const problem = problemOf(error);
+      if (problem.code === 'internal_error') this.log('a shim request failed code=internal_error');
+      this.#end(socket, { error: problem });
     });
   }
 

@@ -3,6 +3,7 @@ import { codeOf, failure } from './failure.mjs';
 import { checkOrder, readInOrder, withOrder } from './newest.mjs';
 import { runTool } from './receipts.mjs';
 import { Replies } from './replies.mjs';
+import { RECORD_TOOL } from './requests.mjs';
 import { checkStart, readUnread, startOf, withStart } from './start.mjs';
 
 /**
@@ -10,8 +11,8 @@ import { checkStart, readUnread, startOf, withStart } from './start.mjs';
  * `enter_room` would be a second way into a room, past the limit of one connection.
  */
 export const HIDDEN_TOOLS = ['wait_for_room_event', 'enter_room'];
-/** These change nothing, so after a lost answer they simply run again. */
-const READS = ['list_rooms', 'get_room_status', 'get_watch_status', 'ac_commands', 'ac_read', 'ac_conversation_structure'];
+/** These change nothing in the room, so after a lost answer they simply run again. */
+const READS = ['list_rooms', 'get_room_status', 'get_watch_status', 'ac_commands', 'ac_read', 'ac_conversation_structure', RECORD_TOOL.name];
 // Receiving files by id marks them as received, so it is not a read.
 const isRead = (name, args) => READS.includes(name) || (name === 'ac_files' && !args.wire_ids);
 
@@ -23,7 +24,7 @@ export async function listTools({ createRuntime }) {
   let handler;
   // A client with a row makes createRuntime skip the search for a saved connection.
   await createRuntime({ client: { row: {} }, injectedServer: { registerTool() {}, server: { setRequestHandler: (_schema, list) => { handler = list; } } } });
-  return (await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name)).map(withStart).map(withOrder).map(withFileLimit);
+  return [...(await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name)).map(withStart).map(withOrder).map(withFileLimit), RECORD_TOOL];
 }
 
 // The connector's refinement is lost when converted to JSON Schema. Listing
@@ -50,13 +51,14 @@ function withNotice({ at, result }) {
 export class Calls {
   /**
    * @param openMs longest wait for a seat that is still opening, for example after a restart.
+   * @param requests keeps the list of open requests, see requests.mjs.
    * @param handover keeps what the agent was given until it is proven that the agent has it.
    * @param fileShim the name of the only shim that may send files, null if there is none. undefined: any may.
    * @param launcherError says why there is no such shim.
    * @param onRead called with the agent's id after it received messages or files.
    */
-  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, fileShim, launcherError, onRead = () => {} }) {
-    Object.assign(this, { root, seats, bindings, handover, log, openMs, fileShim, launcherError, onRead });
+  constructor({ root, seats, bindings, handover, requests, tools, log = () => {}, openMs = 20000, fileShim, launcherError, onRead = () => {} }) {
+    Object.assign(this, { root, seats, bindings, handover, requests, log, openMs, fileShim, launcherError, onRead });
     this.names = new Set(tools.map(tool => tool.name));
   }
 
@@ -149,6 +151,10 @@ export class Calls {
       }
       let isAfter = null;
       ({ result, events, reads } = await runTool(name, async () => {
+        if (name === RECORD_TOOL.name) {
+          const data = await this.requests.record(seat, args);
+          return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+        }
         const handler = seat.handlers.get(name);
         // The shim refuses files from the storage. A copy elsewhere, or bytes that the agent wrote out, end here.
         if (name === 'ac_send_file' && typeof args.data_base64 === 'string' && this.seats.holdsCredential(Buffer.from(args.data_base64, 'base64'))) {

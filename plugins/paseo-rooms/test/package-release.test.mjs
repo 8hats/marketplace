@@ -15,7 +15,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // Git without the account's settings, so a global ignore list or signing cannot change a result.
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' };
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@invalid', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd, env, encoding: 'utf8' }).trim();
-const ROOT_FILES = ['.gitattributes', 'INSTALL.md', 'LICENSE', 'README.md', 'index.server.ts', 'package.json', 'paseo-plugin.json'];
+const ROOT_FILES = ['.gitattributes', 'INSTALL.md', 'LICENSE', 'README.md', 'index.client.tsx', 'index.server.ts', 'package.json', 'paseo-plugin.json'];
 
 /** Every file below a folder, as sorted relative paths. */
 function walk(directory, prefix = '') {
@@ -46,7 +46,7 @@ function bundle(source, ...args) {
 }
 
 test('a release has exactly the runtime files, and its manifest and sums match the bytes on disk', t => {
-  const planted = ['node_modules/dep/index.js', 'server/node_modules/dep.js', 'server/.env', 'server/notes.tmp', 'server/key.pem', 'server/backup.mjs~',
+  const planted = ['node_modules/dep/index.js', 'server/node_modules/dep.js', 'server/.env', 'server/notes.tmp', 'server/key.pem', 'server/backup.mjs~', 'client/key.pem', 'shared/.env',
     'contract/.DS_Store', '.npmrc', '.env', 'notes.txt', 'test/extra.test.mjs', 'test-support/extra.mjs', 'scripts/extra.mjs'];
   const { base, source } = repository(t, folder => {
     for (const file of planted) { mkdirSync(path.dirname(path.join(folder, file)), { recursive: true }); writeFileSync(path.join(folder, file), 'secret=1\n'); }
@@ -59,9 +59,9 @@ test('a release has exactly the runtime files, and its manifest and sums match t
   assert.deepEqual(readdirSync(out).sort(), ['MANIFEST.json', 'SHA256SUMS', 'paseo-rooms', tarball].sort());
   assert.equal(result.tarball, path.join(out, tarball));
 
-  // The allowlist, from the plugin's own files: the root files above, server/ and contract/, nothing else.
+  // The allowlist, from the plugin's own files: the root files above and these four folders, nothing else.
   const files = walk(path.join(out, 'paseo-rooms'));
-  const expected = walk(plugin).filter(file => ROOT_FILES.includes(file) || /^(server|contract)\//.test(file)).filter(file => !file.split('/').includes('node_modules'));
+  const expected = walk(plugin).filter(file => ROOT_FILES.includes(file) || /^(server|client|shared|contract)\//.test(file)).filter(file => !file.split('/').includes('node_modules'));
   assert.deepEqual(files, expected);
   for (const file of planted) assert.ok(!files.includes(file), `${file} is not shipped`);
   for (const file of files) {
@@ -69,7 +69,7 @@ test('a release has exactly the runtime files, and its manifest and sums match t
     assert.ok(file === '.gitattributes' || !file.split('/').some(part => part.startsWith('.')), `no dotfile: ${file}`);
     assert.deepEqual(readFileSync(path.join(out, 'paseo-rooms', file)), readFileSync(path.join(source, file)), `${file} is copied byte for byte`);
   }
-  for (const file of ['INSTALL.md', 'index.server.ts', 'paseo-plugin.json', 'server/plugin.mjs', 'server/connector/cowork-mcp.txt', 'contract/pin.txt']) assert.ok(files.includes(file), file);
+  for (const file of ['INSTALL.md', 'index.server.ts', 'index.client.tsx', 'client/page.html.txt', 'shared/page.ts', 'paseo-plugin.json', 'server/plugin.mjs', 'server/connector/cowork-mcp.txt', 'contract/pin.txt']) assert.ok(files.includes(file), file);
 
   const manifest = JSON.parse(readFileSync(path.join(out, 'MANIFEST.json'), 'utf8'));
   const pin = Object.fromEntries(readFileSync(path.join(plugin, 'contract', 'pin.txt'), 'utf8').trim().split('\n').map(line => line.split(': ')));

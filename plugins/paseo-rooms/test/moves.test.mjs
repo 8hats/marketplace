@@ -53,6 +53,14 @@ test('messages that the old agent was given without proof are given to the new o
   assert.deepEqual(await arrived(t, paseo), ['Given once']);
 });
 
+test('what a person closed in the list of requests moves with the seat', async t => {
+  const { root, room, move } = await connected(t), id = room.post('postMessage', 'Could you look?');
+  assert.equal((await runRooms(root, ['close', from, `${id}/1`, '--by', 'Kim'])).code, 0);
+  assert.equal((await move()).code, 0);
+  const { agent_id, rows } = JSON.parse((await runRooms(root, ['requests', to])).stdout);
+  assert.deepEqual([agent_id, rows.map(row => [row.id, row.state, row.by.name])], [to, [[`${id}/1`, 'closed', 'Kim']]]);
+});
+
 test('a wake that waits in the queue of the old agent is withdrawn', async t => {
   const { room, paseo, move } = await connected(t, { agents: people({ [from]: { status: 'running' } }) });
   room.post();

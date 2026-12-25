@@ -13,8 +13,8 @@ import { gzipSync } from 'node:zlib';
 const plugin = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 const BUNDLE = 'paseo-rooms';
 /** The files an operator needs. Everything else stays behind: tests, test support, scripts, dependencies. */
-const ROOT_FILES = ['paseo-plugin.json', 'package.json', 'index.server.ts', 'LICENSE', 'README.md', 'INSTALL.md', '.gitattributes'];
-const TREES = ['server', 'contract'];
+const ROOT_FILES = ['paseo-plugin.json', 'package.json', 'index.server.ts', 'index.client.tsx', 'LICENSE', 'README.md', 'INSTALL.md', '.gitattributes'];
+const TREES = ['server', 'client', 'shared', 'contract'];
 const EXCLUDED = ['test/', 'test-support/', 'scripts/', 'node_modules/', 'dotfiles other than .gitattributes', 'temporary, backup, key and environment files'];
 // Temporary, backup and secret files are never shipped, even if someone committed one below server/.
 const unwanted = /(~|\.(tmp|temp|swp|swo|bak|orig|rej|log|pem|key|p12|pfx|crt))$/i;
@@ -130,10 +130,10 @@ function packageRelease({ out: given, allowDirty, cabinet }) {
       const target = path.join(out, BUNDLE, file);
       let bytes = readFileSync(path.join(plugin, file));
       if (cabinet && file === 'index.server.ts') {
-        const entry = 'export default createPlugin({ connectorSource, shimSource, commandSource });';
+        const entry = 'export default createPlugin({ connectorSource, shimSource, commandSource, pageCalls });';
         const source = bytes.toString('utf8');
         if (!source.endsWith(entry + '\n')) refuse('unexpected_entry', 'Cannot set Cabinet mode on this entry.');
-        bytes = source.slice(0, -entry.length - 1) + 'export default createPlugin({ cabinet: true, connectorSource, shimSource, commandSource });\n';
+        bytes = source.slice(0, -entry.length - 1) + 'export default createPlugin({ cabinet: true, connectorSource, shimSource, commandSource, pageCalls });\n';
       }
       mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
       writeFileSync(target, bytes, { mode: 0o644, flag: 'wx' });

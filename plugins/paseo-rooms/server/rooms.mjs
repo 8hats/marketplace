@@ -3,7 +3,7 @@ import { chmodSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createConnect, createTurns } from './connect.mjs';
-import { codeOf, failure } from './failure.mjs';
+import { codeOf, failure, problemOf } from './failure.mjs';
 import { writeFileAtomically } from './files.mjs';
 import { hasLeft, usualServer } from './seats.mjs';
 import { sameToken, socketFile } from './shims.mjs';
@@ -44,7 +44,7 @@ export function installCommand(root, source, node) {
   return token;
 }
 
-/** Carries out the owner's commands: connect an agent to a room, show the connections, end one. */
+/** Carries out the owner's commands: connect an agent to a room, show the connections and what is open in a room, end one. */
 export class Rooms {
   #connect;
   #inTurn = createTurns();
@@ -63,10 +63,11 @@ export class Rooms {
    * @param server the only server whose links are accepted.
    * @param settleMs how long after a turn Paseo may still learn of work that the turn left running.
    * @param patienceMs how long the command waits for a move. After that it goes on in the background.
+   * @param requests keeps what is open in a room, see requests.mjs.
    * @param moves carries out moves, see moves.mjs.
    */
-  constructor({ root, token, bindings, handover, checkTools, moves = null, log = () => {}, settleMs = 1000, patienceMs = 20000, server = usualServer }) {
-    Object.assign(this, { root, token, bindings, handover, checkTools, moves, log, settleMs, patienceMs, server, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }) });
+  constructor({ root, token, bindings, handover, requests = null, checkTools, moves = null, log = () => {}, settleMs = 1000, patienceMs = 20000, server = usualServer }) {
+    Object.assign(this, { root, token, bindings, handover, requests, checkTools, moves, log, settleMs, patienceMs, server, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }) });
     this.#connect = createConnect(bindings, this.#inTurn);
   }
 
@@ -104,11 +105,37 @@ export class Rooms {
     void this.#reopen(agentId);
   }
 
-  /** @param request `{ token, command, agent, invite, name, to }` from the `rooms` command. */
-  async run({ token, command, agent, invite, name, to }) {
+  /** @param request `{ token, command, agent, invite, name, to, row }` from the `rooms` command. */
+  async run({ token, ...request }) {
     if (!sameToken(this.token, token)) throw failure('unauthorized', 'This token does not belong to the rooms command of this plugin.');
+    return this.#do(request);
+  }
+
+  /**
+   * What the page of the owner shows: every connection as in `rooms status`, and the list of one of them as in
+   * `rooms requests`. Why there is no list is in `error`, so that the page can still show the connections.
+   */
+  async page(agent) {
+    const answer = { version: 1, connections: [], agent: null, list: null, error: null };
+    try {
+      // The connections are known only once the plugin has started.
+      if (!this.seats) throw failure('plugin_starting', 'The plugin is still starting.');
+      answer.connections = (await this.#do({ command: 'status' })).agents;
+      answer.agent = (answer.connections.find(item => item.agent_id === agent) ?? answer.connections[0])?.agent_id ?? null;
+      if (answer.agent) answer.list = await this.#do({ command: 'requests', agent: answer.agent });
+    } catch (error) { answer.error = problemOf(error); }
+    return answer;
+  }
+  /** Closes or reopens a row for the person at the page. The page can do nothing else. */
+  async pageMark({ agent, row, state, name }) {
+    try { return { result: await this.#do({ command: state === 'closed' ? 'close' : 'reopen', agent, row, name }), error: null }; }
+    catch (error) { return { result: null, error: problemOf(error) }; }
+  }
+
+  async #do({ command, agent, invite, name, to, row }) {
     if (this.#stopping) throw failure('plugin_stopping', 'The plugin is stopping. Nothing was done. Try again in a moment.');
-    const commands = { connect: () => this.#connectAgent(agent, invite, name), status: () => this.#status(agent), move: () => this.#move(agent, to), disconnect: () => this.#disconnect(agent) };
+    const commands = { connect: () => this.#connectAgent(agent, invite, name), status: () => this.#status(agent), move: () => this.#move(agent, to), disconnect: () => this.#disconnect(agent),
+      requests: () => this.requests.list(this.#openSeat(agent)), close: () => this.requests.mark(this.#openSeat(agent), row, 'closed', name), reopen: () => this.requests.mark(this.#openSeat(agent), row, 'open', name) };
     if (!Object.hasOwn(commands, command)) throw failure('invalid_request', 'Unknown command.');
     const work = commands[command]();
     this.#running.add(work);
@@ -230,6 +257,7 @@ export class Rooms {
       rmSync(path.join(directory, `${connectionId}.json`), { force: true });
     } catch (error) { this.log(`agent=${agentId} connection=${connectionId} could not delete its credential code=${codeOf(error)}`); }
     try { this.handover.forget(agentId, connectionId); } catch (error) { this.log(`agent=${agentId} connection=${connectionId} could not delete its list of given messages code=${codeOf(error)}`); }
+    try { this.requests?.forget(connectionId); } catch (error) { this.log(`agent=${agentId} connection=${connectionId} could not delete the marks of its requests code=${codeOf(error)}`); }
   }
 
   /** Ends an agent's wait for its tools. */
@@ -319,6 +347,13 @@ export class Rooms {
   }
 
   #seatOf(agentId, { connection_id }) { return this.seats.list().find(item => item.agentId === agentId && item.connectionId === connection_id); }
+
+  /** The connection of an agent whose room can be asked now. */
+  #openSeat(agent) {
+    const { agentId, connection } = this.#findConnected(agent), seat = this.#seatOf(agentId, connection);
+    if (!seat?.runtime || !seat.client?.row) throw failure('seat_not_open', 'The room connection of this agent is not open now, so the room cannot be asked. "rooms status" shows why.');
+    return { agentId, connectionId: connection.connection_id, roomName: connection.room_name, client: seat.client };
+  }
 
   async #status(agent) {
     const items = agent === undefined ? this.bindings.list() : [this.#findConnected(agent)];

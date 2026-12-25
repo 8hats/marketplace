@@ -44,7 +44,7 @@ function privateDirectory(directory) {
 
 /** Creates the storage folders. An existing folder open to others is refused, not changed. */
 export function prepareStorage(root) {
-  const directories = [root, ...['seats', 'runtime', 'shims', 'handover'].map(name => path.join(root, name))];
+  const directories = [root, ...['seats', 'runtime', 'shims', 'handover', 'requests'].map(name => path.join(root, name))];
   directories.forEach(refuseLinks);
   directories.forEach(privateDirectory);
 }
