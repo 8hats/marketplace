@@ -98,15 +98,15 @@ export class Calls {
     return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId && !connection.move?.to);
   }
 
-  /**
-   * Run this right before anything is done or answered for the agent. The seat's client must hold the
-   * connection that the agent is bound to, or none, as after `disconnect_from_room`.
-   */
   /** Why no file can be sent at all, or null. */
   noFiles() {
     return this.fileShim !== null ? null : `The file was not sent, because the plugin started without a safe interpreter for the room tools. ${this.launcherError()} Ask the owner to repair this and to reload the plugin, and then send the file again. Do not have this agent opened again before that: it would lose the room tools that still work.`;
   }
 
+  /**
+   * Run this right before anything is done or answered for the agent. The seat's client must hold the
+   * connection that the agent is bound to, or none, as after `disconnect_from_room`.
+   */
   #assertBound(seat) {
     if (this.seats.stopping) throw failure('stopping', 'The plugin is stopping.');
     const actual = seat.client?.row?.connection_id ?? seat.connectionId;
