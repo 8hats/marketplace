@@ -88,6 +88,8 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       wakes.opened(request.agentId);
       if (!shim || !request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
+        // Also remembers a fault that only this opening meets. Without that, nothing gives the agent its tools after the repair.
+        checkTools?.();
         const settings = shimSettings(root, shim, request.agentId, request.provider, share ?? shareFolder(env), programs, storageFolders(env));
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);

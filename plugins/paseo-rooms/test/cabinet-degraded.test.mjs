@@ -222,3 +222,23 @@ test('a file named by its path is not sent on to a shell command that does not h
   assert.match(started.message, /reload the plugin, and then send the file again\. Do not have this agent opened again/);
   repair();
 });
+
+test('a closed agent that is opened while the launcher is unsafe gets its room tools and its message after the repair', async t => {
+  const root = scratch(t, true), room = new FakeRoom({ origin }), plugin = start(t, root, room, { cabinet: true });
+  const paseo = new FakePaseo(plugin, { agent: { status: 'closed' }, other: {} });
+  await until(() => plugin.lines.some(line => line.startsWith('started')), 'plugin start');
+  await paseo.endTurn('other');
+  const { stdout, stderr } = await runRooms(root, ['connect', 'agent'], room.invite() + '\n');
+  assert.match(stdout, /when Paseo next opens it/, stderr);
+  // Between the fault and its repair only this opening looks at the launcher: no status, no message and no turn.
+  const repair = hideNode(t);
+  await paseo.open('agent');
+  repair();
+  assert.equal(paseo.agent('agent').mcpServers['paseo-rooms'], undefined);
+  assert.equal(plugin.lines.filter(line => line.startsWith('wakes wait')).length, 1, 'the log names the fault');
+  room.post('postMessage', 'after the repair');
+  await until(() => paseo.accepted.some(item => item.agent === 'agent'), 'a wake without a reload by the owner');
+  assert.ok(paseo.agent('agent').mcpServers['paseo-rooms'], 'woken with its room tools');
+  assert.deepEqual(paseo.reloaded, ['agent']);
+  assert.equal(paseo.accepted.length, 1);
+});
