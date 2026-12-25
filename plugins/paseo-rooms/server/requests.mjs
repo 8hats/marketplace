@@ -293,9 +293,10 @@ export class Requests {
     return new Map();
   }
 
+  /** Made at its first use, not at the start: if it is a link or open to others, only this list is refused and rooms go on. */
   #directory() {
     const directory = path.join(this.root, 'requests');
-    checkAgentDirectory(directory);
+    checkAgentDirectory(directory, { create: true });
     return directory;
   }
   #file(connectionId) { return path.join(this.#directory(), `${connectionId}.json`); }

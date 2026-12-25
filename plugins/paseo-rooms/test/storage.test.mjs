@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -50,6 +51,13 @@ test('a link above the storage folder is refused before anything is created', t 
   assert.ok(!existsSync(path.join(inside, 'seats')));
 });
 
+test('storage.mjs is still the file of 0.4.1', () => {
+  // A package that carries this plugin updates it only if this file is the same in both versions, as long as connections
+  // are saved. If the format of the saved connections has to change, that needs a decision first; then change this hash.
+  const bytes = readFileSync(new URL('../server/storage.mjs', import.meta.url));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), '31424c4c1c04370b8856ec0fb06cf933832135ccb0ba55fe7cf3f93d4d11b422');
+});
+
 test('bindings.json has the version 1 format, mode 0600 and no leftovers', t => {
   const root = scratch(t);
   prepareStorage(root);
@@ -57,7 +65,7 @@ test('bindings.json has the version 1 format, mode 0600 and no leftovers', t => 
   const file = path.join(root, 'bindings.json');
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { version: 1, agents: { 'agent-a': { connections: [{ ...connection, state: 'active', announced_seq: 0 }] } } });
   assert.equal(mode(file), 0o600);
-  assert.deepEqual(readdirSync(root).sort(), ['bindings.json', 'handover', 'requests', 'runtime', 'seats', 'shims']);
+  assert.deepEqual(readdirSync(root).sort(), ['bindings.json', 'handover', 'runtime', 'seats', 'shims']);
   assert.deepEqual(new Bindings(root).list(), [{ agentId: 'agent-a', connection: { ...connection, state: 'active', announced_seq: 0 } }]);
 });
 

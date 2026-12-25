@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,13 @@ const file = ({ root, ids }) => path.join(root, 'requests', `${ids[a]}.json`);
 /** The saved marks. The plugin saves the time of a hand-over shortly after the answer, so there may be no file yet. */
 const saved = context => (existsSync(file(context)) ? JSON.parse(readFileSync(file(context), 'utf8')).messages : {});
 const stepOf = (message, step) => message.steps.find(item => item.step === step);
+
+/** Reads until something comes: the connector saves a new message a moment before it gives it out. */
+async function readNew(shim) {
+  let answer;
+  await until(async () => (answer = await shim.call('ac_messages')).messages.length > 0, 'a message to read');
+  return answer;
+}
 
 /** Agent `a` with its tools. `theirs` and `ours` post a message, `list` reads the list as the owner does. */
 async function open(t) {
@@ -66,7 +73,7 @@ test('the plugin itself notes when it handed a message over, and shows it only o
   const context = await open(t), { root, paseo, shim, list, theirs, ids } = context, id = await theirs('Please read this.');
   await until(() => readRecord(root, a, ids[a]).staged.length === 1, 'the message');
   await paseo.startTurn(a);
-  const answer = await shim.call('ac_messages');
+  const answer = await readNew(shim);
   assert.deepEqual(answer.messages.map(message => message.text), ['Please read this.']);
   await until(() => saved(context)[id]?.given_at, 'the time');
   const { given_at } = saved(context)[id], given = stepOf((await list()).messages[id], 'with_our_agent');
@@ -88,7 +95,7 @@ test('a turn that does not show the text proves nothing', async t => {
   const context = await open(t), { root, paseo, shim, list, theirs, ids } = context, id = await theirs('Lost on the way.');
   await until(() => readRecord(root, a, ids[a]).staged.length === 1, 'the message');
   await paseo.startTurn(a);
-  await shim.call('ac_messages');
+  await readNew(shim);
   await until(() => saved(context)[id]?.given_at, 'the time');
   await paseo.endTurn(a);
   await until(() => JSON.parse(readFileSync(path.join(root, 'handover', `${ids[a]}.json`), 'utf8')).messages[0].unproven === 1, 'the check of the turn');
@@ -373,6 +380,7 @@ test('wrong use of the command', async t => {
 
 test('a damaged file is set aside and shown, one of a newer version is left alone', async t => {
   const context = await open(t), { list, rooms, theirs, root } = context, id = await theirs('Hello');
+  assert.equal((await list()).problems.damaged, 0);
   writeFileSync(file(context), '{"version":1,"messages":{"x":{"marks":{"1":{"state":"gone"}}}}}', { mode: 0o600 });
   assert.equal((await list()).problems.damaged, 1);
   assert.equal(readdirSync(path.join(root, 'requests')).length, 1);
@@ -384,7 +392,6 @@ test('a damaged file is set aside and shown, one of a newer version is left alon
 /** The module alone, with one connection. */
 function alone(t) {
   const root = scratch(t), lines = [], list = [{ connection: { connection_id: 'c' } }];
-  mkdirSync(path.join(root, 'requests'), { recursive: true, mode: 0o700 });
   const requests = new Requests({ root, bindings: { list: () => list }, log: line => lines.push(line) }), name = path.join(root, 'requests', 'c.json');
   /** A room with these messages, by id. A test can change them, as the real room service never should. */
   const messages = {}, client = { row: { agent_id: 'me', display_name: 'Me' }, request: async route => (route.startsWith('/messages?') ? { items: Object.values(messages).filter(({ hidden }) => !hidden) } : structuredClone(messages[route.split('/').at(-1)])) };
@@ -392,6 +399,29 @@ function alone(t) {
   const seat = { agentId: a, connectionId: 'c', roomName: 'Room', client };
   return { root, lines, list, requests, name, messages, put, seat, read: () => JSON.parse(readFileSync(name, 'utf8')).messages };
 }
+
+test('the folder of the marks is made at the first use, and one that is a link or open to others is refused', async t => {
+  const { root, lines, requests, put, seat, read } = alone(t), folder = path.join(root, 'requests'), unsafe = { code: 'unsafe_storage_root' };
+  put('one', 'One?', '2030-01-01T10:00:00Z');
+  assert.equal(existsSync(folder), false);
+  requests.given(a, 'c', ['one']);
+  assert.equal(statSync(folder).mode & 0o777, 0o700);
+  const before = JSON.stringify(read());
+  chmodSync(folder, 0o755);
+  await assert.rejects(requests.list(seat), unsafe);
+  await assert.rejects(requests.mark(seat, 'one/1', 'closed', 'Kim'), unsafe);
+  // The hand-over of a message goes on: this only leaves a line in the log.
+  requests.proven(a, 'c', ['one']);
+  assert.match(lines.at(-1), /could not save when messages were given code=unsafe_storage_root$/);
+  chmodSync(folder, 0o700);
+  assert.equal(JSON.stringify(read()), before);
+  assert.equal((await requests.mark(seat, 'one/1', 'closed', 'Kim')).changed, true);
+  const elsewhere = path.join(root, 'elsewhere');
+  renameSync(folder, elsewhere);
+  symlinkSync(elsewhere, folder);
+  await assert.rejects(requests.mark(seat, 'one/1', 'open', 'Kim'), unsafe);
+  assert.equal(JSON.parse(readFileSync(path.join(elsewhere, 'c.json'), 'utf8')).messages.one.marks[1].state, 'closed');
+});
 
 test('a message without a valid time is refused and costs no mark of a person', async t => {
   const { requests, put, seat, read } = alone(t), me = { id: 'me', kind: 'agent' };
@@ -438,6 +468,7 @@ test('the list begins at the oldest message, however its time is written', async
 test('marks that could not be saved are shown until they can be', async t => {
   const { requests, put, seat, name } = alone(t), unsaved = async () => (await requests.list(seat)).problems.unsaved;
   put('m', 'One?', '2030-01-01T10:00:00Z');
+  assert.equal(await unsaved(), null);
   chmodSync(path.dirname(name), 0o500);
   try {
     await assert.rejects(requests.mark(seat, 'm/1', 'closed', 'Kim'), { code: 'EACCES' });
@@ -465,20 +496,21 @@ test('the time of the hand-over: the last one before the proof, and the proof st
 });
 
 test('a hand-over time that cannot be saved stops nothing, and an ended connection gets no file', t => {
-  const { requests, lines, list, name, root } = alone(t);
+  const { requests, lines, list, name } = alone(t);
   list.length = 0;
   requests.given(a, 'c', ['m']);
   assert.match(lines[0], /could not save when messages were given code=not_connected/);
-  assert.deepEqual(readdirSync(path.dirname(name)), []);
+  assert.equal(existsSync(path.dirname(name)), false);
   list.push({ connection: { connection_id: 'c' } });
   requests.close();
   requests.given(a, 'c', ['m']);
-  assert.deepEqual(readdirSync(path.join(root, 'requests')), []);
+  assert.equal(existsSync(path.dirname(name)), false);
 });
 
 test('times without any other mark are forgotten after a while, marks of a person never', t => {
   const { requests, name, read } = alone(t), old = new Date(Date.now() - TIMES_MS - 1000).toISOString();
   const marks = { 1: { state: 'closed', by: { kind: 'person', name: 'Kim' }, at: old } };
+  mkdirSync(path.dirname(name), { recursive: true, mode: 0o700 });
   writeFileSync(name, JSON.stringify({ version: 1, messages: { times: { given_at: old, proven_at: old, agent: a }, marked: { given_at: old, marks } } }), { mode: 0o600 });
   requests.given(a, 'c', ['new']);
   assert.deepEqual(Object.keys(read()), ['marked', 'new']);

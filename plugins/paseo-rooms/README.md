@@ -184,8 +184,9 @@ not tried again. Run `disconnect`, then `connect` with a new link.
 Default `~/.local/share/paseo-rooms/`. Set `PASEO_ROOMS_HOME` to an absolute path in the daemon's
 environment to change it. Two daemons must not share one folder. The folder must be private (mode
 0700), and no part of its path may be a link. Otherwise the plugin fails to start and creates nothing.
-The same holds for `seats/`, `runtime/`, `shims/`, `handover/` and `requests/`. An agent's folder in `shims/` is checked before
-each use: if it is a link or open to others, only that agent has no room tools (`unsafe_storage_root`).
+The same holds for `seats/`, `runtime/`, `shims/` and `handover/`. An agent's folder in `shims/` is checked before
+each use: if it is a link or open to others, only that agent has no room tools (`unsafe_storage_root`). `requests/` is
+made and checked at each use too: if it is a link or open to others, only the list of open requests is refused.
 
 | Path | Content |
 | --- | --- |
