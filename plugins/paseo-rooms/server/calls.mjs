@@ -102,6 +102,11 @@ export class Calls {
    * Run this right before anything is done or answered for the agent. The seat's client must hold the
    * connection that the agent is bound to, or none, as after `disconnect_from_room`.
    */
+  /** Why no file can be sent at all, or null. */
+  noFiles() {
+    return this.fileShim !== null ? null : `The file was not sent, because the plugin started without a safe interpreter for the room tools. ${this.launcherError()} Ask the owner to repair this and to reload the plugin, and then send the file again. Do not have this agent opened again before that: it would lose the room tools that still work.`;
+  }
+
   #assertBound(seat) {
     if (this.seats.stopping) throw failure('stopping', 'The plugin is stopping.');
     const actual = seat.client?.row?.connection_id ?? seat.connectionId;
@@ -126,7 +131,7 @@ export class Calls {
       // forged request. A saved answer is still given: that file was sent before.
       if (!saved && name === 'ac_send_file' && this.fileShim !== undefined && (this.fileShim === null || shim !== this.fileShim)) {
         // Then nothing shows whether this one is outdated. Opened again now, the agent would get no room tools at all.
-        if (this.fileShim === null) throw failure('launcher_unavailable', `The file was not sent, because the plugin started without a safe interpreter for the room tools. ${this.launcherError()} Ask the owner to repair this and to reload the plugin, and then send the file again. Do not have this agent opened again before that: it would lose the room tools that still work.`);
+        if (this.fileShim === null) throw failure('launcher_unavailable', this.noFiles());
         throw failure('outdated_shim', 'The room tools were updated after this file command was given out, so this request sent nothing. Open the agent again, and send the file with the command that the description of ac_send_file names then.');
       }
     }

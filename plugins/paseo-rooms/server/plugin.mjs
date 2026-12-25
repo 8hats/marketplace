@@ -37,25 +37,39 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
     const filename = installConnector(root, connectorSource);
     const shim = cabinet && !programs.node ? null : installShim(root, cabinet ? cabinetShim(shimSource, programs) : shimSource);
     if (cabinet && shim) retireShims(shim, log);
-    // The start has already logged why there is no launcher.
-    let toolsError = shim ? null : programs.launcherError;
-    // An interpreter or a folder can become unsafe, or be repaired, while the plugin runs.
-    const checkTools = cabinet ? () => {
-      try { checkShim(root, shim, programs); } catch (error) {
-        if (toolsError !== error.message) log(`wakes wait, because the room tools cannot start: ${error.message}`);
-        toolsError = error.message;
+    // A program or a folder can become unsafe, or be repaired, while the plugin runs. Each change is logged once.
+    const watched = (check, broken, repaired, known = null) => () => {
+      try { check(); } catch (error) {
+        if (known !== error.message) log(`${broken}: ${error.message}`);
+        known = error.message;
         throw error;
       }
-      if (toolsError) log('wakes go on, because the room tools can start again');
-      toolsError = null;
-    } : undefined;
+      if (known === null) return;
+      known = null;
+      repaired();
+    };
+    // The start has already logged why there is no launcher.
+    const checkTools = cabinet ? watched(() => checkShim(root, shim, programs), 'wakes wait, because the room tools cannot start', () => {
+      log('wakes go on, because the room tools can start again');
+      rooms.repaired();
+    }, shim ? null : programs.launcherError) : undefined;
+    const checkCommand = programs?.script ? watched(() => programs.checkCli(), 'wakes through the Paseo CLI wait, because it cannot be started safely',
+      () => log('wakes through the Paseo CLI go on, because it can be started safely again')) : undefined;
+    const checkCli = () => {
+      // Without its interpreter the room tools cannot start either, and that is reported as their problem.
+      try { programs.checkNode(); } catch (error) { checkTools(); throw error; }
+      checkCommand();
+    };
     const launcherError = () => {
       try { checkTools?.(); } catch (error) { return error.message; }
+      if (checkCommand && wakes.needsCli()) {
+        try { checkCli(); } catch (error) { return `${error.message} Agents are not woken through the Paseo CLI until this is repaired. No reload is needed.`; }
+      }
       return programs?.launcherError;
     };
     const handover = new Handover({ root, bindings, log });
     const rooms = new Rooms({ root, bindings, handover, log, checkTools, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
-    const wakes = new Wakes({ bindings, handover, log, checkTools, cli: PaseoCli.find({ root, env, cabinet, programs, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
+    const wakes = new Wakes({ bindings, handover, log, checkTools, cli: PaseoCli.find({ root, env, cabinet, programs: programs && { ...programs, checkCli }, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
       recoverTools: agentId => rooms.recoverTools(agentId), ...wakeOptions });
     const moves = new Moves({ root, bindings, handover, wakes, log, ...moveOptions,
       onMoved: (from, to) => { rooms.moved(from, to); faults?.close(from); }, onResumed: agentId => rooms.giveTools(agentId) });
@@ -134,7 +148,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       moves.resume();
       const opened = seats.list().length;
       const tools = await listTools(connector);
-      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, launcherError, calls: new Calls({ root, seats, bindings, handover, tools, log, fileShim: cabinet ? shim && path.basename(shim) : undefined, launcherError, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, checkTools, launcherError, calls: new Calls({ root, seats, bindings, handover, tools, log, fileShim: cabinet ? shim && path.basename(shim) : undefined, launcherError, onRead: agentId => wakes.read(agentId), ...callOptions }) });
       await socket.listen();
       log(`started, saved seats: ${opened}`);
     }).catch(error => {

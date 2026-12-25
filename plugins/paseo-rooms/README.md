@@ -42,7 +42,9 @@ and checks the records again before the shell command or a room tool reads a fil
 An unreadable index blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
 After an update, a shim that is still open from before is refused (`outdated_shim`) until the agent is opened again;
 its other calls go on. A `send` or `save` command that an agent kept from before the update ends with Node's
-`Cannot find module` and does nothing: open the agent again and use the command that its tools name then.
+`Cannot find module` and does nothing. Look at `rooms status` first: while it names a problem of the launcher, repair
+that before anything else, because an agent opened meanwhile gets no room tools. Then open the agent again and use the
+command that its tools name.
 This prevents mistakes, not a forged request.
 
 For package builders, `server/check-activation.mjs` is the read-only check before
@@ -88,7 +90,12 @@ reload the plugin before running the command directly.
 
 If the interpreter or a folder above it becomes unsafe while the plugin runs, wakes wait too. The log says so once,
 with the path, and `status` gives the reason. After the repair no reload is needed: the waiting messages wake
-their agents after at most about a minute, and the log says that wakes go on.
+their agents after at most about a minute, and the log says that wakes go on. An agent that still waits for its room
+tools is not opened again before the repair, and `status` says so instead of advising it.
+
+Before Paseo's first API hook, wakes need the Paseo CLI. If its folder, or one above it, becomes unsafe meanwhile, the log
+and `status` name the folder and the command that repairs it. This needs no reload either. Room tools and polling go on,
+and after the first hook wakes no longer need the CLI, except to finish one that it had begun.
 
 The checks cover the programs that the plugin starts and the folders above them, not every file that those programs
 load. The CLI of the running installation belongs to the same files as the daemon itself.

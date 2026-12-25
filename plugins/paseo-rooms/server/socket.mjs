@@ -42,8 +42,8 @@ export class ShimSocket {
   #listed = new Set();
   #shareErrors = new Set();
 
-  constructor({ root, tools, calls, rooms, programs, checkShare, launcherError = () => undefined, log = () => {}, lineMs = 10000 }) {
-    Object.assign(this, { root, tools, calls, rooms, programs, checkShare, launcherError, log, lineMs });
+  constructor({ root, tools, calls, rooms, programs, checkShare, checkTools, launcherError = () => undefined, log = () => {}, lineMs = 10000 }) {
+    Object.assign(this, { root, tools, calls, rooms, programs, checkShare, checkTools, launcherError, log, lineMs });
   }
 
   /**
@@ -105,7 +105,11 @@ export class ShimSocket {
         }
         throw error;
       }
-      this.#end(socket, { result });
+      // Not a refusal: a file that was sent before still gets its saved answer. The shim then gives no advice that needs the launcher.
+      const no_files = this.calls.noFiles();
+      let launcher_error;
+      if (!no_files) try { this.checkTools?.(); } catch (error) { launcher_error = error.message; }
+      this.#end(socket, { result: { ...result, ...(no_files && { no_files }), ...(launcher_error && { launcher_error }) } });
       return;
     }
     if (this.programs && request.op === 'check_sandbox') {

@@ -170,6 +170,11 @@ export class Wakes {
     }
   }
 
+  /** Whether wakes still go through the Paseo CLI: before the first hook, and after it for a wake that the CLI began. */
+  needsCli() {
+    return Boolean(this.cli) && (!this.#paseo || this.bindings.list().some(({ connection: { wake } }) => wake?.text && wake.cli !== undefined));
+  }
+
   /** A hint of the connector. After each start it repeats them for all unread events. */
   hint({ agentId, connectionId, event }) {
     if (event.status !== 'event' || !Object.hasOwn(PATHS, event.event.resource?.kind)) return;

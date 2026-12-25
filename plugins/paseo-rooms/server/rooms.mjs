@@ -84,6 +84,13 @@ export class Rooms {
     if (!this.#waiting.has(agentId)) this.#waiting.set(agentId, { tools: 'next_open', queue: Promise.resolve() });
     return this.#reopen(agentId);
   }
+  /** The room tools can start again. A waiting agent that has nothing to do gets them now, without another turn. */
+  repaired() {
+    for (const [agentId, waiting] of this.#waiting) {
+      if (waiting.tools === 'launcher_unavailable') waiting.tools = 'next_open';
+      void this.#reopen(agentId);
+    }
+  }
   /** The agent is being opened with its room tools. */
   opened(agentId) { this.#settle(agentId, 'opened'); }
   /** The connection of one agent belongs to another now, which was opened without it. */
@@ -232,6 +239,9 @@ export class Rooms {
     this.#waiting.delete(agentId);
   }
 
+  /** Whether an agent that is opened now gets no room tools. The check itself logs why. */
+  #isBroken() { try { this.checkTools?.(); return false; } catch { return true; } }
+
   /** How long Paseo may still learn of work that the agent's last turn left running. */
   #settleLeft(agentId) { return (this.#turnEnds.get(agentId) ?? -Infinity) + this.settleMs - performance.now(); }
 
@@ -263,6 +273,8 @@ export class Rooms {
       const agent = this.#paseo.agents.ref(agentId), found = (await agent.refresh())?.agent;
       if (!waits()) return waiting.tools;
       if (!found) { this.#settle(agentId, 'agent_gone'); return waiting.tools; }
+      // Opened now, it would lose its session and still have no room tools. `repaired` tries again.
+      if (this.#isBroken()) return waiting.tools = 'launcher_unavailable';
       // Paseo would unarchive it. It and a closed agent get their tools when they are opened. They keep
       // waiting, because Paseo still calls an agent closed that it began to open before it had a room.
       if (found.archivedAt || found.status === 'closed') return waiting.tools = 'next_open';
@@ -279,7 +291,9 @@ export class Rooms {
       await agent.reload();
       // The reload opened the agent through `opened`, unless its tools could not be prepared.
       if (waiting.tools === 'opened') waiting.tools = 'ready';
-      else if (this.#waiting.get(agentId) === waiting) this.#settle(agentId, 'without_tools');
+      else if (this.#waiting.get(agentId) === waiting) {
+        if (this.#isBroken()) waiting.tools = 'launcher_unavailable'; else this.#settle(agentId, 'without_tools');
+      }
       this.log(`agent=${agentId} was reopened for its room tools`);
     } catch (error) {
       this.log(`agent=${agentId} could not be reopened for its room tools code=${codeOf(error)}`);
@@ -287,7 +301,7 @@ export class Rooms {
       // disconnected, or that Paseo opened by itself, does not, and a newer entry is not replaced.
       const ended = waiting.tools === 'disconnected' || (waiting.tools === 'opened' && !reloading);
       if (!ended) {
-        waiting.tools = 'reopen_failed';
+        waiting.tools = this.#isBroken() ? 'launcher_unavailable' : 'reopen_failed';
         if (!this.#stopping && !this.#waiting.has(agentId)) this.#waiting.set(agentId, waiting);
       }
     }
@@ -308,13 +322,14 @@ export class Rooms {
 
   async #status(agent) {
     const items = agent === undefined ? this.bindings.list() : [this.#findConnected(agent)];
+    const isBroken = this.#isBroken(), toolsOf = waiting => (waiting && isBroken ? 'launcher_unavailable' : waiting?.tools ?? null);
     return { agents: await Promise.all(items.map(async ({ agentId, connection }) => {
       const seat = this.#seatOf(agentId, connection), { move } = connection;
       const health = seat?.client?.row ? seat.client.monitorHealth() : null;
       // A paused seat may still be closing.
       const state = connection.state === 'paused' ? connection.reason ?? 'paused' : health?.state ?? (hasLeft(seat) ? 'left_by_agent' : seat?.error ?? 'opening');
       const { codes, unread } = this.faults(agentId, connection);
-      return { agent_id: agentId, room_name: connection.room_name, state, ...(move?.to && { move: { to: move.to, error: this.moves.problem(agentId) } }), unread: health?.pending_events ?? null, wakes: connection.wakes ?? 0, tools: this.#waiting.get(agentId)?.tools ?? null,
+      return { agent_id: agentId, room_name: connection.room_name, state, ...(move?.to && { move: { to: move.to, error: this.moves.problem(agentId) } }), unread: health?.pending_events ?? null, wakes: connection.wakes ?? 0, tools: toolsOf(this.#waiting.get(agentId)),
         activity: await this.activity(agentId), faults: codes, handover: { ...this.handover.problems(agentId, connection.connection_id), unread } };
     })) };
   }
