@@ -299,7 +299,7 @@ test('looking at the history of an archived agent does not resume its seat, open
   room.post('postMessage', 'before');
   await woken(paseo);
   await paseo.archive(a);
-  room.post('postMessage', 'while archived');
+  const second = room.post('postMessage', 'while archived');
   await until(() => leases(root, agents)[a] === undefined, 'the released lease');
   const request = openRequest(a, { purpose: 'history' });
   assert.equal((await plugin.hooks['agent.open.before']({ request }, { paseo: paseo.api })), request);
@@ -313,6 +313,23 @@ test('looking at the history of an archived agent does not resume its seat, open
   assert.match(to(paseo)[1].text, /Reminder: 1 message|1 new message from .* 1 older message/);
   assert.equal(saved(root).state, 'active');
   assert.equal(saved(root).reason, undefined);
+  await arrived(root, second);
+  assert.deepEqual(await read(t, paseo, root), ['before', 'while archived']);
+});
+
+test('a message sent while the agent was archived gets a notice of its own after the agent is opened', async t => {
+  const { root, room, paseo } = await withPaseo(t);
+  room.post('postMessage', 'before');
+  await woken(paseo);
+  await paseo.archive(a);
+  const second = room.post('postMessage', 'while archived');
+  await paseo.open(a);
+  await woken(paseo, 2);
+  await arrived(root, second);
+  // The first wake after the opening names it as new, or it came later and gets the next wake, after this turn.
+  const isNew = ({ text }) => /1 new message from/.test(text);
+  if (!isNew(to(paseo)[1])) await paseo.endTurn(a);
+  await until(() => to(paseo).slice(1).some(isNew), 'the notice of the second message');
   assert.deepEqual(await read(t, paseo, root), ['before', 'while archived']);
 });
 
