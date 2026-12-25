@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { PaseoCli } from '../server/paseo-cli.mjs';
 import { cabinetPrograms, checkRuntime } from '../server/programs.mjs';
 import fs, { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import { scratch } from '../test-support/storage.mjs';
 
 const home = '/home/owner', local = home + '/.local', prefix = local + '/opt/paseo-0.22.4';
@@ -419,4 +421,63 @@ test('all writable parents on each path are named in a single quoted repair comm
     assert.equal(error.message.split('chmod ').length, 2);
     return true;
   });
+});
+
+/** Real folders, seen as installed by root. `codex` puts a program there and says whether it may be the sandbox. */
+function place(t) {
+  const root = scratch(t);
+  mkdirSync(root, { recursive: true });
+  const top = fs.realpathSync(root), { options } = host({ execPath: system }), io = { ...options.io }, synthetic = io.lstatSync;
+  io.lstatSync = (file, look) => {
+    if (!file.startsWith(top + '/') && !top.startsWith(file)) return synthetic(file, look);
+    const info = fs.lstatSync(file, look);
+    if (info) Object.assign(info, { uid: 0, mode: info.mode & ~0o7777 | 0o755 });
+    return info;
+  };
+  const codex = (folder, homedir) => {
+    const file = path.join(top, folder, 'codex');
+    mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '');
+    try { cabinetPrograms({ ...options, io, account: { ...account, homedir } }).checkSandbox(system, file); return 'accepted'; }
+    catch (error) { assert.equal(error.code, 'sandbox_unavailable'); return 'refused'; }
+  };
+  mkdirSync(path.join(top, 'homes/me'), { recursive: true });
+  return { top, codex };
+}
+
+test('Codex in the home folder is refused as the sandbox, also when the system names that folder through a link', t => {
+  const { top, codex } = place(t), linked = path.join(top, 'link/me');
+  fs.symlinkSync('homes', path.join(top, 'link'));
+  assert.equal(codex('homes/me/tools', linked), 'refused');
+  assert.equal(codex('homes/me2/tools', linked), 'accepted');
+  // The link is followed again for every use.
+  mkdirSync(path.join(top, 'moved'));
+  fs.rmSync(path.join(top, 'link'));
+  fs.symlinkSync('moved', path.join(top, 'link'));
+  mkdirSync(path.join(top, 'moved/me'));
+  assert.equal(codex('homes/me/tools', linked), 'accepted');
+  assert.equal(codex('moved/me/tools', linked), 'refused');
+});
+
+test('Codex in the home folder is refused as the sandbox, also when the system names that folder with a slash at the end', t => {
+  const { top, codex } = place(t), slash = path.join(top, 'homes/me') + '/';
+  assert.equal(codex('homes/me/tools', slash), 'refused');
+  assert.equal(codex('homes/me2/tools', slash), 'accepted');
+});
+
+test('no Codex is the sandbox when the home folder is the root of the system', t => {
+  const { top, codex } = place(t);
+  assert.equal(codex('opt/tools', path.join(top, 'homes/me')), 'accepted');
+  assert.equal(codex('opt/tools', '/'), 'refused');
+});
+
+test('Codex inside a bare Git repository is refused as the sandbox', t => {
+  const { top, codex } = place(t), homedir = path.join(top, 'homes/me'), parts = ['HEAD', 'objects', 'refs'];
+  for (const missing of parts) {
+    for (const name of parts) if (name !== missing) mkdirSync(path.join(top, 'no-' + missing, name), { recursive: true });
+    assert.equal(codex('no-' + missing + '/tools', homedir), 'accepted', missing);
+  }
+  execFileSync('git', ['init', '--quiet', '--bare', path.join(top, 'bare')]);
+  assert.equal(codex('bare', homedir), 'refused');
+  assert.equal(codex('bare/tools/bin', homedir), 'refused');
 });

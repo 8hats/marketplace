@@ -77,6 +77,22 @@ export function trustedProgram(file, native, io = fs) {
   catch { return false; }
 }
 
+/** Whether this program lies in the home folder, under the real path of that folder now. If that path cannot be found out, the answer is yes. */
+function inRealHome(file, homedir) {
+  let home = homedir;
+  // A home folder that does not exist holds no program.
+  try { home = fs.realpathSync(homedir); } catch (error) { if (error.code !== 'ENOENT') return true; }
+  return file.startsWith(home.endsWith('/') ? home : home + '/');
+}
+
+/** Whether a folder above this program is a Git repository without a `.git` entry, as `git init --bare` makes it. */
+function inBareRepository(file, io) {
+  for (let folder = path.dirname(file); ; folder = path.dirname(folder)) {
+    if (['HEAD', 'objects', 'refs'].every(name => io.lstatSync(path.join(folder, name), { throwIfNoEntry: false }))) return true;
+    if (folder === path.dirname(folder)) return false;
+  }
+}
+
 // The worker is forked by Paseo. Derive only its sibling or enclosing CLI, never walk up
 // through unrelated node_modules, NODE_PATH or a PASEO_CLI from the environment.
 export function cabinetPrograms({ entry = process.argv[1], execPath = process.execPath, electron = Boolean(process.versions.electron),
@@ -147,6 +163,9 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
       }
       checkNode(node);
       if (!trustedProgram(provider, true, io)) throw failure('sandbox_unavailable', provider + ': Only root may be able to change this program and every folder above it.');
+      // From here on the path has no link, so it can be compared with the real path of the home folder.
+      if (inRealHome(provider, account.homedir)) throw failure('sandbox_unavailable', 'Unknown Cabinet sandbox program.');
+      if (inBareRepository(provider, io)) throw failure('sandbox_unavailable', provider + ': Inside a repository.');
     },
   };
 }
