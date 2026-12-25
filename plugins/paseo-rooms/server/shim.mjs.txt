@@ -280,6 +280,15 @@ function notRead(reason, share) {
   return refusal('file_not_readable', `You cannot read this file (${reason}). Nothing was sent. Check the path. If you are not allowed to read it, ask its owner; do not look for a way around.`);
 }
 
+/** Whether root alone owns and can write this file and every folder above it, and none of them is a link. The plugin checks more. */
+function onlyRootChanges(file) {
+  for (let part = file; ; part = path.dirname(part)) {
+    const info = fs.lstatSync(part);
+    if (info.uid !== 0 || info.mode & 0o022 || info.isSymbolicLink()) return false;
+    if (part === path.dirname(part)) return true;
+  }
+}
+
 /**
  * The program that started this one, when it is the one that the call names, or null. This program runs
  * outside any sandbox, so it must not run whatever a call names. Where the system has no /proc, as on
@@ -288,8 +297,7 @@ function notRead(reason, share) {
 function ownProvider(launcher) {
   try {
     const parent = realpathSync(`/proc/${process.ppid}/exe`);
-    // In Cabinet the plugin then checks who can change this program. See `check_sandbox`.
-    if (cabinet && (launcher !== parent || path.basename(parent) !== 'codex')) return null;
+    if (cabinet && (launcher !== parent || path.basename(parent) !== 'codex' || !onlyRootChanges(parent))) return null;
     return realpathSync(launcher) === parent ? parent : null;
   } catch { return null; }
 }

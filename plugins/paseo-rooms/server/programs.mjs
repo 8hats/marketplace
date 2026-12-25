@@ -3,7 +3,8 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { failure } from './failure.mjs';
 
-const nodes = ['/usr/bin/node', '/usr/local/bin/node'];
+const prefixes = ['/usr', '/usr/local'];
+const nodes = prefixes.map(prefix => prefix + '/bin/node');
 const cliPackage = '/node_modules/@getpaseo/cli';
 const cli = cliPackage + '/bin/paseo';
 const worker = '/node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.js';
@@ -71,6 +72,11 @@ function check(file, kind, context, personal = false) {
   } finally { io.closeSync(fd); }
 }
 
+export function trustedProgram(file, native, io = fs) {
+  try { check(file, native ? 'native' : 'script', { io, account: userInfo() }); return true; }
+  catch { return false; }
+}
+
 // The worker is forked by Paseo. Derive only its sibling or enclosing CLI, never walk up
 // through unrelated node_modules, NODE_PATH or a PASEO_CLI from the environment.
 export function cabinetPrograms({ entry = process.argv[1], execPath = process.execPath, electron = Boolean(process.versions.electron),
@@ -136,12 +142,11 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     checkNode: () => checkNode(node),
     checkCli: () => { checkNode(node); checkScript(script); },
     checkSandbox(reader, provider) {
-      // The shim names the program that started it. Any folder will do, but only root may own the program and every folder above it.
       if (reader !== node || typeof provider !== 'string' || path.basename(provider) !== 'codex' || inHome(provider)) {
         throw failure('sandbox_unavailable', 'Unknown Cabinet sandbox program.');
       }
-      try { checkNode(node); check(provider, 'native', context); }
-      catch (error) { throw failure('sandbox_unavailable', error.message); }
+      checkNode(node);
+      if (!trustedProgram(provider, true, io)) throw failure('sandbox_unavailable', provider + ': Only root may be able to change this program and every folder above it.');
     },
   };
 }

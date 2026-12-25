@@ -234,7 +234,7 @@ test('Codex in any folder can be the sandbox when only root can change its whole
     for (const file of parts(codex)) {
       for (const [reason, change] of refusals) {
         permissions.set(file, change);
-        assert.throws(() => programs.checkSandbox(system, codex), refused, file + ' ' + reason);
+        assert.throws(() => programs.checkSandbox(system, codex), { code: parts(system).includes(file) ? 'unsafe_runtime' : refused.code }, file + ' ' + reason);
         permissions.clear();
       }
     }
@@ -243,12 +243,51 @@ test('Codex in any folder can be the sandbox when only root can change its whole
     permissions.clear();
     const repository = parts(codex).at(-2) + '/.git';
     files.add(repository);
-    assert.throws(() => programs.checkSandbox(system, codex), refused);
+    assert.throws(() => programs.checkSandbox(system, codex), { code: repository === '/usr/bin/.git' ? 'unsafe_runtime' : refused.code });
     files.delete(repository);
-    const { readSync } = io;
-    io.readSync = (_fd, buffer) => buffer.write('#!/u');
+    const { openSync, readSync } = io;
+    io.openSync = file => file;
+    io.readSync = (file, buffer) => buffer.write(file === codex ? '#!/u' : '\x7fELF');
     assert.throws(() => programs.checkSandbox(system, codex), refused);
-    io.readSync = readSync;
+    Object.assign(io, { openSync, readSync });
+    programs.checkSandbox(system, codex);
+  }
+});
+
+test('a program named codex that a user of the computer can write or replace is refused in every place', () => {
+  for (const [codex, changes] of [
+    ['/tmp/codex', { '/tmp': { mode: 0o1777 }, '/tmp/codex': { uid: 1001 } }],
+    ['/tmp/codex', { '/tmp': { mode: 0o1777 } }],
+    ['/tmp/tools/bin/codex', { '/tmp': { mode: 0o1777 } }],
+    ['/var/tmp/codex', { '/var/tmp': { mode: 0o1777 } }],
+    ['/dev/shm/codex', { '/dev/shm': { mode: 0o1777 } }],
+    [local + '/bin/codex', {}],
+    [local + '/lib/node_modules/@openai/codex/vendor/bin/codex', {}],
+    ['/home/other/bin/codex', { '/home/other': { uid: 1001 }, '/home/other/bin': { uid: 1001 }, '/home/other/bin/codex': { uid: 1001 } }],
+    ['/home/other/bin/codex', { '/home/other': { uid: 1001 } }],
+    ['/usr/local/bin/codex', { '/usr/local/bin': { mode: 0o775, gid: 50 } }],
+    ['/usr/bin/codex', { '/usr/bin/codex': { uid: 1001 } }],
+    [opt + '/bin/codex', { [opt]: { uid: 1000 } }],
+    [opt + '/bin/codex', { [opt + '/bin/codex']: { isFile: () => false } }],
+    [opt + '/current/bin/codex', { [opt + '/current']: { isDirectory: () => false } }],
+  ]) {
+    const { options, files, permissions } = host({ base: opt + '/lib', execPath: system });
+    files.add(codex);
+    const programs = cabinetPrograms(options);
+    for (const [file, change] of Object.entries(changes)) permissions.set(file, change);
+    assert.throws(() => programs.checkSandbox(system, codex), error => ['sandbox_unavailable', 'unsafe_runtime'].includes(error.code), codex);
+  }
+});
+
+test('a safe Codex that was installed or repaired after the plugin started can be the sandbox', () => {
+  for (const codex of ['/usr/bin/codex', opt + '/bin/codex']) {
+    const { options, files, permissions } = host({ base: opt + '/lib', execPath: system });
+    const programs = cabinetPrograms(options);
+    assert.throws(() => programs.checkSandbox(system, codex), { code: 'sandbox_unavailable' });
+    files.add(codex);
+    permissions.set(codex, { mode: 0o775 });
+    assert.throws(() => programs.checkSandbox(system, codex), { code: 'sandbox_unavailable' });
+    permissions.clear();
     programs.checkSandbox(system, codex);
   }
 });
