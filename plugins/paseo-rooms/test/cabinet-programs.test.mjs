@@ -85,7 +85,7 @@ test('Cabinet refuses an altered or shared shim when the provider asks for its c
   assert.equal(await shimSettings(plugin, 'agent-a'), undefined);
 });
 
-test('Cabinet launches a fixed npm entry with system Node even when PATH and daemon entry point elsewhere', t => {
+test('Cabinet refuses an unrelated system CLI even when PATH and PASEO_CLI offer it', t => {
   const root = scratch(t), script = '/usr/lib/node_modules/@getpaseo/cli/bin/paseo';
   mkdirSync(path.join(root, 'runtime'), { recursive: true });
   const original = fs.lstatSync;
@@ -98,7 +98,5 @@ test('Cabinet launches a fixed npm entry with system Node even when PATH and dae
   });
   const env = { PATH: root, PASEO_HOME: root, PASEO_CLI: script };
   const cli = PaseoCli.find({ root, cabinet: true, entry: path.join(root, 'daemon.js'), env });
-  assert.match(cli.command[0], /^\/usr\/(local\/)?bin\/node$/);
-  assert.equal(cli.command.at(-1), script);
-  assert.equal(cli.env.PATH, '/dev/null');
+  assert.equal(cli, null);
 });

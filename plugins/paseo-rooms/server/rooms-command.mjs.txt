@@ -29,6 +29,7 @@ const tools = {
   background_work: 'It has work running in the background, which is not interrupted. It gets its room tools after its first turn without such work.',
   next_open: 'It gets its room tools when Paseo next opens it, or at the latest after its next turn.',
   reopen_failed: 'Paseo could not reopen it. It is tried again when its next turn ends. To get its room tools now, run "paseo agent reload" for it.',
+  launcher_unavailable: 'Its room tools cannot start now, so opening it again does not help. First repair what "rooms status" names in its last line. The agent then gets them when Paseo next opens it, or at the latest after its next turn.',
   agent_gone: 'Paseo no longer has this agent. To end the connection, run "rooms disconnect" for it.',
   disconnected: 'It was disconnected again meanwhile.',
 };

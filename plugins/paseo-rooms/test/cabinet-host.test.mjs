@@ -64,18 +64,33 @@ test('Desktop checks the physical archive and uses Electron in Node mode', t => 
   assert.throws(() => programs.checkCli(), /app\.asar/);
 });
 
-test('system fallback ignores an unrelated worker and keeps the first reason if both routes fail', () => {
-  const { options, files, logs } = host();
-  options.entry = '/tmp/daemon.js';
-  options.execPath = '/tmp/node';
-  files.add('/usr/local/bin/node');
-  files.add('/usr/local/lib' + cli);
-  const programs = cabinetPrograms(options);
-  assert.equal(programs.node, '/usr/local/bin/node');
-  assert.equal(programs.script, '/usr/local/lib' + cli);
-  files.delete('/usr/local/lib' + cli);
-  assert.equal(cabinetPrograms(options).script, undefined);
-  assert.match(logs.join(' '), /daemon\.js/);
+test('a refused running program cannot select an otherwise valid system Node or CLI', () => {
+  for (const [file, change] of [[node, { uid: 1001 }], [node, { isFile: () => false }],
+    [node, { mode: 0o775 }], [local, { mode: 0o775 }], [local + '/.git', null]]) {
+    const { options, files, permissions, logs } = host();
+    files.add('/usr/bin/node');
+    files.add('/usr/lib' + cli);
+    if (change) permissions.set(file, change);
+    else files.add(file);
+    const programs = cabinetPrograms(options);
+    assert.equal(programs.node, undefined);
+    assert.equal(programs.script, undefined);
+    assert.equal(programs.interpreter, null);
+    assert.equal(PaseoCli.find({ root: home, cabinet: true, programs, env: { PASEO_HOME: home } }), null);
+    assert.throws(() => programs.checkNode(), /No safe interpreter/);
+    assert.ok(logs[0].includes(change ? file : local + ': Contains .git'), logs[0]);
+  }
+});
+
+test('both system prefixes work when the worker and programs actually run there', () => {
+  for (const root of ['/usr', '/usr/local']) {
+    const execPath = root + '/bin/node', base = root + '/lib';
+    const { options } = host({ execPath, base });
+    const programs = cabinetPrograms(options);
+    assert.equal(programs.node, execPath);
+    assert.equal(programs.script, base + cli);
+    programs.checkCli();
+  }
 });
 
 test('private storage is allowed and a group-writable .local names the repair', () => {
@@ -116,11 +131,11 @@ test('shared storage parents are refused', () => {
   assert.throws(() => checkRuntime(root, options), /other.*chmod g-w/);
 });
 
-test('Cabinet reports a shared parent before using the fallback, with quoted repair advice', () => {
+test('Cabinet reports a shared CLI parent without trying a replacement', () => {
   const { options, files, permissions, logs } = host();
   files.add('/usr/lib' + cli);
   permissions.set(prefix, { mode: 0o775, gid: 555 });
-  assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
+  assert.equal(cabinetPrograms(options).script, undefined);
   assert.ok(logs.some(line => line.includes("chmod g-w -- '" + prefix + "'")));
 });
 
@@ -136,16 +151,18 @@ test('programs in a version manager that is a Git clone are refused, with the fo
   const refused = cabinetPrograms(options);
   assert.equal(refused.interpreter, null);
   assert.ok(refused.launcherError.includes(advice), refused.launcherError);
+  // Programs of the system are no replacement for the refused ones.
   files.add('/usr/bin/node');
-  const withoutCli = cabinetPrograms(options);
-  assert.equal(withoutCli.node, '/usr/bin/node');
-  assert.equal(withoutCli.script, undefined);
-  assert.ok(withoutCli.launcherError.includes(advice), withoutCli.launcherError);
   files.add('/usr/lib' + cli);
   logs.length = 0;
-  assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
-  assert.equal(logs.length, 2);
-  assert.ok(logs.every(line => line.includes(advice)), logs.join('\n'));
+  const still = cabinetPrograms(options);
+  assert.deepEqual([still.node, still.script, still.interpreter], [undefined, undefined, null]);
+  assert.ok(still.launcherError.includes(advice), still.launcherError);
+  assert.equal(logs.length, 1);
+  // The same for the CLI alone, when Node itself is a program of the system.
+  const cliOnly = cabinetPrograms({ ...options, execPath: '/usr/bin/node' });
+  assert.deepEqual([cliOnly.node, cliOnly.script], ['/usr/bin/node', undefined]);
+  assert.ok(cliOnly.launcherError.includes(advice), cliOnly.launcherError);
   assert.doesNotMatch(logs.join(' '), /delete|remove/i);
   permissions.set(manager, { mode: 0o775 });
   assert.throws(() => checkRuntime(manager + '/rooms', options), /chmod g-w/);
@@ -191,9 +208,9 @@ test('unpacked home Desktop always pairs the archive CLI with its own Electron',
   assert.throws(() => programs.checkCli(), /app\.asar/);
   permissions.clear();
   permissions.set(execPath, { mode: 0o777 });
-  const fallback = cabinetPrograms(options);
-  assert.equal(fallback.node, '/usr/bin/node');
-  assert.equal(fallback.script, undefined, 'system Node cannot run an archive member');
+  const refused = cabinetPrograms(options);
+  assert.equal(refused.node, undefined);
+  assert.equal(refused.script, undefined);
 });
 
 test('private groups are refused equally with files and files systemd', () => {

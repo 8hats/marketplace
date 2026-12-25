@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Health } from '../server/health.mjs';
 import { readIncidents } from '../server/incidents.mjs';
+import { Wakes } from '../server/wakes.mjs';
 import { PaseoCli } from '../server/paseo-cli.mjs';
 import { agents, allPoll, FakePaseo, incidents, openRequest, runRooms, setup, start } from '../test-support/plugin.mjs';
 import { ShimClient } from '../test-support/shim.mjs';
@@ -700,4 +701,18 @@ test('without a command or a Paseo home there is no CLI', t => {
   const root = scratch(t);
   assert.equal(PaseoCli.find({ root, env: { PASEO_HOME: root } }), null);
   assert.equal(PaseoCli.find({ root, env: { PASEO_CLI: '/bin/paseo' } }), null);
+});
+
+test('the CLI is needed until the first hook, and after it only to finish a wake that it began', () => {
+  let wake = null;
+  const bindings = { list: () => [{ agentId: 'agent', connection: { connection_id: 'one', state: 'active', wake } }], withdrawals: () => [] };
+  const wakes = new Wakes({ bindings, cli: {} });
+  assert.equal(new Wakes({ bindings }).needsCli(), false, 'without a CLI');
+  assert.equal(wakes.needsCli(), true);
+  wakes.use({});
+  assert.equal(wakes.needsCli(), false);
+  for (const [saved, needed] of [[{ id: 'a', text: 'x' }, false], [{ id: 'a', text: 'x', cli: 0 }, true], [{ id: 'a', text: 'x', cli: 5 }, true], [{ id: 'a', text: null }, false]]) {
+    wake = saved;
+    assert.equal(wakes.needsCli(), needed, JSON.stringify(saved));
+  }
 });

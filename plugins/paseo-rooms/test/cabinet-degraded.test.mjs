@@ -124,3 +124,101 @@ test('connect refuses before exchanging a one-use invitation until the launcher 
   assert.equal((await connect()).code, 0);
   assert.ok(paseo.agent('agent').mcpServers['paseo-rooms']);
 });
+
+test('a CLI folder that becomes unsafe before the first hook is named with its repair, in the log and in status, until it is repaired', async t => {
+  const { root, room } = await setup(t, { origin, cabinetStorage: true }), agents = ['agent-a', 'agent-b'];
+  const modules = '/usr/lib/node_modules/@getpaseo', folder = modules + '/cli', original = fs.lstatSync, lstat = { mode: 0o755 };
+  const argv = process.argv[1];
+  process.argv[1] = modules + '/server/dist/server/server/plugins/plugin-process.js';
+  t.after(() => { process.argv[1] = argv; });
+  // A made-up installation. After the repair the plugin may start its CLI, and that knows only the home folder of this test.
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    if (file !== modules && !String(file).startsWith(modules + '/')) return original(file, options);
+    if (file.endsWith('/.git')) return undefined;
+    const isFile = file === process.argv[1] || file === folder + '/bin/paseo';
+    return { uid: 0, gid: 0, mode: file === folder ? lstat.mode : 0o755, isFile: () => isFile, isDirectory: () => !isFile };
+  });
+  const plugin = start(t, root, room, { cabinet: true });
+  const reason = async () => (await loseAnswer({ args: [root + '/runtime/owner.json'] }, { op: 'rooms', command: 'status' })).result.launcher_error;
+  const reports = text => plugin.lines.filter(line => line.includes(text));
+  await allPoll(room, agents);
+  assert.equal(await reason(), undefined);
+  lstat.mode = 0o775;
+  room.post('postMessage', 'while the folder is unsafe');
+  await until(() => reports('Shared write access').length > 0, 'a line in the log');
+  room.post('postMessage', 'another one');
+  await delay(200);
+  assert.equal(reports('Shared write access').length, 1, 'one line for all agents and messages');
+  for (const text of [reports('Shared write access')[0], await reason()]) {
+    assert.ok(text.includes(`${folder}: Shared write access`), text);
+    assert.ok(text.includes(`chmod g-w -- '${folder}'`), text);
+  }
+  assert.match(await reason(), /not woken .* until this is repaired\. No reload is needed\.$/);
+  const { stdout } = await runRooms(root, ['status']);
+  assert.ok(stdout.includes(`chmod g-w -- '${folder}'`), stdout);
+  lstat.mode = 0o755;
+  assert.equal(await reason(), undefined);
+  assert.equal(reports('wakes through the Paseo CLI go on').length, 1);
+  // With Paseo's API the CLI is not needed any more, so its folder is no reason.
+  lstat.mode = 0o775;
+  const paseo = new FakePaseo(plugin, { 'agent-a': { status: 'closed' }, 'agent-b': {}, 'agent-c': {}, other: {} });
+  await paseo.endTurn('other');
+  await until(() => agents.every(id => paseo.accepted.some(item => item.agent === id)), 'wakes through the API');
+  assert.equal(await reason(), undefined);
+});
+
+test('status tells no waiting agent to be opened while the launcher is broken, and its repair gives them their tools', async t => {
+  const root = scratch(t, true), room = new FakeRoom({ origin }), plugin = start(t, root, room, { cabinet: true });
+  const paseo = new FakePaseo(plugin, { closed: { status: 'closed' }, busy: { status: 'running' }, failing: {}, other: {} });
+  await until(() => plugin.lines.some(line => line.startsWith('started')), 'plugin start');
+  await paseo.endTurn('other');
+  const { ref } = paseo.api.agents;
+  let fails = true;
+  paseo.api.agents.ref = name => ({ ...ref(name), ...(name === 'failing' && fails && { reload: async () => { throw new Error('refused'); } }) });
+  const status = async () => (await runRooms(root, ['status'])).stdout;
+  for (const [agent, text] of [['closed', /when Paseo next opens it/], ['busy', /when the turn ends/], ['failing', /run "paseo agent reload"/]]) {
+    const { stdout, stderr } = await runRooms(root, ['connect', agent], room.invite() + '\n');
+    assert.match(stdout, text, stderr);
+  }
+  const repair = hideNode(t);
+  const broken = await status();
+  assert.equal(broken.match(/cannot start now, so opening it again does not help/g)?.length, 3, broken);
+  assert.doesNotMatch(broken, /when the turn ends|paseo agent reload/);
+  assert.match(broken, /unsafe_runtime/);
+  fails = false;
+  // A reload now would end the session and give no tools.
+  await paseo.endTurn('busy');
+  await paseo.endTurn('failing');
+  await delay(100);
+  assert.deepEqual(paseo.reloaded, []);
+  assert.equal((await status()).match(/cannot start now/g)?.length, 3);
+  repair();
+  assert.doesNotMatch(await status(), /cannot start now/);
+  await until(() => ['busy', 'failing'].every(id => paseo.agent(id).mcpServers['paseo-rooms']), 'tools after the repair, without another turn');
+  assert.equal(paseo.agent('closed').status, 'closed', 'a closed agent stays closed');
+});
+
+test('a file named by its path is not sent on to a shell command that does not help without a safe interpreter', async t => {
+  const { root, room } = await setup(t, { origin, cabinetStorage: true });
+  const first = start(t, root, room, { cabinet: true });
+  await allPoll(room, ['agent-a']);
+  const settings = await shimSettings(first, 'agent-a'), shim = new ShimClient(settings);
+  stopBeforeRemoval(t, () => shim.close());
+  await shim.open();
+  const send = async () => (await shim.call('ac_send_file', { path: '/tmp/x.txt' })).error;
+  assert.match((await send()).message, /Run this in your shell/);
+  const repair = hideNode(t), unsafe = await send();
+  assert.equal(unsafe.code, 'path_not_supported');
+  assert.doesNotMatch(unsafe.message, /Run this in your shell/);
+  assert.ok(unsafe.message.includes(process.execPath + ': Not found.'), unsafe.message);
+  assert.match(unsafe.message, /Ask the owner to repair this.* pass data_base64 and filename/);
+  assert.equal((await shim.call('ac_send_file', { filename: 'x.txt', data_base64: 'eA==' })).isError, undefined, 'the way that it names works');
+  await first.cleanup();
+  const since = Date.now();
+  start(t, root, room, { cabinet: true });
+  await allPoll(room, ['agent-a'], since);
+  const started = await send();
+  assert.doesNotMatch(started.message, /Run this in your shell|data_base64/);
+  assert.match(started.message, /reload the plugin, and then send the file again\. Do not have this agent opened again/);
+  repair();
+});

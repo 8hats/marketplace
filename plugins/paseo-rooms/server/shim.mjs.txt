@@ -301,7 +301,10 @@ function ownProvider(launcher) {
 async function readForAgent({ path: file, ...rest }, meta, signal) {
   if (typeof file !== 'string' || !file || file.includes('\0')) throw refusal('invalid_path', 'Pass the full path of the file.');
   const policy = cabinet ? await sendPolicy(signal) : null;
-  const instead = `Nothing was sent. Run this in your shell, which reads the file with your own rights: ${command('send', quoted(file), ...(Object.keys(rest).length ? [quoted(JSON.stringify(rest))] : []))} . If you have no shell, pass data_base64 and filename, only for a small file in the share folder ${readGrant().share?.folder}.${finderHint}`;
+  const asData = `pass data_base64 and filename, only for a small file in the share folder ${readGrant().share?.folder}.${finderHint}`;
+  const instead = policy?.no_files ?? (policy?.launcher_error
+    ? `Nothing was sent. The command for your shell cannot be used now either: ${policy.launcher_error} Ask the owner to repair this. Until then, ${asData}`
+    : `Nothing was sent. Run this in your shell, which reads the file with your own rights: ${command('send', quoted(file), ...(Object.keys(rest).length ? [quoted(JSON.stringify(rest))] : []))} . If you have no shell, ${asData}`);
   const state = meta?.[sandboxState], launcher = meta?.[sandboxLauncher]?.codexExecutable;
   if (readGrant().provider !== 'codex' || state === null || typeof state !== 'object' || typeof launcher !== 'string' || !path.isAbsolute(launcher)) {
     throw refusal('path_not_supported', `The room tools open no files for you. ${instead}`);

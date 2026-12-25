@@ -100,18 +100,8 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     check(file, 'native', context, inHome(file));
     if (isDesktop && file === execPath) check('/usr/bin/env', 'native', context);
   };
-  const choose = (first, fallback, verify) => {
-    let reason;
-    for (const file of new Set([first, ...fallback])) {
-      try { verify(file); }
-      catch (error) { reason ??= error; continue; }
-      if (reason) log(reason.message + ' Using ' + file + ' instead.');
-      return file;
-    }
-    throw reason;
-  };
-  let node;
-  try { node = choose(execPath, nodes, checkNode); }
+  const node = execPath;
+  try { checkNode(node); }
   catch (error) {
     // The plugin itself is already running. Polling, hooks and owner status
     // use no child process. Do not hand out a launcher or fall back to PATH.
@@ -120,7 +110,7 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     const reject = () => { throw unavailable; };
     return { interpreter: null, launcherError: unavailable.message, checkNode: reject, checkCli: reject, checkSandbox: reject };
   }
-  const useElectron = isDesktop && node === execPath;
+  const useElectron = isDesktop;
   const interpreter = useElectron ? '/usr/bin/env -S ELECTRON_RUN_AS_NODE=1 ' + node : node;
   // npm may nest the server inside the globally installed CLI package.
   const runningCli = base && (base.endsWith(cliPackage) ? base + '/bin/paseo' : base + cli);
@@ -141,11 +131,10 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     } else if (file === runningCli && (homeInstall || entries.includes(file))) {
       check(entry, 'script', context, homeInstall);
       check(file, 'script', context, homeInstall);
-    } else if (entries.includes(file)) check(file, 'script', context);
-    else throw failure('paseo_cli_not_found', (entry ?? 'Paseo worker') + ': Cannot identify the running CLI.');
+    } else throw failure('paseo_cli_not_found', (entry ?? 'Paseo worker') + ': Cannot identify the running CLI.');
   };
   let script, launcherError;
-  try { script = choose(runningCli, entries, checkScript); }
+  try { checkScript(runningCli); script = runningCli; }
   catch (error) {
     launcherError = 'paseo_cli_not_found: ' + error.message + ' Wakes need the Paseo API.';
     log(launcherError);
