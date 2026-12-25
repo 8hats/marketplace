@@ -83,6 +83,13 @@ function checkConnection(connection, where) {
   }
   if (connection.reason !== undefined && typeof connection.reason !== 'string') throw invalid(`${where}.reason`);
   if (connection.reopen_for !== undefined && (typeof connection.reopen_for !== 'string' || connection.reopen_for === '')) throw invalid(`${where}.reopen_for`);
+  const { move } = connection;
+  if (move !== undefined) {
+    // Either on its way `to` an agent, or here `from` one whose record may still have to be deleted.
+    const matches = (value, pattern) => typeof value === 'string' && pattern.test(value), ends = [move?.to, move?.from].filter(value => value !== undefined);
+    if (!isObject(move) || !matches(move.id, connectionIdPattern) || ends.length !== 1 || !matches(ends[0], agentIdPattern) || (move.was !== undefined && typeof move.was !== 'string')) throw invalid(`${where}.move`);
+    if (move.to !== undefined && connection.state !== 'paused') throw invalid(`${where}.state`);
+  }
   const { delayed } = connection;
   if (delayed !== undefined && (!isObject(delayed) || Object.entries(delayed).some(([seq, stage]) => !/^[1-9]\d*$/.test(seq) || !['unannounced', 'announced', 'reminded'].includes(stage)))) throw invalid(`${where}.delayed`);
   const isSeqList = value => value === undefined || (Array.isArray(value) && value.every(seq => Number.isSafeInteger(seq) && seq > 0));
@@ -158,6 +165,7 @@ export class Bindings {
     if (current.length >= MAX_CONNECTIONS_PER_AGENT) {
       throw failure('connection_limit_reached', `This agent is already connected to the room "${current[0].room_name}".`, { room_name: current[0].room_name });
     }
+    if (this.list().some(({ connection }) => connection.move?.to === agentId)) throw failure('move_in_progress', 'A room connection is being moved to this agent.');
   }
 
   add(agentId, { connection_id, room_id, room_name }) {
@@ -168,14 +176,34 @@ export class Bindings {
     this.#save(next);
   }
 
-  /** Changes fields of a saved connection. `undefined` removes a field. */
-  update(agentId, connectionId, change) {
+  /**
+   * Changes fields of a saved connection. `undefined` removes a field.
+   * @param withdrawn a wake that must be taken out of the agent's queue, remembered in the same write.
+   */
+  update(agentId, connectionId, change, withdrawn) {
     const next = structuredClone(this.#value), agent = Object.hasOwn(next.agents, agentId) ? next.agents[agentId] : null;
     const connection = agent?.connections.find(item => item.connection_id === connectionId);
     if (!connection) throw failure('not_connected', 'This agent does not have that connection.');
     Object.assign(connection, change);
     if (connection.read_wake !== connection.wake?.id) delete connection.read_wake;
     for (const key of Object.keys(change)) if (change[key] === undefined) delete connection[key];
+    if (withdrawn) (next.withdrawals ??= []).push({ agentId, connectionId, id: withdrawn });
+    this.#save(next);
+  }
+
+  /**
+   * Gives a connection that is on its way to its new agent, in one write. For that agent nothing is announced
+   * yet. `move.from` stays until the record of the old agent is deleted.
+   */
+  finishMove(agentId, connectionId) {
+    const next = structuredClone(this.#value), connection = this.connections(agentId).find(item => item.connection_id === connectionId), to = connection?.move?.to;
+    if (!to) throw failure('not_moving', 'This connection is not being moved.');
+    // Another version of the plugin may have connected the new agent meanwhile.
+    if (this.connections(to).length >= MAX_CONNECTIONS_PER_AGENT) throw failure('connection_limit_reached', 'The new agent is already connected to a room.');
+    const left = next.agents[agentId].connections.filter(item => item.connection_id !== connectionId);
+    if (left.length > 0) next.agents[agentId].connections = left; else delete next.agents[agentId];
+    const { room_id, room_name, move: { id } } = connection;
+    next.agents[to] = { ...next.agents[to], connections: [{ connection_id: connectionId, room_id, room_name, state: 'active', announced_seq: 0, move: { id, from: agentId } }] };
     this.#save(next);
   }
 

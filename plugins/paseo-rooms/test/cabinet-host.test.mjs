@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { PaseoCli } from '../server/paseo-cli.mjs';
+import { cabinetPrograms, checkRuntime } from '../server/programs.mjs';
+import fs, { mkdirSync } from 'node:fs';
+import { scratch } from '../test-support/storage.mjs';
+
+const home = '/home/owner', local = home + '/.local', prefix = local + '/opt/paseo-0.22.4';
+const worker = '/node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.js';
+const cli = '/node_modules/@getpaseo/cli/bin/paseo';
+const desktop = '/opt/Paseo/Paseo.bin', archive = '/opt/Paseo/resources/app.asar';
+const account = { username: 'owner', uid: 1000, gid: 2000, homedir: home };
+const node = local + '/opt/node-v22.20.0-linux-x64/bin/node';
+
+// A synthetic Linux installation. No provider, account file or live daemon is changed.
+function host({ base = prefix, execPath = node, electron = false } = {}) {
+  const files = new Set([execPath, base + worker, base + cli, '/usr/bin/env']);
+  if (electron) files.add(archive);
+  const logs = [], permissions = new Map(), data = {
+    '/etc/passwd': 'owner:x:1000:2000::/home/owner:/bin/sh\n',
+    '/etc/group': 'owner:x:2000:owner\n',
+    '/etc/nsswitch.conf': 'passwd: files\ngroup: files\n',
+  };
+  const io = {
+    lstatSync(file) {
+      if (!files.has(file) && ![...files].some(item => item.startsWith(file === '/' ? '/' : file + '/'))) return undefined;
+      const personal = file === home || file.startsWith(home + '/');
+      return { uid: personal ? 1000 : 0, gid: personal ? 2000 : 0, mode: file === archive ? 0o644 : 0o755,
+        isFile: () => files.has(file), isDirectory: () => !files.has(file), ...permissions.get(file) };
+    },
+    readFileSync(file) { if (!data[file]) throw new Error('unreadable'); return data[file]; },
+    openSync: () => 1, closeSync() {}, readSync(_fd, buffer) { return buffer.write('\x7fELF'); },
+  };
+  return { files, permissions, data, logs, io, options: { entry: base + worker, execPath, electron, io, account, log: line => logs.push(line) } };
+}
+
+test('the user installation wins over system programs, changed PATH and PASEO_CLI', t => {
+  const { options, files, permissions } = host();
+  files.add('/usr/bin/node');
+  files.add('/usr/lib' + cli);
+  const root = scratch(t);
+  mkdirSync(root + '/runtime', { recursive: true });
+  for (const PATH of ['/tmp/first', '/tmp/other']) {
+    const programs = cabinetPrograms(options);
+    const found = PaseoCli.find({ root, cabinet: true, programs, env: { PASEO_HOME: root, PATH, PASEO_CLI: '/usr/lib' + cli } });
+    assert.equal(found.command[0], node);
+    assert.equal(found.command.at(-1), prefix + cli);
+    assert.equal(found.env.PATH, '/dev/null');
+    permissions.set(prefix, { mode: 0o777 });
+    assert.throws(() => programs.checkCli(), /chmod.*paseo-0.22.4/);
+    permissions.clear();
+  }
+});
+
+test('Desktop checks the physical archive and uses Electron in Node mode', t => {
+  const { options, permissions } = host({ base: archive, execPath: desktop, electron: true });
+  const programs = cabinetPrograms(options), root = scratch(t);
+  mkdirSync(root + '/runtime', { recursive: true });
+  const found = PaseoCli.find({ root, cabinet: true, programs, env: { PASEO_HOME: root, PATH: '/tmp' } });
+  assert.deepEqual(found.command, [desktop, archive + cli]);
+  assert.equal(found.env.ELECTRON_RUN_AS_NODE, '1');
+  assert.equal(programs.interpreter, '/usr/bin/env -S ELECTRON_RUN_AS_NODE=1 ' + desktop);
+  permissions.set(archive, { mode: 0o666 });
+  assert.throws(() => programs.checkCli(), /app\.asar/);
+});
+
+test('system fallback ignores an unrelated worker and keeps the first reason if both routes fail', () => {
+  const { options, files, logs } = host();
+  options.entry = '/tmp/daemon.js';
+  options.execPath = '/tmp/node';
+  files.add('/usr/local/bin/node');
+  files.add('/usr/local/lib' + cli);
+  const programs = cabinetPrograms(options);
+  assert.equal(programs.node, '/usr/local/bin/node');
+  assert.equal(programs.script, '/usr/local/lib' + cli);
+  files.delete('/usr/local/lib' + cli);
+  assert.equal(cabinetPrograms(options).script, undefined);
+  assert.match(logs.join(' '), /daemon\.js/);
+});
+
+test('private storage is allowed and a group-writable .local names the repair', () => {
+  const { options, permissions } = host();
+  const root = local + '/share/paseo-rooms';
+  checkRuntime(root, options);
+  permissions.set(local, { mode: 0o775 });
+  assert.throws(() => checkRuntime(root, options), error => error.message.includes("chmod g-w -- '" + local + "'"));
+});
+
+test('unsafe installation paths disable the CLI with the original reason, without trusting arbitrary npm resolution', () => {
+  for (const change of [{ uid: 1001 }, { isDirectory: () => false }, { mode: 0o777 }]) {
+    const { options, permissions, logs } = host();
+    permissions.set(prefix, change);
+    assert.equal(cabinetPrograms(options).script, undefined);
+    assert.ok(logs[0].includes(prefix));
+  }
+});
+
+test('Electron checks the physical archive even if its virtual filesystem reports a directory', () => {
+  const { options, io } = host({ base: archive, execPath: desktop, electron: true });
+  const stat = io.lstatSync, previous = process.noAsar;
+  io.lstatSync = file => {
+    if (file === archive && !process.noAsar) return { ...stat(file), isFile: () => false };
+    if (file.startsWith(archive + '/') && process.noAsar) return undefined;
+    return stat(file);
+  };
+  assert.equal(cabinetPrograms(options).script, archive + cli);
+  assert.equal(process.noAsar, previous);
+});
+
+test('shared storage parents are refused', () => {
+  const { options, files } = host();
+  const root = local + '/other/storage';
+  files.add(root + '/runtime/placeholder');
+  const stat = options.io.lstatSync;
+  options.io.lstatSync = file => file === local + '/other' ? { ...stat(file), mode: 0o775 } : stat(file);
+  assert.throws(() => checkRuntime(root, options), /other.*chmod g-w/);
+});
+
+test('Cabinet reports a shared parent before using the fallback, with quoted repair advice', () => {
+  const { options, files, permissions, logs } = host();
+  files.add('/usr/lib' + cli);
+  permissions.set(prefix, { mode: 0o775, gid: 555 });
+  assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
+  assert.ok(logs.some(line => line.includes("chmod g-w -- '" + prefix + "'")));
+});
+
+test('programs in a version manager that is a Git clone are refused, with the folder and what to use instead', () => {
+  const manager = home + '/.nvm', version = manager + '/versions/node/v22.20.0';
+  const { options, files, permissions, logs } = host({ base: version + '/lib/node_modules/@getpaseo/cli', execPath: version + '/bin/node' });
+  files.add(version + '/lib' + cli);
+  assert.equal(cabinetPrograms(options).node, version + '/bin/node');
+  assert.deepEqual(logs, []);
+  files.add(manager + '/.git/HEAD');
+  const advice = manager + ': Contains .git, so Cabinet runs no program below it. ' +
+    'Use Node and Paseo installed as system packages, or a version manager installed without Git.';
+  const refused = cabinetPrograms(options);
+  assert.equal(refused.interpreter, null);
+  assert.ok(refused.launcherError.includes(advice), refused.launcherError);
+  files.add('/usr/bin/node');
+  const withoutCli = cabinetPrograms(options);
+  assert.equal(withoutCli.node, '/usr/bin/node');
+  assert.equal(withoutCli.script, undefined);
+  assert.ok(withoutCli.launcherError.includes(advice), withoutCli.launcherError);
+  files.add('/usr/lib' + cli);
+  logs.length = 0;
+  assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
+  assert.equal(logs.length, 2);
+  assert.ok(logs.every(line => line.includes(advice)), logs.join('\n'));
+  assert.doesNotMatch(logs.join(' '), /delete|remove/i);
+  permissions.set(manager, { mode: 0o775 });
+  assert.throws(() => checkRuntime(manager + '/rooms', options), /chmod g-w/);
+  permissions.clear();
+  assert.throws(() => checkRuntime(manager + '/rooms', options), { message: 'unsafe_runtime: ' + manager + ': Inside a repository.' });
+});
+
+test('the shim checks both sandbox programs again after a change of permissions', () => {
+  const { options, permissions, files } = host(), codex = '/usr/bin/codex';
+  files.add(codex);
+  const programs = cabinetPrograms(options);
+  programs.checkSandbox(node, codex);
+  assert.throws(() => programs.checkSandbox('/tmp/node', codex));
+  assert.throws(() => programs.checkSandbox(node, '/tmp/codex'));
+  permissions.set(codex, { mode: 0o777 });
+  assert.throws(() => programs.checkSandbox(node, codex));
+  permissions.clear();
+  permissions.set(node, { mode: 0o777 });
+  assert.throws(() => programs.checkSandbox(node, codex));
+});
+
+test('npm global installation finds the CLI containing the worker', () => {
+  for (const root of [local + '/lib', '/usr/local/lib']) {
+    const base = root + '/node_modules/@getpaseo/cli';
+    const { options, files } = host({ base, execPath: root.startsWith(home) ? node : '/usr/bin/node' });
+    files.delete(base + cli);
+    files.add(root + cli);
+    const programs = cabinetPrograms(options);
+    assert.equal(programs.script, root + cli);
+    programs.checkCli();
+  }
+});
+
+test('unpacked home Desktop always pairs the archive CLI with its own Electron', () => {
+  const app = local + '/opt/paseo-desktop-0.22.4/opt/Paseo', base = app + '/resources/app.asar';
+  const execPath = app + '/Paseo.bin';
+  const { options, files, permissions } = host({ base, execPath, electron: true });
+  files.add(base);
+  files.add('/usr/bin/node');
+  const programs = cabinetPrograms(options);
+  assert.deepEqual([programs.node, programs.script, programs.electron], [execPath, base + cli, true]);
+  permissions.set(base, { mode: 0o777 });
+  assert.throws(() => programs.checkCli(), /app\.asar/);
+  permissions.clear();
+  permissions.set(execPath, { mode: 0o777 });
+  const fallback = cabinetPrograms(options);
+  assert.equal(fallback.node, '/usr/bin/node');
+  assert.equal(fallback.script, undefined, 'system Node cannot run an archive member');
+});
+
+test('private groups are refused equally with files and files systemd', () => {
+  for (const sources of ['files', 'files systemd']) {
+    const { options, data, permissions, logs } = host();
+    data['/etc/nsswitch.conf'] = 'passwd: ' + sources + '\ngroup: ' + sources + '\n';
+    assert.equal(cabinetPrograms(options).node, node);
+    permissions.set(local, { mode: 0o775 });
+    assert.equal(cabinetPrograms(options).node, undefined);
+    assert.ok(logs.some(line => line.includes("chmod g-w -- '" + local + "'")));
+    assert.throws(() => checkRuntime(local + '/share/paseo-rooms', options), /chmod g-w/);
+  }
+});
+
+test('reject a writable ACL mask on files and parents even after selection', () => {
+  for (const target of [node, prefix + cli, prefix, local]) {
+    const { options, permissions } = host();
+    const programs = cabinetPrograms(options);
+    permissions.set(target, { mode: 0o775 });
+    assert.throws(() => programs.checkCli(), error => error.message.includes("chmod g-w -- '" + target + "'"));
+  }
+});
+
+test('real Linux access ACL on a private-group directory prevents reuse', async t => {
+  if (process.platform !== 'linux' || !fs.existsSync('/usr/bin/python3')) return t.skip('Linux Python ACL fixture unavailable');
+  const { execFileSync } = await import('node:child_process');
+  const { chmodSync } = await import('node:fs');
+  const { userInfo } = await import('node:os');
+  const root = scratch(t, true), account = { ...userInfo(), homedir: root }, folder = root + '/.local';
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  chmodSync(folder, 0o755);
+  const own = account.username + ':x:';
+  const io = { ...fs, readFileSync(file, encoding) {
+    if (file === '/etc/nsswitch.conf') return 'passwd: files\ngroup: files\n';
+    if (file === '/etc/passwd') return own + account.uid + ':' + account.gid + '::/:/bin/sh\n';
+    if (file === '/etc/group') return own + account.gid + ':\n';
+    return fs.readFileSync(file, encoding);
+  } };
+  const verify = () => checkRuntime(folder + '/share/paseo-rooms', { io, account });
+  verify();
+  execFileSync('/usr/bin/python3', ['-I', '-S', '-c', `
+import os, struct, sys
+entries = [(1,7,-1),(2,7,65534),(4,5,-1),(16,7,-1),(32,5,-1)]
+os.setxattr(sys.argv[1], 'system.posix_acl_access', struct.pack('<I',2) + b''.join(struct.pack('<HHi',*e) for e in entries))
+`, folder]);
+  assert.equal(fs.statSync(folder).mode & 0o777, 0o775);
+  assert.throws(verify, /chmod g-w/);
+});
+
+test('saved seats poll and API hooks work when no interpreter can be launched', async t => {
+  const { setup, start, allPoll, shimSettings, FakePaseo } = await import('../test-support/plugin.mjs');
+  const { root, room } = await setup(t, { origin: 'https://app.agentscoworking.com', cabinetStorage: true });
+  const original = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, options) => [process.execPath, '/usr/bin/node', '/usr/local/bin/node'].includes(file) ? undefined : original(file, options));
+  room.requests.length = 0;
+  const plugin = start(t, root, room, { cabinet: true });
+  await allPoll(room, ['agent-a']);
+  assert.ok(plugin.lines.some(line => line.includes('node_not_found')));
+  assert.equal(await shimSettings(plugin, 'agent-a'), undefined);
+  const { loseAnswer } = await import('../test-support/shim.mjs');
+  const owner = { args: [root + '/runtime/owner.json'] };
+  const { result } = await loseAnswer(owner, { op: 'rooms', command: 'status' });
+  assert.ok(result.agents.some(agent => agent.agent_id === 'agent-a'));
+  assert.ok(result.launcher_error.includes(process.execPath));
+  assert.equal(fs.statSync(root + '/runtime/rooms.mjs').mode & 0o111, 0);
+  assert.ok(!fs.readFileSync(root + '/runtime/rooms.mjs', 'utf8').startsWith('#!'));
+  const paseo = new FakePaseo(plugin, { other: {} });
+  await paseo.endTurn('other');
+  assert.deepEqual(plugin.exits, []);
+});
+
+test('all writable parents on each path are named in a single quoted repair command', () => {
+  const { options, files, permissions, logs } = host();
+  const storage = local + "/share/owner's rooms";
+  files.add(storage + '/runtime/placeholder');
+  const programFolders = [local, local + '/opt', node.slice(0, -5)];
+  const storageFolders = [local, local + '/share', storage];
+  for (const name of [...programFolders, ...storageFolders]) permissions.set(name, { mode: 0o775 });
+  const result = cabinetPrograms(options);
+  assert.equal(result.node, undefined);
+  assert.ok(logs[0].includes("chmod g-w -- '" + programFolders.join("' '") + "'"));
+  assert.equal(logs[0].split('chmod ').length, 2);
+  assert.throws(() => checkRuntime(storage, options), error => {
+    assert.ok(error.message.includes("chmod g-w -- '" + local + "' '" + local + "/share' '" + local + "/share/owner'\\''s rooms'"));
+    assert.equal(error.message.split('chmod ').length, 2);
+    return true;
+  });
+});

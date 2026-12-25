@@ -1,13 +1,17 @@
+import path from 'node:path';
 import { Calls, listTools } from './calls.mjs';
 import { importConnector, installConnector } from './connector.mjs';
-import { codeOf } from './failure.mjs';
+import { cabinetSettings, checkDaemonStorage, checkHome, checkSend } from './daemon-storage.mjs';
+import { codeOf, failure } from './failure.mjs';
 import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
 import { Handover } from './handover.mjs';
 import { Health } from './health.mjs';
+import { Moves } from './moves.mjs';
+import { cabinetPrograms, cabinetShim } from './programs.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
-import { hasLeft, Seats } from './seats.mjs';
-import { installShim, SERVER_NAME, shareFolder, shimSettings, socketFile } from './shims.mjs';
+import { hasLeft, Seats, usualServer } from './seats.mjs';
+import { checkShim, installShim, retireShims, SERVER_NAME, shareFolder, shimSettings, socketFile, storageFolders } from './shims.mjs';
 import { ShimSocket } from './socket.mjs';
 import { Bindings, prepareStorage, storageRoot } from './storage.mjs';
 import { Wakes } from './wakes.mjs';
@@ -16,17 +20,46 @@ import { Wakes } from './wakes.mjs';
  * Unsafe storage, an unreadable bindings file or a wrong connector throws here, so Paseo shows the
  * plugin as failed with the reason. The alternative is a running plugin that polls nothing.
  */
-export function createPlugin({ connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {} }) {
+export function createPlugin({ cabinet = false, cabinetHome, connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {}, moveOptions = {} }) {
   return function contribute(server) {
-    const root = storageRoot({ env });
+    if (cabinet && env.AC_COWORK_URL && ![usualServer, usualServer + '/'].includes(env.AC_COWORK_URL)) {
+      throw failure('central_origin_mismatch', 'Remove AC_COWORK_URL from the daemon environment. Cabinet supports only the declared room service.');
+    }
+    if (cabinet) checkHome(cabinetHome);
+    const programs = cabinet ? cabinetPrograms({ log }) : null;
+    const folders = () => cabinet ? cabinetSettings(env) : env;
+    const root = storageRoot({ env: folders() });
+    const { daemon, share } = cabinet ? checkDaemonStorage(root, folders(), cabinetHome) : { daemon: null };
+    const checkShare = cabinet ? () => checkSend(daemon, storageRoot({ env: folders() }), folders(), cabinetHome) : undefined;
     socketFile(root);
     prepareStorage(root);
     const bindings = new Bindings(root);
-    const filename = installConnector(root, connectorSource), shim = installShim(root, shimSource);
+    const filename = installConnector(root, connectorSource);
+    const shim = cabinet && !programs.node ? null : installShim(root, cabinet ? cabinetShim(shimSource, programs) : shimSource);
+    if (cabinet && shim) retireShims(shim, log);
+    // The start has already logged why there is no launcher.
+    let toolsError = shim ? null : programs.launcherError;
+    // An interpreter or a folder can become unsafe, or be repaired, while the plugin runs.
+    const checkTools = cabinet ? () => {
+      try { checkShim(root, shim, programs); } catch (error) {
+        if (toolsError !== error.message) log(`wakes wait, because the room tools cannot start: ${error.message}`);
+        toolsError = error.message;
+        throw error;
+      }
+      if (toolsError) log('wakes go on, because the room tools can start again');
+      toolsError = null;
+    } : undefined;
+    const launcherError = () => {
+      try { checkTools?.(); } catch (error) { return error.message; }
+      return programs?.launcherError;
+    };
     const handover = new Handover({ root, bindings, log });
-    const rooms = new Rooms({ root, bindings, handover, log, token: installCommand(root, commandSource), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
-    const wakes = new Wakes({ bindings, handover, log, cli: PaseoCli.find({ root, env }), awaitsTools: agentId => rooms.awaitsTools(agentId),
+    const rooms = new Rooms({ root, bindings, handover, log, checkTools, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
+    const wakes = new Wakes({ bindings, handover, log, checkTools, cli: PaseoCli.find({ root, env, cabinet, programs, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
       recoverTools: agentId => rooms.recoverTools(agentId), ...wakeOptions });
+    const moves = new Moves({ root, bindings, handover, wakes, log, ...moveOptions,
+      onMoved: (from, to) => { rooms.moved(from, to); faults?.close(from); }, onResumed: agentId => rooms.giveTools(agentId) });
+    rooms.moves = moves;
     let faults = null;
     rooms.onDisconnected = (agentId, connection) => { wakes.disconnected(agentId, connection); faults?.close(agentId); };
     rooms.activity = agentId => wakes.activity(agentId);
@@ -39,9 +72,9 @@ export function createPlugin({ connectorSource, shimSource, commandSource, env =
       if (request.purpose !== 'interactive') return request;
       // Paseo opens an archived agent only to show its history, so this one is in use.
       wakes.opened(request.agentId);
-      if (!request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
+      if (!shim || !request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
-        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env));
+        const settings = shimSettings(root, shim, request.agentId, request.provider, share ?? shareFolder(env), programs, storageFolders(env));
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);
         return { ...request, mcpServers: { ...request.mcpServers, [SERVER_NAME]: settings } };
@@ -85,21 +118,23 @@ export function createPlugin({ connectorSource, shimSource, commandSource, env =
     };
     const connected = () => bindings.list().flatMap(({ agentId, connection }) => {
       const seat = seats?.list().find(item => item.agentId === agentId && item.connectionId === connection.connection_id);
-      const expected = connection.state === 'active';
+      // Nobody receives while a connection is moved, so a move that does not end is reported like a seat that does not poll.
+      const expected = connection.state === 'active' || Boolean(connection.move?.to);
       // Nobody waits for messages in a room that the agent left. A paused seat is closed, not left.
       if (expected && hasLeft(seat)) return [];
       return [{ agentId, connection, seat, expected }];
     });
-    const health = new Health({ env, seats: evaluateSeats, log });
+    const health = new Health({ env, daemon, seats: evaluateSeats, log });
     if (health.instance !== null) faults = new LocalFaults({ root: health.root, instance: health.instance, tickSeconds: health.tickSeconds, log });
     const started = importConnector(filename).then(async connector => {
       if (stopping) return;
-      seats = new Seats({ root, connector, log, ...seatOptions, onHistory: ({ agentId, connectionId, seq }) => { handover.dropHistory(agentId, connectionId, seq); wakes.dropHistory(agentId, connectionId, seq); }, onEvent: item => { wakes.hint(item); return seatOptions.onEvent?.(item); } });
-      rooms.seats = seats;
+      seats = new Seats({ root, connector, log, ...seatOptions, cabinet, onHistory: ({ agentId, connectionId, seq }) => { handover.dropHistory(agentId, connectionId, seq); wakes.dropHistory(agentId, connectionId, seq); }, onEvent: item => { wakes.hint(item); return seatOptions.onEvent?.(item); } });
+      rooms.seats = moves.seats = seats;
       wakes.start(seats);
+      moves.resume();
       const opened = seats.list().length;
       const tools = await listTools(connector);
-      socket = new ShimSocket({ root, tools, log, rooms, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, launcherError, calls: new Calls({ root, seats, bindings, handover, tools, log, fileShim: cabinet ? shim && path.basename(shim) : undefined, launcherError, onRead: agentId => wakes.read(agentId), ...callOptions }) });
       await socket.listen();
       log(`started, saved seats: ${opened}`);
     }).catch(error => {
@@ -115,7 +150,7 @@ export function createPlugin({ connectorSource, shimSource, commandSource, env =
       socket?.close();
       // A wake that Paseo does not answer does not hold up the stop: the next process sends it again.
       void wakes.stop();
-      await Promise.all([rooms.stop(seatOptions.stopMs), seats?.stop(), handover.stop(seatOptions.stopMs)]);
+      await Promise.all([moves.stop(seatOptions.stopMs), rooms.stop(seatOptions.stopMs), seats?.stop(), handover.stop(seatOptions.stopMs)]);
       handover.close();
       socket?.drop();
     };

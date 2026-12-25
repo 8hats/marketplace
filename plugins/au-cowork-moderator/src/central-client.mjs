@@ -26,7 +26,17 @@ export function stateDirectories({platform=process.platform,env=process.env,home
 /** Where paseo-rooms, our other connector, keeps its saved connections: storageRoot() in plugins/paseo-rooms/server/storage.mjs. */
 const roomsDirectories=()=>[process.env.PASEO_ROOMS_HOME,path.join(homedir(),'.local','share','paseo-rooms')];
 /** The one folder whose files ac_send_file sends without a question. Only the person sets it, never a tool argument. */
-export const shareDirectory=()=>process.env.AC_COWORK_SHARE_DIR??path.join(homedir(),'cowork-share');
+function selectShare({platform=process.platform,env=process.env,home=homedir()}={}){
+ if(env.AC_COWORK_SHARE_DIR!==undefined)return {folder:env.AC_COWORK_SHARE_DIR,chosen:true};
+ const paths=platform==='win32'?path.win32:path.posix;
+ const data=platform==='win32'?env.LOCALAPPDATA||paths.join(home,'AppData','Local'):paths.join(home,'.local','share');
+ const folder=paths.join(data,'au-cowork-share'),legacy=paths.join(home,'cowork-share');
+ // Only a missing entry allows fallback. Broken links and inaccessible paths must face the usual checks.
+ const present=target=>{try{lstatSync(target);return true;}catch(error){return error.code!=='ENOENT';}};
+ if(!present(folder)&&present(legacy))return {folder:legacy,chosen:false};
+ return {folder,chosen:false,create:true};
+}
+export const shareDirectory=options=>selectShare(options).folder;
 const sameFile=(left,right)=>left!==undefined&&left.dev===right.dev&&left.ino===right.ino;
 const ifAny=error=>{if(['ENOENT','ENOTDIR','EACCES','EPERM'].includes(error.code))return undefined;throw error;};
 const statIfAny=target=>fs.stat(target,{bigint:true}).catch(ifAny);
@@ -571,11 +581,11 @@ export class CentralClient {
   * the home folder or saved credentials is no choice of files.
   */
  async shareFolder(){
-  const folder=shareDirectory(),chosen=process.env.AC_COWORK_SHARE_DIR!==undefined;let handle;
+  const {folder,chosen,create}=selectShare();let handle;
   try{
    if(!path.isAbsolute(folder))throw failure('share_folder_refused');
    // Only the default folder is created: a mistyped setting must not become a new folder.
-   if(!chosen)await fs.mkdir(folder,{mode:0o700}).catch(error=>{if(error.code!=='EEXIST')throw error;});
+   if(create)await fs.mkdir(folder,{recursive:true,mode:0o700});
    const real=await fs.realpath(folder);
    if(process.platform==='linux')handle=await fs.open(real,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
    const info=await(handle?handle.stat({bigint:true}):fs.lstat(real,{bigint:true}));
@@ -583,8 +593,8 @@ export class CentralClient {
    // Nobody chose the default folder, so it must be what we would create: no link (lstat), this user's, closed to others.
    if(!chosen&&(!sameFile(await fs.lstat(folder,{bigint:true}),info)||process.getuid&&(info.uid!==BigInt(process.getuid())||info.mode&0o022n)))throw failure('share_folder_refused');
    for(const kept of [homedir(),...this.stateRoots()])if(holds(info,await ancestry(await realFolder(kept))))throw failure('share_folder_refused');
-   return {real,info,handle};
-  }catch{await handle?.close();throw failure('share_folder_refused');}
+   return {real,info,handle,folder};
+  }catch{await handle?.close();throw failure('share_folder_refused',{folder});}
  }
  /** Where the opened file is now: its real path, whether that is in the share folder, and all facts this rests on. */
  async place(filename,opened,share){
@@ -612,22 +622,26 @@ export class CentralClient {
    const before=await this.place(filename,handle,share),now=await this.place(filename,handle,share);
    const inside=before.inside&&now.inside&&before.facts===now.facts;
    // Another name of the same file may be anywhere, so its place in the folder proves nothing.
-   if(inside&&now.nlink>1n)throw failure('file_has_other_names');
+   if(inside&&now.nlink>1n)throw failure('file_has_other_names',{folder:share.folder});
    const buffer=Buffer.alloc(2097153);let size=0;
    while(size<buffer.length){const result=await handle.read(buffer,size,buffer.length-size,null);if(!result.bytesRead)break;size+=result.bytesRead;}
-   return {bytes:buffer.subarray(0,size),outside:inside?null:now.location};
+   return {bytes:buffer.subarray(0,size),outside:inside?null:now.location,folder:share.folder};
   }finally{await share?.handle?.close();await handle.close();}
  }
  /** @param confirm asks the person about one file outside the share folder; anything but `true` means no. */
  async sendFile(input,{confirm}={}){
   if(!this.row)throw failure('not_connected');
-  const {bytes,outside}=input.path?await this.readFile(input.path):{bytes:Buffer.from(input.data_base64,'base64')};
+  const {bytes,outside,folder}=input.path?await this.readFile(input.path):{bytes:Buffer.from(input.data_base64,'base64')};
   const filename=input.filename??path.basename(input.path),mime=input.mime??'application/octet-stream';
   if(bytes.length>2097152)throw failure('file_too_large');
   // A hard link or copy of the saved connection passes the location check.
   if(bytes.includes(this.row.credential))throw failure('file_contains_credential');
   // The bytes are already read, so a change during the question is not sent.
-  if(outside&&await confirm?.({path:outside,size:bytes.length,room_name:this.row.room_name,filename})!==true)throw failure('file_outside_share_folder');
+  if(outside){
+   try{
+    if(await confirm?.({path:outside,size:bytes.length,room_name:this.row.room_name,filename})!==true)throw failure('file_outside_share_folder',{folder});
+   }catch(error){if(error?.code==='file_not_approved')throw failure(error.code,{folder});throw error;}
+  }
   return this.mutation('/files',{bytes,headers:{'content-type':mime,'x-file-name':encodeURIComponent(filename),...(input.reply_to_wire_id?{'x-reply-to-wire-id':input.reply_to_wire_id}:{}),...(input.reply_to_sentence?{'x-reply-to-sentence':String(input.reply_to_sentence)}:{})}});
  }
 }

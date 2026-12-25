@@ -21,7 +21,7 @@ function accountHome() {
 }
 
 /** The folder that a path leads to: links are followed in its longest part that exists. Throws if that cannot be told. */
-function destination(filename) {
+export function destination(filename) {
   const missing = [];
   for (let at = filename; ; at = path.dirname(at)) {
     try { lstatSync(at); } catch (error) {

@@ -1,6 +1,6 @@
 // Builds a release of the plugin for an operator: the plugin folder with runtime files only, a
 // deterministic tarball of it, MANIFEST.json and SHA256SUMS. Usage:
-//   node scripts/package-release.mjs --out <empty or new folder outside the Git worktree> [--allow-dirty]
+//   node scripts/package-release.mjs --out <empty or new folder outside the Git worktree> [--allow-dirty] [--cabinet]
 // It checks the connector and contract pins and that the Git tree is clean before it writes anything.
 // It needs Node and the system's GNU tar, and no npm package.
 import { createHash } from 'node:crypto';
@@ -29,9 +29,10 @@ const run = (command, args, options = {}) => execFileSync(command, args, { cwd: 
 function parse(argv) {
   const options = { out: null, allowDirty: false };
   for (let index = 0; index < argv.length; index++) {
-    if (argv[index] === '--allow-dirty') options.allowDirty = true;
+    if (argv[index] === '--cabinet') options.cabinet = true;
+    else if (argv[index] === '--allow-dirty') options.allowDirty = true;
     else if (argv[index] === '--out') options.out = argv[++index] ?? '';
-    else refuse('usage', `Unknown argument ${JSON.stringify(argv[index])}. Usage: package-release.mjs --out <folder> [--allow-dirty]`);
+    else refuse('usage', `Unknown argument ${JSON.stringify(argv[index])}. Usage: package-release.mjs --out <folder> [--allow-dirty] [--cabinet]`);
   }
   if (!options.out) refuse('missing_out', 'Give --out <folder>: an empty or new folder outside the Git worktree.');
   return options;
@@ -106,7 +107,7 @@ function tarball(out, filename) {
   if (JSON.stringify(entries) !== JSON.stringify(expected)) refuse('tarball_mismatch', 'The tarball does not list the files of the plugin folder.');
 }
 
-function packageRelease({ out: given, allowDirty }) {
+function packageRelease({ out: given, allowDirty, cabinet }) {
   // `npm run` starts scripts in the package folder; a relative path means the caller's folder.
   const out = path.resolve(process.env.INIT_CWD ?? process.cwd(), given);
   let top;
@@ -120,13 +121,20 @@ function packageRelease({ out: given, allowDirty }) {
   const files = selectFiles();
   const manifestOf = JSON.parse(readFileSync(path.join(plugin, 'paseo-plugin.json'), 'utf8')), packageOf = JSON.parse(readFileSync(path.join(plugin, 'package.json'), 'utf8'));
   if (manifestOf.id !== BUNDLE) refuse('unexpected_plugin_id', `paseo-plugin.json names ${manifestOf.id}, not ${BUNDLE}.`);
-  const name = `${BUNDLE}-${packageOf.version}-${commit.slice(0, 7)}.tar.gz`;
+  const name = `${BUNDLE}-${packageOf.version}-${commit.slice(0, 7)}${cabinet ? '-cabinet' : ''}.tar.gz`;
 
   // Everything is checked. From here on a failure removes what was written.
   try {
     if (!existed) mkdirSync(out, { mode: 0o755 });
     for (const file of files) {
-      const target = path.join(out, BUNDLE, file), bytes = readFileSync(path.join(plugin, file));
+      const target = path.join(out, BUNDLE, file);
+      let bytes = readFileSync(path.join(plugin, file));
+      if (cabinet && file === 'index.server.ts') {
+        const entry = 'export default createPlugin({ connectorSource, shimSource, commandSource });';
+        const source = bytes.toString('utf8');
+        if (!source.endsWith(entry + '\n')) refuse('unexpected_entry', 'Cannot set Cabinet mode on this entry.');
+        bytes = source.slice(0, -entry.length - 1) + 'export default createPlugin({ cabinet: true, connectorSource, shimSource, commandSource });\n';
+      }
       mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
       writeFileSync(target, bytes, { mode: 0o644, flag: 'wx' });
       chmodSync(target, 0o644);
@@ -136,6 +144,7 @@ function packageRelease({ out: given, allowDirty }) {
     tarball(out, name);
     const listed = [...walk(path.join(out, BUNDLE)).map(file => describe(out, `${BUNDLE}/${file}`)), describe(out, name)].sort(byPath);
     const manifest = {
+      ...(cabinet ? { cabinet: true } : {}),
       plugin_id: BUNDLE, version: packageOf.version, git_commit: commit, git_dirty: changes.length > 0,
       paseo_requirement: manifestOf.requirements?.paseo ?? null, node_requirement: packageOf.engines?.node ?? null,
       connector_pin_sha256: pins.connector.sha256, connector: pins.connector,

@@ -23,7 +23,22 @@ export async function listTools({ createRuntime }) {
   let handler;
   // A client with a row makes createRuntime skip the search for a saved connection.
   await createRuntime({ client: { row: {} }, injectedServer: { registerTool() {}, server: { setRequestHandler: (_schema, list) => { handler = list; } } } });
-  return (await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name)).map(withStart).map(withOrder);
+  return (await handler()).tools.filter(tool => !HIDDEN_TOOLS.includes(tool.name)).map(withStart).map(withOrder).map(withFileLimit);
+}
+
+// The connector's refinement is lost when converted to JSON Schema. Listing
+// uses the service page size. Only receipt by wire id can limit the selection.
+function withFileLimit(tool) {
+  if (tool.name !== 'ac_files') return tool;
+  const { inputSchema } = tool;
+  const anyOf = inputSchema.anyOf.flatMap(branch => branch.properties.wire_ids ? [
+    { type: 'object', properties: {}, additionalProperties: false },
+    { ...branch, required: ['wire_ids'] },
+  ] : [branch]);
+  return {
+    ...tool,
+    inputSchema: { ...inputSchema, anyOf },
+  };
 }
 
 function withNotice({ at, result }) {
@@ -36,10 +51,12 @@ export class Calls {
   /**
    * @param openMs longest wait for a seat that is still opening, for example after a restart.
    * @param handover keeps what the agent was given until it is proven that the agent has it.
+   * @param fileShim the name of the only shim that may send files, null if there is none. undefined: any may.
+   * @param launcherError says why there is no such shim.
    * @param onRead called with the agent's id after it received messages or files.
    */
-  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, onRead = () => {} }) {
-    Object.assign(this, { root, seats, bindings, handover, log, openMs, onRead });
+  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, fileShim, launcherError, onRead = () => {} }) {
+    Object.assign(this, { root, seats, bindings, handover, log, openMs, fileShim, launcherError, onRead });
     this.names = new Set(tools.map(tool => tool.name));
   }
 
@@ -47,7 +64,7 @@ export class Calls {
    * @param caller.gone tells whether the shim has left.
    * @param caller.deliver sends the result and resolves to whether the shim passed it on.
    */
-  async run(agentId, { id, name, arguments: args = {} }, caller) {
+  async run(agentId, { id, name, arguments: args = {}, shim }, caller) {
     this.#check(agentId, name, args);
     const seat = this.seats.list().find(item => item.agentId === agentId && this.#isBound(item));
     if (!seat) throw failure('not_connected', 'This agent has no open room connection.');
@@ -55,7 +72,7 @@ export class Calls {
     const opened = seat.runtime ? null : Promise.race([seat.ready, delay(this.openMs, undefined, { ref: false })]);
     // The connector refuses a second tool while one runs. Also, the next call must see whether this
     // answer arrived. So a call ends only with its confirmation.
-    const turn = seat.calls.then(() => this.#carryOut(seat, { id, name, args }, caller, opened));
+    const turn = seat.calls.then(() => this.#carryOut(seat, { id, name, args, shim }, caller, opened));
     seat.calls = turn.catch(() => {});
     return turn;
   }
@@ -76,8 +93,9 @@ export class Calls {
     }
   }
 
+  /** A connection on its way to another agent is no longer this one's to use. */
   #isBound(seat) {
-    return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId);
+    return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId && !connection.move?.to);
   }
 
   /**
@@ -90,7 +108,7 @@ export class Calls {
     if (actual !== seat.connectionId || !this.#isBound(seat)) throw failure('connection_not_bound', 'The open room connection is not the one that this agent is bound to. Nothing was done.');
   }
 
-  async #carryOut(seat, { id, name, args }, caller, opened) {
+  async #carryOut(seat, { id, name, args, shim }, caller, opened) {
     this.#assertBound(seat);
     if (caller.gone()) return;
     const replies = new Replies(this.root, seat.agentId);
@@ -104,6 +122,13 @@ export class Calls {
       if (caller.gone()) return;
       // A plugin that stopped late may have finished this call while the seat waited for its lease.
       saved = key && replies.find(key);
+      // An earlier shim may lack a check that the current one makes before it reads a file. This prevents mistakes, not a
+      // forged request. A saved answer is still given: that file was sent before.
+      if (!saved && name === 'ac_send_file' && this.fileShim !== undefined && (this.fileShim === null || shim !== this.fileShim)) {
+        // Then nothing shows whether this one is outdated. Opened again now, the agent would get no room tools at all.
+        if (this.fileShim === null) throw failure('launcher_unavailable', `The file was not sent, because the plugin started without a safe interpreter for the room tools. ${this.launcherError()} Ask the owner to repair this and to reload the plugin, and then send the file again. Do not have this agent opened again before that: it would lose the room tools that still work.`);
+        throw failure('outdated_shim', 'The room tools were updated after this file command was given out, so this request sent nothing. Open the agent again, and send the file with the command that the description of ac_send_file names then.');
+      }
     }
     let result, events = [], reads = [], given = null, kept = Boolean(saved);
     // This needs no open seat. After a disconnect and a restart, for example, the seat does not open.

@@ -207,3 +207,14 @@ test('a missing, linked or non-empty --out, or one inside the Git worktree, is r
   assert.equal(made.status, 0, made.stderr);
   assert.ok(existsSync(path.join(empty, 'MANIFEST.json')));
 });
+
+test('Cabinet is a separate build with the policy fixed in the packaged entry', t => {
+  const { base, source } = repository(t);
+  const out = path.join(base, 'cabinet');
+  const { status, stderr, result } = bundle(source, '--cabinet', '--out', out);
+  assert.equal(status, 0, stderr);
+  assert.match(readFileSync(path.join(result.bundle, 'index.server.ts'), 'utf8'), /createPlugin\(\{ cabinet: true,/);
+  assert.equal(JSON.parse(readFileSync(result.manifest)).cabinet, true);
+  assert.match(result.tarball, /-cabinet\.tar\.gz$/);
+  assert.doesNotMatch(readFileSync(path.join(source, 'index.server.ts'), 'utf8'), /cabinet: true/);
+});

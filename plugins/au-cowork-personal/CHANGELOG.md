@@ -1,3 +1,11 @@
+## 2.5.0 — a private default share folder
+
+The default is `~/.local/share/au-cowork-share` on Linux and macOS and `%LOCALAPPDATA%\au-cowork-share` on Windows. If that folder is absent and `~/cowork-share` exists, the connector keeps using the old folder. If neither exists, it creates the new one on first use. Nothing moves. To override both, set `AC_COWORK_SHARE_DIR` to the absolute path of an existing folder made for sharing.
+
+If the selected folder fails a safety check, the connector refuses the send and shows the path. It never switches folders on a refusal. On a Mac, press Shift-Command-G in Finder, paste the path and press Return.
+
+The description of `ac_files` now says that `limit` works only together with `wire_ids`. The arguments themselves are unchanged.
+
 ## 2.4.2
 
 The connector now rejects oversized lists before checking their entries.

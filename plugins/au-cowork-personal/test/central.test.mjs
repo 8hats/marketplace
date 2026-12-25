@@ -45,6 +45,11 @@ test('moderator tool schemas match the baseline without granting a local permiss
  assert.deepEqual(tools.map(tool=>tool.name).sort(),Object.keys(baseline).filter(name=>name!=='ac_join').sort());
  for(const tool of tools)assert.equal(createHash('sha256').update(JSON.stringify(inputSchema(tool.inputSchema))).digest('hex'),baseline[tool.name],tool.name);
 });
+test('the file tool says that limit needs wire_ids, as its check requires',()=>{
+ const tool=centralTools({}).find(tool=>tool.name==='ac_files'),accepts=value=>tool.inputSchema.safeParse(value).success;
+ assert.match(tool.description,/Use limit only with wire_ids/);
+ assert.deepEqual([{},{wire_ids:['a','b'],limit:1},{open_wire_id:'a'},{limit:1},{open_wire_id:'a',limit:1}].map(accepts),[true,true,true,false,false]);
+});
 test('credential renewal persists before use and a lost rotation response stops without replay',async()=>{
  for(const lost of [false,true]){
   const root=path.join(await fs.mkdtemp(path.join(tmpdir(),'cowork-renew-')),'private');let rotations=0,polls=0,client;
