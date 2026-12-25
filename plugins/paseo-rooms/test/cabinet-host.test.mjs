@@ -78,7 +78,7 @@ test('a refused running program cannot select an otherwise valid system Node or 
     assert.equal(programs.interpreter, null);
     assert.equal(PaseoCli.find({ root: home, cabinet: true, programs, env: { PASEO_HOME: home } }), null);
     assert.throws(() => programs.checkNode(), /No safe interpreter/);
-    assert.ok(logs[0].includes(change ? file : 'repository'));
+    assert.ok(logs[0].includes(change ? file : local + ': Contains .git'), logs[0]);
   }
 });
 
@@ -151,16 +151,18 @@ test('programs in a version manager that is a Git clone are refused, with the fo
   const refused = cabinetPrograms(options);
   assert.equal(refused.interpreter, null);
   assert.ok(refused.launcherError.includes(advice), refused.launcherError);
+  // Programs of the system are no replacement for the refused ones.
   files.add('/usr/bin/node');
-  const withoutCli = cabinetPrograms(options);
-  assert.equal(withoutCli.node, '/usr/bin/node');
-  assert.equal(withoutCli.script, undefined);
-  assert.ok(withoutCli.launcherError.includes(advice), withoutCli.launcherError);
   files.add('/usr/lib' + cli);
   logs.length = 0;
-  assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
-  assert.equal(logs.length, 2);
-  assert.ok(logs.every(line => line.includes(advice)), logs.join('\n'));
+  const still = cabinetPrograms(options);
+  assert.deepEqual([still.node, still.script, still.interpreter], [undefined, undefined, null]);
+  assert.ok(still.launcherError.includes(advice), still.launcherError);
+  assert.equal(logs.length, 1);
+  // The same for the CLI alone, when Node itself is a program of the system.
+  const cliOnly = cabinetPrograms({ ...options, execPath: '/usr/bin/node' });
+  assert.deepEqual([cliOnly.node, cliOnly.script], ['/usr/bin/node', undefined]);
+  assert.ok(cliOnly.launcherError.includes(advice), cliOnly.launcherError);
   assert.doesNotMatch(logs.join(' '), /delete|remove/i);
   permissions.set(manager, { mode: 0o775 });
   assert.throws(() => checkRuntime(manager + '/rooms', options), /chmod g-w/);
