@@ -53,10 +53,11 @@ export class Calls {
    * @param handover keeps what the agent was given until it is proven that the agent has it.
    * @param fileShim the name of the only shim that may send files, null if there is none. undefined: any may.
    * @param launcherError says why there is no such shim.
+   * @param checkTools throws while an agent that is opened now would get no room tools.
    * @param onRead called with the agent's id after it received messages or files.
    */
-  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, fileShim, launcherError, onRead = () => {} }) {
-    Object.assign(this, { root, seats, bindings, handover, log, openMs, fileShim, launcherError, onRead });
+  constructor({ root, seats, bindings, handover, tools, log = () => {}, openMs = 20000, fileShim, launcherError, checkTools, onRead = () => {} }) {
+    Object.assign(this, { root, seats, bindings, handover, log, openMs, fileShim, launcherError, checkTools, onRead });
     this.names = new Set(tools.map(tool => tool.name));
   }
 
@@ -98,9 +99,19 @@ export class Calls {
     return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId && !connection.move?.to);
   }
 
-  /** Why no file can be sent at all, or null. */
-  noFiles() {
-    return this.fileShim !== null ? null : `The file was not sent, because the plugin started without a safe interpreter for the room tools. ${this.launcherError()} Ask the owner to repair this and to reload the plugin, and then send the file again. Do not have this agent opened again before that: it would lose the room tools that still work.`;
+  /**
+   * Why this shim can send no file at all, or null. An earlier shim may lack a check that the current one makes before
+   * it reads a file. This prevents mistakes, not a forged request.
+   */
+  fileRefusal(shim) {
+    const repair = (reason, steps) => failure('launcher_unavailable', `The file was not sent, because ${reason} Ask the owner to repair this${steps} Do not have this agent opened again before that: it would lose the room tools that still work.`);
+    // Then nothing shows whether this one is outdated.
+    if (this.fileShim === null) return repair(`the plugin started without a safe interpreter for the room tools. ${this.launcherError()}`, ' and to reload the plugin, and then send the file again.');
+    if (this.fileShim === undefined || shim === this.fileShim) return null;
+    try { this.checkTools?.(); } catch (error) {
+      return repair(`the room tools were updated and cannot start now. ${error.message}`, '. After the repair, have this agent opened again and send the file again.');
+    }
+    return failure('outdated_shim', 'The room tools were updated after this file command was given out, so this request sent nothing. Open the agent again, and send the file with the command that the description of ac_send_file names then.');
   }
 
   /**
@@ -127,13 +138,9 @@ export class Calls {
       if (caller.gone()) return;
       // A plugin that stopped late may have finished this call while the seat waited for its lease.
       saved = key && replies.find(key);
-      // An earlier shim may lack a check that the current one makes before it reads a file. This prevents mistakes, not a
-      // forged request. A saved answer is still given: that file was sent before.
-      if (!saved && name === 'ac_send_file' && this.fileShim !== undefined && (this.fileShim === null || shim !== this.fileShim)) {
-        // Then nothing shows whether this one is outdated. Opened again now, the agent would get no room tools at all.
-        if (this.fileShim === null) throw failure('launcher_unavailable', this.noFiles());
-        throw failure('outdated_shim', 'The room tools were updated after this file command was given out, so this request sent nothing. Open the agent again, and send the file with the command that the description of ac_send_file names then.');
-      }
+      // A saved answer is still given: that file was sent before.
+      const refusal = !saved && name === 'ac_send_file' ? this.fileRefusal(shim) : null;
+      if (refusal) throw refusal;
     }
     let result, events = [], reads = [], given = null, kept = Boolean(saved);
     // This needs no open seat. After a disconnect and a restart, for example, the seat does not open.

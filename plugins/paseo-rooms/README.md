@@ -41,7 +41,8 @@ kept after a change. Neither can contain the other. The plugin checks this at st
 and checks the records again before the shell command or a room tool reads a file to send.
 An unreadable index blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
 After an update, a shim that is still open from before is refused (`outdated_shim`) until the agent is opened again;
-its other calls go on. A `send` or `save` command that an agent kept from before the update ends with Node's
+its other calls go on. While the launcher is unsafe, the refusal is `launcher_unavailable` instead and names the repair
+that comes first. A `send` or `save` command that an agent kept from before the update ends with Node's
 `Cannot find module` and does nothing. Look at `rooms status` first: while it names a problem of the launcher, repair
 that before anything else, because an agent opened meanwhile gets no room tools. Then open the agent again and use the
 command that its tools name.

@@ -1,5 +1,13 @@
 # Changes in Paseo Rooms
 
+## Next version
+
+Only the Cabinet edition changes.
+
+- A closed agent that waited for its room tools and was opened while Node or the launcher was unsafe now gets them after the repair, with the next message or `rooms status`. Until now you had to reload it or send it a message.
+- An agent whose room tools are from before a plugin update no longer gets the advice to be opened again while Node or the launcher is unsafe: that would take its working room tools away. The refusal now names the repair that comes first.
+- Such an agent is also told at once that it must be opened again, when it names a file by its path. Until now the answer named a shell command that the update had deleted.
+
 ## 0.4.1
 
 Only the Cabinet edition changes. The ordinary plugin works as in 0.4.0.
