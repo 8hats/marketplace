@@ -3,14 +3,11 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { failure } from './failure.mjs';
 
-const prefixes = ['/usr', '/usr/local'];
-const nodes = prefixes.map(prefix => prefix + '/bin/node');
+const nodes = ['/usr/bin/node', '/usr/local/bin/node'];
 const cliPackage = '/node_modules/@getpaseo/cli';
 const cli = cliPackage + '/bin/paseo';
-const entries = prefixes.map(prefix => prefix + '/lib' + cli);
 const worker = '/node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.js';
 const desktop = '/opt/Paseo/Paseo.bin';
-const providers = prefixes.map(prefix => prefix + '/bin/codex');
 const quoted = file => "'" + file.replaceAll("'", "'\\''") + "'";
 
 function inspect(file, kind, context, personal = false, missing = false) {
@@ -74,11 +71,6 @@ function check(file, kind, context, personal = false) {
   } finally { io.closeSync(fd); }
 }
 
-export function trustedProgram(file, native, io = fs) {
-  try { check(file, native ? 'native' : 'script', { io, account: userInfo() }); return true; }
-  catch { return false; }
-}
-
 // The worker is forked by Paseo. Derive only its sibling or enclosing CLI, never walk up
 // through unrelated node_modules, NODE_PATH or a PASEO_CLI from the environment.
 export function cabinetPrograms({ entry = process.argv[1], execPath = process.execPath, electron = Boolean(process.versions.electron),
@@ -128,7 +120,8 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
         else process.noAsar = previous;
       }
       if (!io.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw failure('paseo_cli_not_found', file + ': Missing Desktop CLI.');
-    } else if (file === runningCli && (homeInstall || entries.includes(file))) {
+    } else if (file && file === runningCli) {
+      // Outside the home folder only root may own the files and every folder above them.
       check(entry, 'script', context, homeInstall);
       check(file, 'script', context, homeInstall);
     } else throw failure('paseo_cli_not_found', (entry ?? 'Paseo worker') + ': Cannot identify the running CLI.');
@@ -143,9 +136,12 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
     checkNode: () => checkNode(node),
     checkCli: () => { checkNode(node); checkScript(script); },
     checkSandbox(reader, provider) {
-      if (reader !== node || !providers.includes(provider)) throw failure('sandbox_unavailable', 'Unknown Cabinet sandbox program.');
-      checkNode(node);
-      check(provider, 'native', context);
+      // The shim names the program that started it. Any folder will do, but only root may own the program and every folder above it.
+      if (reader !== node || typeof provider !== 'string' || path.basename(provider) !== 'codex' || inHome(provider)) {
+        throw failure('sandbox_unavailable', 'Unknown Cabinet sandbox program.');
+      }
+      try { checkNode(node); check(provider, 'native', context); }
+      catch (error) { throw failure('sandbox_unavailable', error.message); }
     },
   };
 }
@@ -153,6 +149,5 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
 export function cabinetShim(source, programs) {
   const marker = 'const cabinet = null;';
   if (!source.includes(marker)) throw failure('invalid_shim', 'Missing Cabinet launcher configuration.');
-  const codex = providers.filter(file => trustedProgram(file, true));
-  return source.replace(marker, 'const cabinet = ' + JSON.stringify({ node: programs.node, codex }) + ';');
+  return source.replace(marker, 'const cabinet = ' + JSON.stringify({ node: programs.node }) + ';');
 }

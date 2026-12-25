@@ -288,7 +288,8 @@ function notRead(reason, share) {
 function ownProvider(launcher) {
   try {
     const parent = realpathSync(`/proc/${process.ppid}/exe`);
-    if (cabinet && (launcher !== parent || !cabinet.codex.includes(parent))) return null;
+    // In Cabinet the plugin then checks who can change this program. See `check_sandbox`.
+    if (cabinet && (launcher !== parent || path.basename(parent) !== 'codex')) return null;
     return realpathSync(launcher) === parent ? parent : null;
   } catch { return null; }
 }

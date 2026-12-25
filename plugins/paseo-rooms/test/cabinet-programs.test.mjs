@@ -43,18 +43,54 @@ test('Cabinet pins the owner command, shim, file commands and refuses even a mat
   assert.deepEqual(codex.calls(), []);
 });
 
+test('Cabinet reads a file through its own Codex parent only while the plugin finds that only root can change it', async t => {
+  const { root, room } = await setup(t, { origin: 'https://app.agentscoworking.com', cabinetStorage: true });
+  // A real program outside the home folder. Only the plugin, in this process, sees it as installed by root.
+  const work = path.dirname(scratch(t)), share = path.join(path.dirname(root), 'share'), report = path.join(share, 'report.txt');
+  mkdirSync(share, { recursive: true, mode: 0o700 });
+  writeFileSync(report, 'report');
+  const codex = fakeCodex(work, share), original = fs.lstatSync;
+  let owner = 0;
+  t.mock.method(fs, 'lstatSync', (name, options) => {
+    const info = original(name, options);
+    if (info && (name === '/var/tmp' || name === work || name.startsWith(work + '/'))) {
+      info.uid = name === codex.executable ? owner : 0;
+      info.mode = (info.mode & ~0o7777) | 0o755;
+    }
+    return info;
+  });
+  const plugin = start(t, root, room, { cabinet: true });
+  await allPoll(room, ['agent-a']);
+  const settings = await shimSettings(plugin, 'agent-a', { provider: 'codex' });
+  const shim = new ShimClient(codex.start(settings));
+  stopBeforeRemoval(t, () => shim.close());
+  await shim.open();
+  const send = () => shim.call('ac_send_file', { path: report }, codex.meta);
+  const sent = await send();
+  assert.equal(sent.error, undefined, JSON.stringify(sent));
+  assert.deepEqual(room.files.map(({ agent, name, bytes }) => [agent, name, String(bytes)]), [['agent-a', 'report.txt', 'report']]);
+  assert.equal(codex.calls().length, 1);
+  // The plugin checks again for every file.
+  owner = 1;
+  const refused = await send();
+  assert.equal(refused.error?.code, 'sandbox_unavailable');
+  assert.ok(refused.error.message.includes(codex.executable + ': Unexpected owner.'), refused.error.message);
+  assert.equal(codex.calls().length, 1);
+  assert.equal(room.files.length, 1);
+});
+
 test('fixed locations still reject links, repositories, writable components and interpreter wrappers', async () => {
-  const { trustedProgram } = await import('../server/programs.mjs');
+  const { cabinetPrograms } = await import('../server/programs.mjs');
   const file = '/usr/bin/node';
   function allowed(change = {}) {
-    return trustedProgram(file, true, {
+    return cabinetPrograms({ entry: '', execPath: file, electron: false, io: {
       lstatSync(name) {
         if (name.endsWith('/.git')) return name === change.repo ? {} : undefined;
         return { uid: change.foreign === name ? 42 : 0, mode: change.writable === name ? 0o775 : 0o755,
           isDirectory: () => name !== file && name !== change.link, isFile: () => name === file && name !== change.link };
       },
       openSync: () => 1, closeSync() {}, readSync(_fd, buffer) { return buffer.write(change.header ?? '\x7fELF'); },
-    });
+    } }).node === file;
   }
   assert.equal(allowed(), true);
   for (const part of ['/', '/usr', '/usr/bin', file]) {

@@ -184,6 +184,88 @@ test('the shim checks both sandbox programs again after a change of permissions'
   assert.throws(() => programs.checkSandbox(node, codex));
 });
 
+const opt = '/opt/tools', system = '/usr/bin/node';
+const refusals = [['owned by the current user', { uid: 1000 }], ['owned by another user', { uid: 1001 }], ['group-writable', { mode: 0o775 }],
+  ['writable by everybody', { mode: 0o777 }], ['a public temporary folder', { mode: 0o1777 }], ['a link', { isFile: () => false, isDirectory: () => false }]];
+/** The file and every folder above it. */
+const parts = file => file.split('/').map((_, index, names) => names.slice(0, index + 1).join('/') || '/');
+
+test('a running CLI in any folder works when only root can change its whole path', () => {
+  for (const base of [opt + '/lib', opt + '/lib/node_modules/@getpaseo/cli', '/srv/tools/paseo-0.22.4']) {
+    const { options, files, permissions, logs } = host({ base, execPath: system });
+    const script = base.endsWith('/cli') ? opt + '/lib' + cli : base + cli;
+    files.add(script);
+    const programs = cabinetPrograms(options);
+    assert.deepEqual([programs.node, programs.script, programs.launcherError], [system, script, undefined]);
+    assert.deepEqual(logs, []);
+    programs.checkCli();
+    // The same rules as below /usr, for the CLI and for the worker that names it, also after the selection.
+    for (const file of new Set([...parts(script), ...parts(base + worker)])) {
+      for (const [reason, change] of refusals) {
+        permissions.set(file, change);
+        assert.equal(cabinetPrograms(options).script, undefined, file + ' ' + reason);
+        assert.throws(() => programs.checkCli(), { code: 'unsafe_runtime' }, file + ' ' + reason);
+        permissions.clear();
+      }
+    }
+    files.add('/opt/.git/HEAD'); files.add('/srv/.git/HEAD');
+    assert.throws(() => programs.checkCli(), /Contains \.git/);
+  }
+});
+
+test('a root-owned CLI is refused when the running worker does not belong to it', () => {
+  for (const entry of [undefined, opt + '/daemon.js', opt + '/lib/../lib' + worker, 'lib' + worker, opt + '/lib' + worker + '.js']) {
+    const { options } = host({ base: opt + '/lib', execPath: system });
+    // Without an entry the default would be this test file.
+    const programs = cabinetPrograms({ ...options, entry: entry ?? '' });
+    assert.equal(programs.script, undefined);
+    assert.match(programs.launcherError, /Cannot identify the running CLI/);
+    assert.throws(() => programs.checkCli(), { code: 'paseo_cli_not_found' });
+  }
+});
+
+test('Codex in any folder can be the sandbox when only root can change its whole path', () => {
+  const vendor = opt + '/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex';
+  for (const codex of ['/usr/bin/codex', '/usr/local/bin/codex', opt + '/bin/codex', vendor]) {
+    const { options, files, permissions, io } = host({ base: opt + '/lib', execPath: system });
+    files.add(codex);
+    const programs = cabinetPrograms(options), refused = { code: 'sandbox_unavailable' };
+    programs.checkSandbox(system, codex);
+    for (const file of parts(codex)) {
+      for (const [reason, change] of refusals) {
+        permissions.set(file, change);
+        assert.throws(() => programs.checkSandbox(system, codex), refused, file + ' ' + reason);
+        permissions.clear();
+      }
+    }
+    permissions.set(codex, { mode: 0o644 });
+    assert.throws(() => programs.checkSandbox(system, codex), refused);
+    permissions.clear();
+    const repository = parts(codex).at(-2) + '/.git';
+    files.add(repository);
+    assert.throws(() => programs.checkSandbox(system, codex), refused);
+    files.delete(repository);
+    const { readSync } = io;
+    io.readSync = (_fd, buffer) => buffer.write('#!/u');
+    assert.throws(() => programs.checkSandbox(system, codex), refused);
+    io.readSync = readSync;
+    programs.checkSandbox(system, codex);
+  }
+});
+
+test('no other program, no relative path and no Codex in the home folder can be the sandbox', () => {
+  const { options, files, permissions } = host({ base: opt + '/lib', execPath: system });
+  const own = local + '/bin/codex', names = ['/usr/bin/bash', opt + '/bin/codex-helper', opt + '/bin/Codex', own];
+  for (const file of [...names, opt + '/bin/codex']) files.add(file);
+  // Even if root owns the home folder.
+  for (const file of parts(own).slice(2)) permissions.set(file, { uid: 0 });
+  const programs = cabinetPrograms(options);
+  programs.checkSandbox(system, opt + '/bin/codex');
+  for (const file of [...names, 'codex', opt + '/bin/../bin/codex', opt + '//bin/codex', opt + '/missing/codex', undefined, null, 1, {}]) {
+    assert.throws(() => programs.checkSandbox(system, file), { code: 'sandbox_unavailable' }, String(file));
+  }
+});
+
 test('npm global installation finds the CLI containing the worker', () => {
   for (const root of [local + '/lib', '/usr/local/lib']) {
     const base = root + '/node_modules/@getpaseo/cli';
