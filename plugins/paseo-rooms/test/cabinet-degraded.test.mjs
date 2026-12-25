@@ -131,7 +131,7 @@ test('a CLI folder that becomes unsafe before the first hook is named with its r
   const argv = process.argv[1];
   process.argv[1] = modules + '/server/dist/server/server/plugins/plugin-process.js';
   t.after(() => { process.argv[1] = argv; });
-  // An installation that is not on this computer. Its CLI does nothing when it is started.
+  // A made-up installation. After the repair the plugin may start its CLI, and that knows only the home folder of this test.
   t.mock.method(fs, 'lstatSync', (file, options) => {
     if (file !== modules && !String(file).startsWith(modules + '/')) return original(file, options);
     if (file.endsWith('/.git')) return undefined;
