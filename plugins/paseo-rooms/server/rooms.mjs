@@ -163,7 +163,7 @@ export class Rooms {
 
   /** Gives the connection of one agent to another, with everything unread. The old agent may be archived or deleted. */
   async #move(agent, target) {
-    const unchanged = 'Nothing was moved.', { agentId } = this.#findConnected(agent);
+    const unchanged = 'Nothing was moved.', { agentId, connection: { connection_id: asked } } = this.#findConnected(agent);
     const to = await this.#findAgent(target, unchanged);
     if (to === agentId) throw failure('same_agent', `The connection belongs to this agent already. ${unchanged}`);
     // Not while a link is in use for the new agent. The connection may have changed meanwhile, so it is read here.
@@ -172,6 +172,8 @@ export class Rooms {
       if (this.#stopping) throw failure('plugin_stopping', `The plugin is stopping. ${unchanged} Try again in a moment.`);
       if (!current) throw failure('not_connected', `The old agent is not connected to a room any more. ${unchanged}`);
       if (current.move?.to) throw failure('move_in_progress', `This connection is already being moved to agent ${current.move.to}. "rooms status" shows how far it is.`);
+      // The owner asked for the connection of before, not for one made with a new link since.
+      if (current.connection_id !== asked) throw failure('connection_replaced', `The old agent was disconnected and connected again meanwhile. ${unchanged} Look at "rooms status", and repeat the command to move the new connection.`);
       if (hasLeft(this.#seatOf(agentId, current))) throw failure('left_by_agent', `The old agent has left the room. ${unchanged}`);
       try { this.bindings.assertCanConnect(to); }
       catch (error) { throw failure(error.code, `${error.message.slice(error.code.length + 2)} ${unchanged}`); }

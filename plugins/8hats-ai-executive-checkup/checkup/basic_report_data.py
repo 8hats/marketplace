@@ -312,6 +312,25 @@ def _setup_changes(pkg):
     return {}
 
 
+def _on_page(pkg):
+    """The package as the local page and the chat read it. The blocks made for this computer replace the ones of the upload."""
+    own = pkg.get('_page_readings')
+    return {**pkg, **own} if isinstance(own, dict) else pkg
+
+
+def _limits(pkg):
+    """What restricts the counted answer: a part of the history that was not read, labels that missed the check. None when the
+    labels are unusable, so there is no answer to restrict. Expects the package of _on_page."""
+    from activity_projection import label_state
+    labels = label_state(pkg.get('labelling_check'), pkg.get('drift'))
+    if labels == 'unusable':
+        return None
+    block = _current_activity(pkg).get('agent_activity_v2') or {}
+    # «Unavailable» or no block at all means not measured, which is not the same as read in part (the Cabinet's countedInPart).
+    return {'part': bool(history_partial(pkg) or 'partial' in (block.get('activity_coverage'), block.get('jobs_coverage'))),
+            'labels': labels == 'less_certain'}
+
+
 def _current_activity(pkg):
     if 'agent_activity_v2' in pkg:
         from activity_projection import valid
@@ -434,6 +453,7 @@ SHORT_PROVIDERS = ('Anthropic', 'OpenAI', 'Google', 'Moonshot AI', 'Unknown')
 
 def short_input(pkg, *, example=False, brand=None):
     brand = brand or {'name': '8Hats Lab'}
+    pkg = _on_page(pkg)
     r, ctx = readings(pkg)
     ia, _ = v2.activity_blocks(pkg)
     partial = ctx['partial']
@@ -488,18 +508,33 @@ def short_figures(pkg, *, example=False):
     A question is shown only when the Detailed report of this run will have its answer, so the step-in and provider
     figures come from what the upload carries. A part that was not measured stays None."""
     ia, _ = v2.activity_blocks(pkg)
-    return {'window_dates': _window_dates(pkg), 'done_evidence': _done_evidence(pkg, example),
-            'stepped_in': _stepped_in(pkg, ia), 'requests': _requests(ia), 'providers': _provider_time(pkg),
-            'rework': _rework(pkg), 'unconfirmed_origin': _unconfirmed_origin(pkg), 'advice_prompt': au_report.ADVICE_PROMPT}
+    return {'window_dates': _window_dates(pkg), 'done_evidence': _done_evidence(pkg, example), 'limits': None if example else _limits(pkg),
+            'stepped_in': _stepped_in(pkg, ia), 'requests': _requests(ia) if example or _limits(pkg) else None, 'providers': _provider_time(pkg),
+            'rework': _rework(pkg), 'unconfirmed_origin': _unconfirmed_origin(pkg), 'task_kinds': _task_kinds(pkg)}
+
+
+def _task_kinds(pkg):
+    """Tasks by kind of work: the advice says when its number counts more than business tasks."""
+    kinds = {k: _get(pkg, 'domain_slices', k, 'tasks') for k in ('business', 'engineering')}
+    return kinds if _whole(*kinds.values()) else None
 
 
 def _rework(pkg):
-    """Tasks of all types that the person sent back or took over, after the label checks passed."""
+    """Tasks of all types that the person sent back or took over: both numbers from the same read tasks. No count without a proved chat. When a fix was made in a chat without
+    its task, a share would be too low, so the messages are counted instead."""
     counts = _get(pkg, 'domain_slices', 'all', 'sent_back') or {}
-    n, d = _get(counts, 'n'), _get(counts, 'd')
-    if pkg.get('drift') or _get(pkg, 'labelling_check', 'passed') is not True or not _whole(n, d) or not 0 <= n <= d or not d:
+    n, d, tasks = _get(counts, 'n'), _get(counts, 'd'), _get(pkg, 'domain_slices', 'all', 'tasks')
+    if _limits(pkg) is None or _no_person(pkg) or not _whole(n, d, tasks) or not 0 <= n <= d <= tasks or not d:
         return None
-    return {'sent_back': n, 'tasks': d}
+    sent = pkg.get('rework_messages')
+    if isinstance(sent, dict) and sent['unlinked']:
+        return dict(sent)
+    return {'sent_back': n, 'tasks': tasks}             # the total of the Cabinet's rule
+
+
+def _no_person(pkg):
+    activity = _get(_current_activity(pkg), 'agent_activity_v2', 'activity')
+    return bool(_get(activity, 'origin_unknown_minutes') and not _get(activity, 'peak_user_chats'))
 
 
 def _unconfirmed_origin(pkg):
@@ -513,21 +548,54 @@ def _unconfirmed_origin(pkg):
     return {'paseo_left_out': pkg.get('_paseo_left_out') is True}
 
 
+def _upload_doc(pkg, *, example=False, brand=None):
+    """Parse the same input as a report without private readings. The kit must already be loaded."""
+    if '_page_readings' in pkg:
+        import data
+        bare = {k: v for k, v in pkg.items() if k != '_page_readings'}
+        return data.parse(short_input(bare, example=example, brand=brand))
+
+
 def page_counts(pkg):
-    """The figures the Short page states, in its own words, for the chat. A figure the page cannot use is empty here too."""
+    """The figures the Short page states, in its own words, for the chat. A figure the page cannot use is empty here too.
+    `limits` says in the page's words what restricts them."""
     try:
         figures = short_input(pkg)
         _kit_build()
         import data
         import short_view
         doc = data.parse(figures)
-        fx = short_view.facts(doc)
-        limited = short_view.case_of(doc, fx, short_view.readings(doc)[0]) == 'limited'
+        fx = short_view.facts(doc, _upload_doc(pkg))
+        rows = short_view.readings(doc)[0]
+        limited = short_view.case_of(doc, fx, rows) == 'limited'
+        said = [short_view.headline('limited', None, doc.get('chats'))] if limited else _said(doc, rows, short_view)
     except Exception:          # the page cannot be built from this package, so the chat states no figure from it
-        return {'rework': '', 'proof': None, 'why': ''}
-    proof = fx['done_evidence']
-    return {'rework': '' if limited else short_view.rework_line(fx['rework']),     # a page with too few chats gives no share
-            'proof': proof, 'why': short_view.why_line(proof)}
+        from problem_advice import advice_for
+        return {'rework': '', 'own': '', 'proof': None, 'why': '', 'check': '', 'advice': advice_for({}), 'partial': False, 'limits': '', 'readings': []}
+    rework = '' if limited else short_view.rework_line(fx['rework'], fx['partial'])               # a page with too few chats gives no share
+    own = '' if limited or not doc.get('chats') else short_view.own_line(fx['own'])
+    return {'rework': rework, 'own': own, 'warning': short_view.LESS_CERTAIN if fx['limits']['labels'] else '',
+             'check': short_view.check_line(fx['advice'], fx['partial']), 'proof': fx['done_evidence'], 'why': short_view.why_line(fx['advice'], fx['partial']), 'advice': fx['advice'],
+            'partial': fx['partial'], 'limits': '' if limited else short_view.limits_said(fx), 'readings': said}
+
+
+def _said(doc, rows, view):
+    """The three cards of the page as three chat lines: the same numbers in the same words, no grade."""
+    power, usage, output = rows
+    done = view.business_done(doc)
+    if output['text'] is None:
+        made = view.NOT_MEASURED
+    elif done:
+        made = f'{_n(done[0])} of {_n(done[1])} business {view.pl(done[1], "task")} AI said it finished'
+    elif output['desc'].startswith('Tasks '):
+        made = f'{output["text"]} {view.pl(output["count"], "task")} {output["desc"][6:]}'
+    else:
+        made = f'{output["text"]} {output["desc"][0].lower()}{output["desc"][1:]}'
+    lines = [('Power', f'{power["text"]} {power["desc"]}' if power['text'] is not None else view.NOT_MEASURED, power),
+             ('Usage', f'{usage["text"]} of AI agent time per day' if usage['text'] is not None else view.NOT_MEASURED, usage),
+             ('Output', made, output)]
+    keep = ('Partial', 'Coverage', 'Less certain', 'Based on', 'We could not confirm', 'To fix this')
+    return [f'{name}: ' + ' '.join([text + '.', *(n for n in row['notes'] if n.startswith(keep))]) for name, text, row in lines]
 
 
 def _window_dates(pkg):
@@ -542,12 +610,10 @@ def _window_dates(pkg):
 
 
 def _done_evidence(pkg, example):
-    """Business completion messages with and without evidence of a check, only after the calibration, label and
-    complete-coverage checks all passed. The sample shows its own illustrative counts, labelled as sample data."""
-    from activity_projection import valid_business_detail
-    activity = _current_activity(pkg).get('agent_activity_v2')
-    if (pkg.get('drift') or _get(pkg, 'labelling_check', 'passed') is not True
-            or not example and not valid_business_detail(pkg.get('business_detail_v1'), activity)):
+    """Business completion messages with and without evidence of a check, both from the same read messages. What restricts them
+    is in `limits`. No answer without usable labels, and none when no chat is proved to be the person's.
+    The sample shows its own illustrative counts, labelled as sample data."""
+    if not example and (_limits(pkg) is None or _no_person(pkg)):
         return None
     counts = _get(pkg, 'domain_slices', 'business', 'no_proof') or {}
     n, d = _get(counts, 'n'), _get(counts, 'd')
@@ -588,8 +654,6 @@ def _requests(ia):
         read = data.pause({k: group[k] for k in keys}, 'g30')
     except data.BadInput:
         return None
-    if not read['active']:
-        return None
     return {'starts': read['starts'], 'long': read['long'], 'median_minutes': read['median']}
 
 
@@ -614,7 +678,7 @@ def _provider_time(pkg):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = '0ee92f629b0c408085c9afbd822b448687b17649'
+KIT_SHA = 'fb9ef4cdb15c47e4c830e66197525471d77450c1'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
@@ -679,7 +743,7 @@ def local_request(pkg, example):
 def _business_note(pkg, data):
     block = data.get('agent_activity_v2')
     detail = pkg.get('business_detail_v1')
-    if not block or data['illustrative'] or not detail or pkg.get('drift'):
+    if not block or data['illustrative'] or not detail or pkg.get('drift') or (_limits(pkg) or {}).get('labels'):
         return ''
     from activity_projection import valid_business_detail
     if not valid_business_detail(detail, block):
@@ -716,7 +780,7 @@ def _output_note(pkg, data):
         if _whole(a, n, b, m) and n and m and a <= n and b <= m and b * n < a * m:
             detail = f' Agreement fell from {a} of {n} checks in the first half to {b} of {m} in the second.'
         notes.append('Output was not measured because the task labels failed the consistency check.' + detail)
-    elif _get(pkg, 'labelling_check', 'passed') is False:
+    elif _get(pkg, 'labelling_check', 'passed') is False and _limits(pkg) is None:
         notes.append('Output was not measured because the task labels failed the accuracy check.')
     business = _get(pkg, 'domain_slices', 'business', 'tasks')
     total = _get(pkg, 'domain_slices', 'all', 'tasks')
@@ -752,6 +816,8 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     status = au_report.scan_banner(pkg) if explain and not example else ''
     data = short_input(pkg, example=example, brand=brand)
     kit = _kit_build()
+    upload = _upload_doc(pkg, example=example, brand=brand)
+    pkg = _on_page(pkg)
     import short_view
     # The request for the detailed report sits under the page's main button. The note about approval stays beside it.
     slot = ('<section class="local-next" aria-label="Detailed report request">'
@@ -762,7 +828,7 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     scripts = copy_script or au_report.COPY
     local_profile = not example and not pkg.get('scan_reasons') and data['setup']['status'] == 'tested'
     host = pkg.get('_report_host')
-    page, _ = kit.short_page(data, slot, head, scripts, local_profile=local_profile,
+    page, _ = kit.short_page(data, slot, head, scripts, local_profile=local_profile, upload=upload,
                              findings_html=_output_note(pkg, data) + _business_note(pkg, data),
                              tool=host if host in ('Claude Code', 'Codex') else 'AI agent',
                              status_html=status, about_html=about)

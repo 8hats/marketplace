@@ -1,9 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { failure } from './failure.mjs';
+import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
+import { destination } from './incidents.mjs';
 import { checkRuntime } from './programs.mjs';
 import { checkAgentDirectory } from './storage.mjs';
 
@@ -25,6 +26,21 @@ export function installShim(root, source) {
   return filename;
 }
 
+/**
+ * Deletes the shims of other versions, so that a command which an agent kept from one does not run any more. A shim
+ * that is already running goes on. Only for Cabinet: an ordinary shim makes no check that an older one lacks, so there
+ * this would only break the commands that agents still have.
+ */
+export function retireShims(shim, log) {
+  const directory = path.dirname(shim), report = error => log(`could not delete an old shim code=${codeOf(error)}`);
+  let entries = [];
+  try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) { report(error); }
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^shim-[a-f0-9]{64}\.mjs$/.test(entry.name) || entry.name === path.basename(shim)) continue;
+    try { rmSync(path.join(directory, entry.name), { force: true }); } catch (error) { report(error); }
+  }
+}
+
 /** The folder with an agent's token and saved answers, checked. Ask for it again before each use. */
 export function shimDirectory(root, agentId, options) {
   const directory = path.join(root, 'shims', createHash('sha256').update(agentId).digest('hex'));
@@ -37,14 +53,19 @@ function present(folder) {
   try { lstatSync(folder); return true; } catch (error) { return error.code !== 'ENOENT'; }
 }
 
-/** Resolve the same folder as the connector, using only the daemon's settings. */
-export function shareFolder(env, { home = homedir(), platform = process.platform } = {}) {
+/**
+ * Resolve the same folder as the connector, using only the daemon's settings. If one of the two default folders is
+ * `registered`, it stays the choice, whichever of them exists now.
+ */
+export function shareFolder(env, { home = homedir(), platform = process.platform, registered } = {}) {
   if (env.AC_COWORK_SHARE_DIR !== undefined) return { folder: env.AC_COWORK_SHARE_DIR, chosen: true };
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const data = platform === 'win32' ? env.LOCALAPPDATA || paths.join(home, 'AppData', 'Local') : paths.join(home, '.local', 'share');
   const folder = paths.join(data, 'au-cowork-share'), legacy = paths.join(home, 'cowork-share');
-  if (!present(folder) && present(legacy)) return { folder: legacy, chosen: false };
-  return { folder, chosen: false, create: true };
+  const current = { folder, chosen: false, create: true }, old = { folder: legacy, chosen: false };
+  // A link may have taken the place of one of them. Then it is the registered folder only if it leads there.
+  const isRegistered = item => { try { return destination(item.folder) === registered; } catch { return false; } };
+  return (registered && [current, old].find(isRegistered)) ?? (!present(folder) && present(legacy) ? old : current);
 }
 
 /** Where the daemon's settings put saved connections. The agent's shell may have other settings or none. */

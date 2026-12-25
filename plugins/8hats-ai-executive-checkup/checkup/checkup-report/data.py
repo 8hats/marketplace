@@ -579,17 +579,22 @@ def short_page_block(v):
     Each part is a value or null. A part left null is not shown."""
     from datetime import date
     where = 'short_page_v1'
-    extra = {'rework', 'unconfirmed_origin', 'advice_prompt'}          # optional
+    extra = {'rework', 'unconfirmed_origin', 'task_kinds', 'limits'}          # optional
     need(isinstance(v, dict), f'{where}: an object is expected')
     keys({k: x for k, x in v.items() if k not in extra}, ['window_dates', 'done_evidence', 'stepped_in', 'requests', 'providers'], where)
-    back, unconfirmed, advice = (v.get(k) for k in ('rework', 'unconfirmed_origin', 'advice_prompt'))
+    back, unconfirmed, kinds = (v.get(k) for k in ('rework', 'unconfirmed_origin', 'task_kinds'))
     if back is not None:
-        counts(back, ['sent_back', 'tasks'], where + '.rework')
-        need(back['sent_back'] <= back['tasks'], f'{where}.rework: sent_back cannot be larger than tasks')
+        part, whole = ('unlinked', 'messages') if isinstance(back, dict) and 'messages' in back else ('sent_back', 'tasks')
+        counts(back, [part, whole], where + '.rework')
+        need(back[part] <= back[whole], f'{where}.rework: {part} cannot be larger than {whole}')
+    if v.get('limits') is not None:
+        keys(v['limits'], ['part', 'labels'], where + '.limits')
+        need(all(type(x) is bool for x in v['limits'].values()), f'{where}.limits: true or false')
     if unconfirmed is not None:
         keys(unconfirmed, ['paseo_left_out'], where + '.unconfirmed_origin')
         need(type(unconfirmed['paseo_left_out']) is bool, f'{where}.unconfirmed_origin.paseo_left_out: true or false')
-    need(advice is None or isinstance(advice, str) and 0 < len(advice) <= 600, f'{where}.advice_prompt: a short fixed text')
+    if kinds is not None:
+        counts(kinds, ['business', 'engineering'], where + '.task_kinds')
     w, e, s, r, p = (v[k] for k in ('window_dates', 'done_evidence', 'stepped_in', 'requests', 'providers'))
     if w is not None:
         keys(w, ['start', 'end'], where + '.window_dates')

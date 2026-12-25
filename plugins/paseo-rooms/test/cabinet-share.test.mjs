@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { bind, desktop, indexFile, writeRecord } from '../test-support/cabinet-records.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { allPoll, shimSettings, start } from '../test-support/plugin.mjs';
-import { ShimClient } from '../test-support/shim.mjs';
+import { loseAnswer, ShimClient } from '../test-support/shim.mjs';
 import { saveSeat, scratch, stopBeforeRemoval } from '../test-support/storage.mjs';
 
 function fixture(t, legacy = false) {
@@ -21,6 +23,14 @@ function fixture(t, legacy = false) {
   return { root, home, a, b, env, room, launch, index };
 }
 
+const folderSettings = ['PASEO_HOME', 'PASEO_ROOMS_HOME', 'AC_COWORK_SHARE_DIR'];
+/** The refusal names the setting and does not advise an activation, which would refuse it too. */
+function assertNamed({ code, message }, name) {
+  assert.equal(code, 'invalid_folder_setting');
+  assert.ok(message.includes(`${name} must be the absolute path of a folder`), message);
+  assert.doesNotMatch(message, /activate/);
+}
+
 test('activation checks all retained shares and stores in both directions before binding', async t => {
   const { root, home, a, b, env, index } = fixture(t);
   const preload = home + '/home.cjs';
@@ -28,12 +38,14 @@ test('activation checks all retained shares and stores in both directions before
 const os = require('node:os'), account = os.userInfo();
 os.userInfo = () => ({ ...account, homedir: process.env.HOME });
 require('node:module').syncBuiltinESMExports();`);
-  const run = () => spawnSync(process.execPath, ['--require', preload, fileURLToPath(new URL('../server/check-activation.mjs', import.meta.url))],
-    { env: { ...env, HOME: home }, encoding: 'utf8' });
+  const run = change => spawnSync(process.execPath, ['--require', preload, fileURLToPath(new URL('../server/check-activation.mjs', import.meta.url))],
+    { env: { ...env, HOME: home, ...change }, encoding: 'utf8' });
   index(b);
   const ok = run();
   assert.equal(ok.status, 0, ok.stderr);
   assert.deepEqual(JSON.parse(ok.stdout), a);
+  assert.deepEqual(run(Object.fromEntries(folderSettings.map(name => [name, env[name] + '/']))).stdout, ok.stdout);
+  for (const name of folderSettings) assertNamed(JSON.parse(run({ [name]: 'send' }).stderr), name);
   const { checkActivation } = await import('../server/daemon-storage.mjs');
   assert.deepEqual(checkActivation(root, env, home), a);
   assert.equal(fs.existsSync(root), false);
@@ -153,18 +165,169 @@ test('a running agent rechecks the index and its own share before reading any fi
   assert.equal(room.files[0].bytes.toString(), 'public example');
 });
 
-test('the appearance of a new default share invalidates an open grant for the legacy folder', async t => {
-  const { root, home, a, room, launch } = fixture(t, true);
+/** A plugin with a seat, and one more start of it. */
+async function polling(t) {
+  const { root, home, a, room, launch } = fixture(t);
+  bind(home, a);
+  await saveSeat({ root, room, agentId: 'agent-a' });
+  const restart = async () => {
+    const plugin = launch(), since = Date.now();
+    await allPoll(room, ['agent-a'], since);
+    return { plugin, settings: await shimSettings(plugin, 'agent-a') };
+  };
+  return { room, restart, ...await restart() };
+}
+const file = { name: 'ac_send_file', arguments: { filename: 'x.txt', data_base64: Buffer.from('example').toString('base64') } };
+
+test('an open shim of an earlier version sends no file after an update, and its other calls go on', async t => {
+  const { room, restart, plugin, settings } = await polling(t), [shimFile, grant] = settings.args;
+  // An earlier version did not say which file it is.
+  const source = fs.readFileSync(shimFile, 'utf8').replace(' shim: path.basename(shimFile),', '') + '// Earlier version\n';
+  const old = path.join(path.dirname(shimFile), `shim-${createHash('sha256').update(source).digest('hex')}.mjs`);
+  fs.writeFileSync(old, source, { mode: 0o600 });
+  const shim = new ShimClient({ ...settings, args: [old, grant] });
+  stopBeforeRemoval(t, () => shim.close());
+  await shim.open();
+  await plugin.cleanup();
+  const next = await restart();
+  const { error } = await shim.call(file.name, file.arguments);
+  assert.equal(error?.code, 'outdated_shim');
+  assert.match(error.message, /Open the agent again/);
+  // Another earlier version may say which file it is.
+  assert.equal((await loseAnswer(settings, file, { shim: path.basename(old) })).error?.code, 'outdated_shim');
+  assert.equal(room.requests.some(item => item.route === '/files'), false);
+  assert.deepEqual([fs.existsSync(old), next.settings], [false, settings]);
+  room.post('postMessage', 'Still arrives');
+  await allPoll(room, ['agent-a'], Date.now());
+  assert.deepEqual((await shim.call('ac_messages')).messages.map(message => message.text), ['Still arrives']);
+  assert.equal((await shim.call('ac_message', { text: 'Still sent' })).sent, true);
+  assert.ok((await shim.tools()).length > 0);
+  const current = new ShimClient(next.settings);
+  stopBeforeRemoval(t, () => current.close());
+  await current.open();
+  assert.equal((await current.call(file.name, file.arguments)).isError, undefined);
+  assert.equal(room.files.length, 1);
+});
+
+test('an earlier shim that repeats a file sent before the update gets the saved answer', async t => {
+  const { room, restart, plugin, settings } = await polling(t);
+  const sent = await loseAnswer(settings, file, { shim: path.basename(settings.args[0]) });
+  assert.equal(sent.error, undefined);
+  await plugin.cleanup();
+  await restart();
+  assert.deepEqual(await loseAnswer(settings, file), sent);
+  assert.equal(room.files.length, 1);
+});
+
+test('a start deletes the shims of earlier versions and nothing else', async t => {
+  const { root, home, a, room, launch } = fixture(t), runtime = path.join(root, 'runtime'), name = digit => `shim-${digit.repeat(64)}.mjs`;
+  bind(home, a);
+  await saveSeat({ root, room, agentId: 'agent-a' });
+  const outside = path.join(home, 'outside.mjs'), others = ['shim-1.mjs', `${name('a')}.tmp`, name('A'), 'wake-1.txt'];
+  for (const file of [outside, ...[name('a'), name('0'), ...others].map(item => path.join(runtime, item))]) fs.writeFileSync(file, 'old');
+  fs.symlinkSync(outside, path.join(runtime, name('b')));
+  fs.mkdirSync(path.join(runtime, name('c')));
+  const connector = fs.readdirSync(runtime).find(item => item.startsWith('cowork-mcp-'));
+  const { args: [shim] } = await shimSettings(launch(), 'agent-a');
+  assert.deepEqual(fs.readdirSync(runtime).sort(), [...others, name('b'), name('c'), connector, path.basename(shim), 'rooms.mjs', 'owner.json'].sort());
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'old');
+});
+
+test('an old shim that cannot be deleted is named in the log and does not stop the plugin', async t => {
+  const { root, home, a, room, launch } = fixture(t), old = path.join(root, 'runtime', `shim-${'a'.repeat(64)}.mjs`), remove = fs.rmSync;
+  bind(home, a);
+  await saveSeat({ root, room, agentId: 'agent-a' });
+  fs.writeFileSync(old, 'old');
+  t.mock.method(fs, 'rmSync', (file, options) => { if (file === old) throw Object.assign(new Error('no'), { code: 'EACCES' }); return remove(file, options); });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const plugin = launch();
+  await allPoll(room, ['agent-a']);
+  assert.ok(plugin.lines.includes('could not delete an old shim code=EACCES'));
+  assert.ok(await shimSettings(plugin, 'agent-a'));
+});
+
+test('the registered default share folder stays when the other one appears or it goes away itself', async t => {
+  for (const legacy of [true, false]) {
+    const { root, home, a, room, env, launch } = fixture(t), other = home + (legacy ? '/.local/share/au-cowork-share' : '/cowork-share');
+    a.share_folder = home + (legacy ? '/cowork-share' : '/.local/share/au-cowork-share');
+    env.AC_COWORK_SHARE_DIR = undefined;
+    if (legacy) fs.mkdirSync(a.share_folder, { mode: 0o700 });
+    bind(home, a);
+    await saveSeat({ root, room, agentId: 'agent-a' });
+    const first = launch(), settings = await shimSettings(first, 'agent-a');
+    await allPoll(room, ['agent-a']);
+    fs.mkdirSync(other, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(other + '/x.txt', 'another folder');
+    // The first send makes the new default folder.
+    assert.equal((await send(settings, other + '/x.txt', home)).error?.code, 'file_outside_share_folder');
+    const file = a.share_folder + '/x.txt';
+    fs.writeFileSync(file, 'example');
+    assert.equal((await send(settings, file, home)).sent, true);
+    await first.cleanup();
+    const since = Date.now(), second = launch();
+    await allPoll(room, ['agent-a'], since);
+    assert.deepEqual(await shimSettings(second, 'agent-a'), settings);
+    assert.equal((await send(settings, file, home)).sent, true);
+    await second.cleanup();
+    fs.renameSync(a.share_folder, home + '/moved');
+    const third = launch(), later = Date.now();
+    await allPoll(room, ['agent-a'], later);
+    const { error } = await send(await shimSettings(third, 'agent-a'), home + '/moved/x.txt', home);
+    if (legacy) {
+      assert.equal(error.code, 'share_folder_refused');
+      assert.ok(error.message.includes(`The registered share folder ${a.share_folder} is missing.`));
+      assert.match(error.message, /Nothing was sent/);
+    } else assert.equal(error.code, 'file_outside_share_folder');
+    assert.equal(fs.existsSync(a.share_folder), !legacy, 'only the new default folder is made again');
+    assert.deepEqual(room.files.map(item => item.bytes.toString()), ['example', 'example']);
+  }
+});
+
+test('a registered default share folder does not hide a changed setting, a link in its place or another registration', t => {
+  const { home, a, env, launch } = fixture(t, true), refused = { code: 'storage_owner_mismatch' };
+  fs.mkdirSync(home + '/elsewhere');
+  bind(home, a);
+  env.AC_COWORK_SHARE_DIR = home + '/elsewhere';
+  assert.throws(launch, refused);
+  env.AC_COWORK_SHARE_DIR = undefined;
+  fs.symlinkSync(home + '/elsewhere', a.share_folder);
+  assert.throws(launch, refused);
+  fs.unlinkSync(a.share_folder);
+  bind(home, { ...a, share_folder: home + '/elsewhere' });
+  assert.throws(launch, refused);
+});
+
+test('activation goes on choosing between the default share folders as they are now', async t => {
+  const { root, home, a, env } = fixture(t, true), { checkActivation } = await import('../server/daemon-storage.mjs');
+  fs.mkdirSync(a.share_folder);
+  bind(home, a);
+  assert.deepEqual(checkActivation(root, env, home), a);
+  const current = home + '/.local/share/au-cowork-share';
+  fs.mkdirSync(current, { recursive: true });
+  assert.deepEqual(checkActivation(root, env, home), { ...a, share_folder: current });
+});
+
+test('another spelling of a folder setting is the same folder, and a relative or empty one is named', async t => {
+  const { root, home, a, env, room, launch } = fixture(t), plain = { ...env };
   fs.mkdirSync(a.share_folder);
   bind(home, a);
   await saveSeat({ root, room, agentId: 'agent-a' });
-  const plugin = launch();
-  await allPoll(room, ['agent-a']);
-  const settings = await shimSettings(plugin, 'agent-a');
-  fs.mkdirSync(home + '/.local/share/au-cowork-share', { recursive: true, mode: 0o700 });
-  const file = a.share_folder + '/old.txt';
-  fs.writeFileSync(file, 'synthetic data');
-  assert.equal((await send(settings, file, home)).error?.code, 'storage_owner_mismatch');
-  assert.equal(fs.existsSync(home + '/opened'), false);
-  assert.equal(room.files.length, 0);
+  const first = launch(), settings = await shimSettings(first, 'agent-a'), file = a.share_folder + '/x.txt';
+  await first.cleanup();
+  fs.writeFileSync(file, 'example');
+  for (const spell of [folder => folder + '/', folder => path.dirname(folder) + '/./' + path.basename(folder)]) {
+    for (const name of folderSettings) env[name] = spell(plain[name]);
+    const plugin = launch(), since = Date.now();
+    await allPoll(room, ['agent-a'], since);
+    assert.deepEqual(await shimSettings(plugin, 'agent-a'), settings);
+    assert.equal((await send(settings, file, home)).sent, true);
+    await plugin.cleanup();
+  }
+  for (const name of folderSettings) {
+    for (const value of ['', 'send', './send', '~/send']) {
+      Object.assign(env, plain, { [name]: value });
+      assert.throws(launch, error => { assertNamed(error, name); return true; });
+    }
+  }
 });

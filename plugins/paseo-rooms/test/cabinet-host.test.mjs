@@ -139,6 +139,35 @@ test('Cabinet reports a shared CLI parent without trying a replacement', () => {
   assert.ok(logs.some(line => line.includes("chmod g-w -- '" + prefix + "'")));
 });
 
+test('programs in a version manager that is a Git clone are refused, with the folder and what to use instead', () => {
+  const manager = home + '/.nvm', version = manager + '/versions/node/v22.20.0';
+  const { options, files, permissions, logs } = host({ base: version + '/lib/node_modules/@getpaseo/cli', execPath: version + '/bin/node' });
+  files.add(version + '/lib' + cli);
+  assert.equal(cabinetPrograms(options).node, version + '/bin/node');
+  assert.deepEqual(logs, []);
+  files.add(manager + '/.git/HEAD');
+  const advice = manager + ': Contains .git, so Cabinet runs no program below it. ' +
+    'Use Node and Paseo installed as system packages, or a version manager installed without Git.';
+  const refused = cabinetPrograms(options);
+  assert.equal(refused.interpreter, null);
+  assert.ok(refused.launcherError.includes(advice), refused.launcherError);
+  files.add('/usr/bin/node');
+  const withoutCli = cabinetPrograms(options);
+  assert.equal(withoutCli.node, '/usr/bin/node');
+  assert.equal(withoutCli.script, undefined);
+  assert.ok(withoutCli.launcherError.includes(advice), withoutCli.launcherError);
+  files.add('/usr/lib' + cli);
+  logs.length = 0;
+  assert.equal(cabinetPrograms(options).script, '/usr/lib' + cli);
+  assert.equal(logs.length, 2);
+  assert.ok(logs.every(line => line.includes(advice)), logs.join('\n'));
+  assert.doesNotMatch(logs.join(' '), /delete|remove/i);
+  permissions.set(manager, { mode: 0o775 });
+  assert.throws(() => checkRuntime(manager + '/rooms', options), /chmod g-w/);
+  permissions.clear();
+  assert.throws(() => checkRuntime(manager + '/rooms', options), { message: 'unsafe_runtime: ' + manager + ': Inside a repository.' });
+});
+
 test('the shim checks both sandbox programs again after a change of permissions', () => {
   const { options, permissions, files } = host(), codex = '/usr/bin/codex';
   files.add(codex);

@@ -223,8 +223,8 @@ jobs:
       # Runs before the installs deliberately: this test imports node builtins only, so it needs
       # no npm ci, and running it early means a drifted declaration fails in seconds and cannot be
       # masked by an install failure.
-      - name: Harness compatibility declarations match the shipped manifests
-        run: node --test test/harness-compatibility.test.mjs
+      - name: Check Harness compatibility and Practice Coach
+        run: node --test test/harness-compatibility.test.mjs test/practice-first-round.test.mjs
 
       - name: Install both Cowork source-test dependencies
         run: |

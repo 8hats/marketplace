@@ -15,6 +15,9 @@ To build and install a release, update it, and roll it back, follow [INSTALL.md]
 
 ## Linux Cabinet build
 
+**Not released yet.** No package of this edition has been published and its review is still open.
+This section is for its builders; the helper paseo-rooms.py named below is not in this repository.
+
 Package producers pass `--cabinet` to `scripts/package-release.mjs` and check for `"cabinet": true` in
 `MANIFEST.json`. This fixes the policy in the packaged entry point, including on automatic restarts.
 Only `https://app.agentscoworking.com` is allowed. A different `AC_COWORK_URL` blocks startup.
@@ -26,13 +29,21 @@ starting its Cabinet plugin. Give each daemon separate private storage. The plug
 the real Paseo home, server ID, storage and share folder against `daemon.json` in the
 storage and the account's `~/.8hats-packages/paseo-rooms-records/index.json`. If a record
 is missing or no longer matches, the plugin stops before writing, listening or polling.
-Restore the daemon's settings or activate again. This also applies if a new default
-share folder takes precedence over the old one.
+Restore the daemon's settings or activate again. Without `AC_COWORK_SHARE_DIR`, activation
+chooses one of the two default share folders, and that one stays the share folder until the next
+activation, even if the other one appears. If `~/cowork-share` was registered and is gone, the plugin
+starts and receives, and only refuses to send a file by path (`share_folder_refused`).
+Set `PASEO_HOME`, `PASEO_ROOMS_HOME` and `AC_COWORK_SHARE_DIR` to absolute paths. A slash at the end
+makes no difference; a relative or empty value stops the start (`invalid_folder_setting`).
 
 Keep every share folder separate from every registered storage folder, including those
 kept after a change. Neither can contain the other. The plugin checks this at startup
 and checks the records again before the shell command or a room tool reads a file to send.
-An unreadable index blocks the send.
+An unreadable index blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
+After an update, a shim that is still open from before is refused (`outdated_shim`) until the agent is opened again;
+its other calls go on. A `send` or `save` command that an agent kept from before the update ends with Node's
+`Cannot find module` and does nothing: open the agent again and use the command that its tools name then.
+This prevents mistakes, not a forged request.
 
 For package builders, `server/check-activation.mjs` is the read-only check before
 registration. Under the helper's lock, run it with the verified Node executable and
@@ -54,7 +65,11 @@ the Codex sandbox requires a matching native `bin/codex` under one of the system
 installed through npm starts with a script and is not accepted for this.
 Then use the absolute file command shown by the tool.
 
-Keep programs and storage outside repositories and free of links. Only root or the current user
+Keep programs and storage outside repositories and free of links. That includes the home folder: the account
+entry must name its real path, because neither the plugin nor activation accepts a home folder behind a link
+(`linked_home_folder`), and no setting of Rooms changes that.
+A version manager installed as a Git clone, as nvm often is, counts as a repository: use Node and Paseo installed as
+system packages, or a version manager installed without Git. Only root or the current user
 may own the running installation and its parents. Cabinet refuses group write access even for a
 one-person group. On Linux the group bits can also grant write access through an ACL.
 The error lists the affected paths together in one command, for example `chmod g-w -- "$HOME/.local"`.
@@ -65,6 +80,8 @@ A shared parent of the storage folder prevents startup. Rooms storage itself mus
 If storage is safe but no interpreter passes, saved rooms keep polling and Paseo API hooks
 still work. Messages wait for tools, invitations stay unused and `rooms move` changes nothing
 until you repair the launcher.
+An agent whose room tools are still open keeps them, but cannot send files (`launcher_unavailable`): repair the launcher
+and reload the plugin before that agent is opened again, or it loses the tools that still work.
 No new room tools or executable command are installed. The plugin logs and the
 authenticated owner socket's `status` response give the first failure. Fix that path and
 reload the plugin before running the command directly.
@@ -160,7 +177,7 @@ each use: if it is a link or open to others, only that agent has no room tools (
 | --- | --- |
 | `bindings.json` | Which agent holds which connection. No secrets. |
 | `seats/<sha256 of agent id>/` | The connector's own store: credential, unread events, lease. |
-| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. `owner.json` holds the command's token for the socket, a new one at each start. |
+| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. The Cabinet edition then deletes the shims of other versions; the ordinary one keeps them, so that commands which agents still have go on working. `owner.json` holds the command's token for the socket, a new one at each start. |
 | `shims/<sha256 of agent id>/` | `grant.json`, the agent's token for the socket and its provider, and answers that did not arrive. |
 | `handover/<connection id>.json` | Ids and hashes of messages that the agent was given but may not have; see "Handover". No texts. |
 | `plugin.sock` | The socket between the plugin and the shims and the `rooms` command. |
@@ -283,6 +300,8 @@ The plugin refuses files outside it (`file_outside_share_folder`) because it can
 3. If the new folder is absent, the daemon keeps using an existing `~/cowork-share`.
 4. If neither exists, the first send creates the new folder.
 
+In the Cabinet edition, activation makes the choice in 2 to 4, and it stays until the next activation.
+
 Nothing moves. If the selected folder fails a safety check, the plugin refuses the send and shows the path.
 It never switches folders on a refusal. On a Mac, press Shift-Command-G in Finder, paste the path and press Return.
 
@@ -296,6 +315,8 @@ node <shim> <grant.json> save <wire id> <new file>
 
 Call `ac_files` with no arguments to list files. Use `limit` only with `wire_ids` to receive a subset.
 Use `open_wire_id` alone to open one file.
+The list starts with the oldest files that the agent has not received, at most 100; for the newest ones call `ac_read` with
+`kind: "history"` and `order: "newest"`, and open a file by its id.
 
 The command is the shim itself. The agent finds it with the real paths in the descriptions of `ac_send_file` and
 `ac_files`, in the answer that refuses a `path`, and as `save_command` in the answers of `ac_files`. It prints one

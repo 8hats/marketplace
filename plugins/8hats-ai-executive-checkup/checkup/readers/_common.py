@@ -183,6 +183,8 @@ def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_js
 
 def _open_nofollow(path):
     """Open path for binary reading, refusing symlinks."""
+    if isinstance(path, str) and hasattr(path, "open_checked"):
+        return path.open_checked()
     if Path(path).is_symlink():
         raise OSError(errno.ELOOP, 'Refusing symlink', str(path))
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)

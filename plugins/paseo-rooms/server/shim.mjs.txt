@@ -51,7 +51,8 @@ function ask(request, signal) {
     let connected = false, cause;
     const socket = net.connect({ path: address, signal }, () => {
       connected = true;
-      socket.write(`${JSON.stringify({ agent_id, token, ...request })}\n`);
+      // The name of this file changes with its content, so it tells the plugin whether this is its current version.
+      socket.write(`${JSON.stringify({ agent_id, token, shim: path.basename(shimFile), ...request })}\n`);
     });
     socket.on('data', chunk => {
       chunks.push(chunk);

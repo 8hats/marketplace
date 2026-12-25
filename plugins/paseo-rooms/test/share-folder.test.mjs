@@ -125,6 +125,7 @@ test('the daemon prefers a setting, then the new location, then an existing old 
   symlinkSync(path.join(home, 'missing'), folder);
   assert.equal(select().folder, folder, 'even a dangling link must go through the checks');
   assert.equal(select().chosen, false);
+  assert.deepEqual(shareFolder({}, { home, platform: 'linux', registered: legacy }), { folder: legacy, chosen: false }, 'the registered one stays');
   assert.throws(() => fileChecks(fs, path, []).openShare(select(), [home]));
   assert.deepEqual(select({ AC_COWORK_SHARE_DIR: '' }), { folder: '', chosen: true });
   assert.deepEqual(select({ AC_COWORK_SHARE_DIR: legacy }), { folder: legacy, chosen: true });

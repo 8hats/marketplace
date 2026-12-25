@@ -1,6 +1,7 @@
+import path from 'node:path';
 import { Calls, listTools } from './calls.mjs';
 import { importConnector, installConnector } from './connector.mjs';
-import { checkDaemonStorage, checkSend } from './daemon-storage.mjs';
+import { cabinetSettings, checkDaemonStorage, checkHome, checkSend } from './daemon-storage.mjs';
 import { codeOf, failure } from './failure.mjs';
 import { handoverOf, LocalFaults, pollingOf } from './faults.mjs';
 import { Handover } from './handover.mjs';
@@ -10,7 +11,7 @@ import { cabinetPrograms, cabinetShim } from './programs.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
 import { hasLeft, Seats, usualServer } from './seats.mjs';
-import { checkShim, installShim, SERVER_NAME, shareFolder, shimSettings, socketFile, storageFolders } from './shims.mjs';
+import { checkShim, installShim, retireShims, SERVER_NAME, shareFolder, shimSettings, socketFile, storageFolders } from './shims.mjs';
 import { ShimSocket } from './socket.mjs';
 import { Bindings, prepareStorage, storageRoot } from './storage.mjs';
 import { Wakes } from './wakes.mjs';
@@ -24,15 +25,18 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
     if (cabinet && env.AC_COWORK_URL && ![usualServer, usualServer + '/'].includes(env.AC_COWORK_URL)) {
       throw failure('central_origin_mismatch', 'Remove AC_COWORK_URL from the daemon environment. Cabinet supports only the declared room service.');
     }
+    if (cabinet) checkHome(cabinetHome);
     const programs = cabinet ? cabinetPrograms({ log }) : null;
-    const root = storageRoot({ env });
-    const daemon = cabinet ? checkDaemonStorage(root, env, cabinetHome).daemon : null;
-    const checkShare = cabinet ? () => checkSend(daemon, storageRoot({ env }), env, cabinetHome) : undefined;
+    const folders = () => cabinet ? cabinetSettings(env) : env;
+    const root = storageRoot({ env: folders() });
+    const { daemon, share } = cabinet ? checkDaemonStorage(root, folders(), cabinetHome) : { daemon: null };
+    const checkShare = cabinet ? () => checkSend(daemon, storageRoot({ env: folders() }), folders(), cabinetHome) : undefined;
     socketFile(root);
     prepareStorage(root);
     const bindings = new Bindings(root);
     const filename = installConnector(root, connectorSource);
     const shim = cabinet && !programs.node ? null : installShim(root, cabinet ? cabinetShim(shimSource, programs) : shimSource);
+    if (cabinet && shim) retireShims(shim, log);
     // The start has already logged why there is no launcher.
     let toolsError = shim ? null : programs.launcherError;
     // An interpreter or a folder can become unsafe, or be repaired, while the plugin runs.
@@ -70,7 +74,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       wakes.opened(request.agentId);
       if (!shim || !request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
-        const settings = shimSettings(root, shim, request.agentId, request.provider, shareFolder(env, { home: cabinet ? cabinetHome : undefined }), programs, storageFolders(env));
+        const settings = shimSettings(root, shim, request.agentId, request.provider, share ?? shareFolder(env), programs, storageFolders(env));
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);
         return { ...request, mcpServers: { ...request.mcpServers, [SERVER_NAME]: settings } };
@@ -130,7 +134,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       moves.resume();
       const opened = seats.list().length;
       const tools = await listTools(connector);
-      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, launcherError, calls: new Calls({ root, seats, bindings, handover, tools, log, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, launcherError, calls: new Calls({ root, seats, bindings, handover, tools, log, fileShim: cabinet ? shim && path.basename(shim) : undefined, launcherError, onRead: agentId => wakes.read(agentId), ...callOptions }) });
       await socket.listen();
       log(`started, saved seats: ${opened}`);
     }).catch(error => {

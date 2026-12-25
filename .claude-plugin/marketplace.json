@@ -54,6 +54,12 @@
       "description": "Run the free 8Hats AI Executive Checkup in Claude Code. Read a local report on your AI activity and choose whether to save a summary to your 8Hats account.",
       "source": "./plugins/8hats-ai-executive-checkup",
       "category": "Productivity"
+    },
+    {
+      "name": "practice-first-round",
+      "source": "./plugins/practice-first-round",
+      "category": "Productivity",
+      "description": "Six short exercises for working with an AI agent: give it context, agree on the result, ask for proof, say what is wrong. Runs in your chat."
     }
   ],
   "metadata": {

@@ -27,7 +27,9 @@ function inspect(file, kind, context, personal = false, missing = false) {
   // A group with a single member does not make a writable mask safe.
   if ((info.mode & 0o1002) === 0o1002) reject('Public temporary folder. Choose a private location.');
   if (info.mode & 0o022) shared.push({ file, mode: info.mode, admin: info.uid !== account.uid });
-  if (kind === 'folder' && io.lstatSync(path.join(file, '.git'), { throwIfNoEntry: false })) reject('Inside a repository.');
+  if (kind === 'folder' && io.lstatSync(path.join(file, '.git'), { throwIfNoEntry: false })) {
+    reject(missing ? 'Inside a repository.' : 'Contains .git, so Cabinet runs no program below it. Use Node and Paseo installed as system packages, or a version manager installed without Git.');
+  }
   return true;
 }
 

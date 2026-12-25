@@ -1,0 +1,107 @@
+"""The one main problem of a Checkup, chosen from its counts. A port of the Cabinet's main-problem.ts, one to one: the same
+thresholds, order and ties (standard CHECKUP-ADVICE-01 and 02). Both run the same shared cases, so change them together."""
+
+# A tie goes to the cause that comes first in the work: what AI knew, what was asked, how it checked, then what came out.
+CAUSES = (('wrong_context', 'facts'), ('misunderstood_goal', 'goal'), ('missing_verification', 'check'),
+          ('hallucinated_fact', 'sources'), ('wrong_tone_format', 'style'), ('tool_or_env_error', 'setup'))
+PATTERN = 2             # one case is never a pattern
+MIN_REQUESTS = 20       # below twenty requests a single long one moves the share by more than five points
+MIN_TASKS = 5           # «nothing to fix» needs more than a handful of tasks
+
+
+def often(n, total):
+    return n >= PATTERN and 4 * n >= total
+
+
+def partly_read(a):
+    """Counts of tasks and requests may be wrong wherever the history, the activity, the jobs or the tasks were read in part."""
+    v, tasks = a.get('agent_activity_v2') or {}, a.get('all_tasks_v1') or {}
+    return bool(a.get('partial')) or 'partial' in (v.get('activity_coverage'), v.get('jobs_coverage'), tasks.get('coverage'))
+
+
+def problem(kind, n=None, total=None, own=0, tied=False, all_kinds=False):
+    return dict(id=kind, reading=None if total is None else dict(n=n, total=total), own=own, tied=tied, all_kinds=all_kinds)
+
+
+def taken_over(a):
+    """(tasks the person took over, tasks in the work streams), or None without work streams."""
+    rows = (a.get('au_work_slices') or {}).get('slices')
+    return tuple(sum(row['took_over'][key] or 0 for row in rows) for key in ('n', 'd')) if rows else None
+
+
+def finished_alone(a, tasks):
+    """Tasks the person finished alone. The rows of the work streams count only when together they cover every task."""
+    n, d = taken_over(a) or (0, 0)
+    return n if d == tasks else 0
+
+
+def rework_problem(a):
+    back, profile = (a.get('sb') or {}).get('all'), a.get('au_rework_profile')
+    if not back or not profile or not often(back['n'], back['d']):
+        return None
+    n, total = back['n'], back['d']
+    kinds = total != a.get('biz')
+    own = finished_alone(a, total)
+    if own >= PATTERN and 2 * own >= n:
+        return problem('rewrites', n, total, own=own, all_kinds=kinds)
+    found = [profile['causes'][key]['count'] for key, _ in CAUSES]
+    most = max(found)
+    if most < PATTERN:
+        return problem('mixed', n, total, all_kinds=kinds)
+    return problem(CAUSES[found.index(most)][1], n, total, tied=found.count(most) > 1, all_kinds=kinds)
+
+
+def unfinished_problem(a):
+    """Tasks AI never reported finished; none when a completion belongs to no task."""
+    tasks = a.get('all_tasks_v1')
+    if not tasks or tasks['unresolved_claims']:
+        return None
+    total = tasks['checked_tasks']
+    n = total - tasks['claimed_tasks']
+    return problem('finish', n, total, all_kinds=total != a.get('biz')) if often(n, total) else None
+
+
+def task_problem(a):
+    """Both count tasks: the larger share leads. A tie goes to the work that already came back."""
+    if partly_read(a):
+        return None
+    back, left = rework_problem(a), unfinished_problem(a)
+    if not back or not left:
+        return back or left
+    b, u = back['reading'], left['reading']
+    return left if u['n'] * b['total'] > b['n'] * u['total'] else back
+
+
+def proof_problem(a, least):
+    """Messages found without evidence are a fact also when only part of the history was read."""
+    claims, proof = a.get('claims'), a.get('proof')
+    if not claims or proof is None or not least <= proof <= claims:
+        return None
+    return problem('proof', proof, claims)
+
+
+def stops_problem(a):
+    requests = (a.get('pause') or {}).get(30)
+    if not requests or partly_read(a) or requests['starts'] < MIN_REQUESTS or 5 * requests['long'] >= requests['starts']:
+        return None
+    return problem('stops', requests['long'], requests['starts'])
+
+
+def evidence_clear(a):
+    """«Done» messages were read for every kind of work the person has. A gap in engineering work names no problem, but it is
+    no «nothing» either."""
+    claims, proof, engineering = a.get('claims'), a.get('proof'), a.get('engineering_done')
+    business = a.get('biz') == 0 or claims is not None and proof is not None and proof <= claims
+    return business and (not a.get('eng') or engineering is not None and engineering['no_proof'] < PATTERN)
+
+
+def nothing_found(a):
+    """«Nothing to fix» only when every reading a problem can come from is there and was read in full."""
+    back, tasks = (a.get('sb') or {}).get('all'), a.get('all_tasks_v1')
+    measured = (back and a.get('au_rework_profile') and tasks and not tasks['unresolved_claims'] and evidence_clear(a)
+                and (a.get('pause') or {}).get(30) and not partly_read(a))
+    return problem('nothing' if measured and back['d'] >= MIN_TASKS else 'unknown')
+
+
+def main_problem(a):
+    return task_problem(a) or proof_problem(a, PATTERN) or stops_problem(a) or proof_problem(a, 1) or nothing_found(a)

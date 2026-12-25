@@ -245,6 +245,55 @@ def stage(snapshot, selected):
     return asdict(replace(snapshot, groups=tuple(groups), omitted=omitted))
 
 
+def label_state(check, drift):
+    """How far the labels of a run can be trusted: checked, less_certain or unusable.
+    A missed check restricts confidence and keeps the reading (METHODOLOGY-SPEC section 6). Labels are unusable only when a
+    control line has no label or most of them are wrong.
+    For independent uniform guesses among 12 answers (six kinds times two completion states), the probability of at least
+    two correct answers in three is (3 x 11 + 1)/12³ = 34/1728. This is no general guarantee. A constant guess can match a repeated pair."""
+    check = check if isinstance(check, dict) else {}
+    if check.get('passed') is True:
+        return 'less_certain' if drift else 'checked'
+    of, labelled, agreed = (check.get(k) for k in ('control_messages', 'labelled', 'agreed'))
+    if not all(map(_count, (of, labelled, agreed))) or not of or labelled != of or 2 * agreed < of:
+        return 'unusable'
+    return 'less_certain'
+
+
+def local_readings(state, labels):
+    """The blocks of the local page and the chat, from the same evidence as the upload's blocks. Never in the upload: they keep
+    counts from usable labels that missed the check and messages with no task link."""
+    saved = state.get('activity_review')
+    if saved is None:
+        return None
+    page = {}
+    detail = attach(page, state, labels)
+    if 'agent_activity_v2' not in page:
+        return None
+    return {**page, 'business_detail_v1': detail,
+            'rework_messages': rework_messages(saved['groups'], labels)}
+
+
+def rework_messages(groups, labels):
+    """Messages of the person that send work back or take it over, and how many of them have no opened task in their chat (a fix
+    made in a later chat). With such a message a share of tasks would count its task as one that went well."""
+    units = [(root, [_Unit(**unit) for unit in chat]) for root, chat in groups]
+    keys = Counter(unit.key for _, chat in units for unit in chat if unit.key is not None)
+    messages = unlinked = 0
+    for root, chat in units:
+        opened = False
+        for unit in chat:
+            label = _review(unit, labels, keys)
+            if label is None:
+                opened = False
+            elif root is not None and not unit.terminal and not unit.relay and label['author'] == 'person':
+                opened |= label['kind'] == 'new_task'
+                if label['kind'] in ('sent_back', 'took_over'):
+                    messages += 1
+                    unlinked += not opened
+    return {'messages': messages, 'unlinked': unlinked}
+
+
 def attach(pkg, state, labels):
     """Only validated, sampled batch handles from this run can supply human or job evidence."""
     saved = state.get('activity_review')

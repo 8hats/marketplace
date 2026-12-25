@@ -1,5 +1,5 @@
 """The Short report page (layout approved 23.12.2026): finding, comparison and Share, locked questions, one free
-improvement, the 14-day return, collapsed details. The Detailed report does not use this module.
+improvement (headline, number and advice speak of the same main problem, owner 24.12.2026), the 14-day return, collapsed details. The Detailed report does not use this module.
 
 Every reader figure comes from the parsed input. A value that was not measured is absent or "Not measured"; a measured
 zero stays 0; a partial reading keeps its coverage wording and is never compared or shared. No price is shown."""
@@ -7,13 +7,17 @@ import html, json, math
 from datetime import date, timedelta
 
 from driver import per_day
-from render import (ALL_TASKS_ABSENT, ALT, CARD_BUTTON, LOCK, PARTIAL_USAGE, TIPS, deck_insight, dialogs, f, im, invite, local_card, notice, pl,
+from main_problem import partly_read, taken_over
+from problem_advice import advice_for, last_result
+from render import (ALL_TASKS_ABSENT, ALT, CARD_BUTTON, LOCK, PARTIAL_USAGE, deck_insight, dialogs, f, im, invite, local_card, notice, pl,
                     quality_changes, quality_short, retention, share_preview, task_evidence, top_rework_cause)
 
 # The published 8Hats Lab founder profile (owner 23.12.2026). Approved constants with their period, never a reader's figure.
 FOUNDER = dict(name='8Hats Lab founder', period='Dec 4–17, 2026', peak=41, hours=77.9, done=104, tasks=152)
 PEAK_PARTIAL = 'Partial history. The measured peak may differ.'
 JOBS_PARTIAL = 'Partial coverage. Additional evidence may change this count.'
+TASKS_PARTIAL = 'Partial coverage. Counted in the part of your history we could read and link.'
+LESS_CERTAIN = 'Less certain than usual: AI sorted some of our test messages differently than expected.'
 NOT_MEASURED = 'Not measured'
 MAKER_NAMES = ('Anthropic', 'OpenAI', 'Google', 'Moonshot AI')
 REPEAT_DAYS = 14
@@ -24,9 +28,6 @@ FEW_CHATS = 10
 PROVIDER_NOTE = ('Your AI provider may process excerpts during classification. 8Hats receives no message text, code or file contents. '
                  'You review and approve the exact summary before uploading it to 8Hats. Public sharing is a separate choice.')
 ABOUT = f'<p>This short report was made on your computer. Your results are uploaded only after you approve.</p><p class="nt mt8">{PROVIDER_NOTE}</p>'
-DONE_VERIFY = 'https://github.com/8hats/marketplace/tree/main/plugins/done-verify'
-COMMANDS = (('Claude Code', 'k-claude', 'claude plugin install done-verify <span class="nb">--marketplace</span> 8hats/marketplace'),
-            ('Codex', 'k-codex', 'codex plugin marketplace add 8hats/marketplace &amp;&amp; codex plugin add done-verify@8hats'))
 
 
 def link(url, slot):
@@ -56,23 +57,70 @@ def period(window):
     return f'{x:%b} {x.day}–{y.day}' if (x.year, x.month) == (y.year, y.month) else f'{x:%b} {x.day} – {y:%b} {y.day}'
 
 
-def facts(a):
-    """The figures the finding and the locked questions use. A package sends them in short_page_v1; a complete input holds them."""
+def read_in_part(a):
+    """The one answer to «was the history read in part?» for the headline, the page, the chat, the advice and the reminder."""
+    own = a.get('short_page_v1')
+    sampled = own is None and a.get('read') is not None and a['read'] < a['eligible']
+    return bool(((own or {}).get('limits') or {}).get('part')) or partly_read(a) or sampled
+
+
+def advice_figures(a):
+    """What the rule for the main problem reads. A package sends its counts in short_page_v1; a complete input holds them."""
+    own = a.get('short_page_v1')
+    a = dict(a, partial=read_in_part(a))
+    if own is None:
+        return a
+    if 'limits' in own and own['limits'] is None and not a.get('ex'):      # labels that cannot be used name no problem
+        return {}
+    ev, back, asked, kinds = (own.get(k) for k in ('done_evidence', 'rework', 'requests', 'task_kinds'))
+    return dict(a, claims=ev and ev['messages'], proof=ev and ev['without_evidence'], sb=dict(all=dict(n=back['sent_back'], d=back['tasks'])) if back and 'tasks' in back else None,
+                biz=kinds['business'] if kinds else a.get('biz'), eng=kinds and kinds['engineering'], pause={30: asked} if asked else {}, engineering_done=None)
+
+
+def facts(a, upload=None):
+    """The figures the finding, the advice and the locked questions use. A package sends them in short_page_v1; a complete input
+    holds them. partial: the history was read in part, so a count is shown with that limit and is never a verdict."""
     own = a.get('short_page_v1')
     if own is not None:
-        out = {k: own.get(k) for k in ('done_evidence', 'stepped_in', 'requests', 'providers', 'rework')}
+        out = {k: own.get(k) for k in ('done_evidence', 'stepped_in', 'requests', 'providers', 'rework', 'limits')}
     else:
         claims, proof, flags, g = a.get('claims'), a.get('proof'), a.get('flags'), (a.get('pause') or {}).get(30)
         out = dict(
             done_evidence=dict(messages=claims, without_evidence=proof) if claims is not None and proof is not None and proof <= claims else None,
             stepped_in=dict(tasks=a['biz'], stepped=sum(flags[:3]), after_done=flags[3]) if flags and a.get('biz') else None,
-            requests=dict(starts=g['starts'], long=g['long'], median_minutes=g['median']) if g and g['active'] else None,
-            providers=a.get('minutes'))
-    v = a.get('agent_activity_v2') or {}
-    sampled = own is None and a.get('read') is not None and a['read'] < a['eligible']
-    if a.get('partial') or 'partial' in (v.get('activity_coverage'), v.get('jobs_coverage')) or sampled:
-        out['done_evidence'] = out['rework'] = None   # incomplete coverage never becomes a verdict or a reminder figure
+            requests=dict(starts=g['starts'], long=g['long'], median_minutes=g['median']) if g else None,
+            providers=a.get('minutes'), rework=None)          # a complete input has no such block: not given
+    source = a if upload is None else upload
+    if upload is not None:
+        out['done_evidence'] = source['short_page_v1']['done_evidence']
+    # More messages than one run labels: the counts come from a sample. A complete task block does not say so, it covers fewer
+    # tools. The choice of the problem stays the Cabinet's.
+    sampled = a.get('read') is not None and a['read'] < a['eligible'] and not a.get('ex')
+    out['partial'] = read_in_part(a) or read_in_part(source) or sampled
+    out['limits'] = dict(part=out['partial'], labels=bool((out.get('limits') or {}).get('labels')))
+    out['advice'] = advice_for(advice_figures(source))
+    if out['limits']['labels']:
+        out['advice']['check'] = None
+    out['own'] = own_rewrites(a, out.get('rework'), out['partial'])
     return out
+
+
+def restricted(limits):
+    return bool(limits and any(limits.values()))
+
+
+def limits_line(limits):
+    """What restricts the counted figures, for a business reader. Empty when they are complete and checked."""
+    limits = limits or {}
+    return ' '.join(x for x in (
+        'These counts cover only the part of your history we could read and link.' if limits.get('part') else '',
+        LESS_CERTAIN if limits.get('labels') else '') if x)
+
+
+def limits_said(fx):
+    """The limits, wherever a figure or a finding from the labels is stated. Nothing to restrict, nothing said."""
+    stated = fx['done_evidence'] or fx['rework'] or fx['advice']['id'] != 'unknown'
+    return limits_line(fx['limits']) if stated else ''
 
 
 def readings(a):
@@ -123,7 +171,7 @@ def output_reading(a, v, jobs):
                 if business <= n and (business or v['jobs_coverage'] == 'complete'):
                     out['notes'].append(f'{f(business)} business {pl(business, "task")} included.')
         if tasks['coverage'] == 'partial':
-            out['notes'].append('Partial coverage.' if n else 'Partial coverage. No task count confirmed.')
+            out['notes'].append(TASKS_PARTIAL if n else 'Partial coverage. No task count confirmed.')
         unconfirmed = (a.get('short_page_v1') or {}).get('unconfirmed_origin')
         if unconfirmed and out['text'] is None:
             out['notes'].append('We could not confirm which chats you started yourself.')
@@ -142,6 +190,8 @@ def output_reading(a, v, jobs):
         out.update(head='Business tasks · Estimate', text=f(business), count=business, desc=f'of {f(total)} tasks classified as business',
                    how=f'{why} AI reported completion {f(claims)} {pl(claims, "time")} across business tasks. One task can have several reports.',
                    notes=['Based on the available history.'] if a.get('partial') or v.get('activity_coverage') == 'partial' else [])
+    if out['text'] is not None and ((a.get('short_page_v1') or {}).get('limits') or {}).get('labels'):
+        out['notes'].append(LESS_CERTAIN)
     return out
 
 
@@ -151,7 +201,9 @@ def business_done(a):
     jobs = v.get('jobs')
     # A null all-task count is never replaced by another one.
     missing = a.get('all_tasks_v1', ALL_TASKS_ABSENT) is None
-    if a.get('partial') or missing or not jobs or v.get('jobs_coverage') != 'complete' or not jobs['checked_business_jobs']:
+    if ((a.get('short_page_v1') or {}).get('limits') or {}).get('labels'):
+        return None                       # labels that missed the check are never compared or shared
+    if read_in_part(a) or missing or not jobs or v.get('jobs_coverage') != 'complete' or not jobs['checked_business_jobs']:
         return None
     return jobs['unique_business_jobs_claimed'], jobs['checked_business_jobs']
 
@@ -202,10 +254,15 @@ def share_text(share, sample):
 
 
 def case_of(a, fx, rs):
-    """Which first screen: gap, clean, none_done, limited or unavailable."""
+    """Which first screen: problem (tasks or requests), gap (messages without evidence), clean, none_done, limited or unavailable."""
     ev = fx['done_evidence']
+    if fx['advice']['headline']:
+        return 'problem'
     if ev and ev['messages']:
-        return 'gap' if ev['without_evidence'] else 'clean'
+        if ev['without_evidence']:
+            return 'gap'
+        if not fx['partial']:
+            return 'clean'
     act = (a.get('agent_activity_v2') or {}).get('activity')
     worked = bool(act and act['occupied_minutes']) or bool(rs[2]['count'])
     if not a.get('partial') and not worked and (a.get('chats') or 0) < FEW_CHATS:
@@ -214,7 +271,7 @@ def case_of(a, fx, rs):
         why = a.get('why') or {}
         if idle or 'no_activity' in (why.get('power'), why.get('usage')):
             return 'limited'
-    return 'none_done' if ev else 'unavailable'
+    return 'none_done' if ev and not fx['partial'] else 'unavailable'
 
 
 def found_chats(chats):
@@ -238,6 +295,21 @@ def headline(case, ev, chats):
     return said + f' In {f(n)}, we found no evidence of a check.'
 
 
+def problem_dots(advice):
+    """The number of the headline as dots. Amber marks what should become less: for requests these are the short ones."""
+    n, total, stops = advice['reading']['n'], advice['reading']['total'], advice['id'] == 'stops'
+    unit = 1
+    while math.ceil(total / unit) > MAX_DOTS:
+        unit *= 10
+    shown, amber = math.ceil(total / unit), math.ceil((total - n if stops else n) / unit)
+    key = 'Less than 10 minutes of AI work' if stops else 'Never reported finished' if advice['id'] == 'finish' else 'Sent back or taken over'
+    thing = 'request' if stops else 'task'
+    per = f'1 dot = {f(unit)} {thing}s' if unit > 1 else ''
+    return (f'<div class="dotrow"><div class="dots" role="img" aria-label="{html.escape(advice["headline"]["title"])}{" " + per if per else ""}">'
+            + '<i></i>' * (shown - amber) + '<i class="g"></i>' * amber + f'</div><span class="lgd">{key}</span>'
+            + (f'<span class="per">{per}</span>' if per else '') + '</div>')
+
+
 def dots(ev):
     m, n = ev['messages'], ev['without_evidence']
     unit = 1
@@ -258,19 +330,85 @@ def dots(ev):
             + '<i></i>' * (total - amber) + '<i class="g"></i>' * amber + f'</div>{key}{per}</div>')
 
 
-def rework_line(r):
+def rework_line(r, partial=False):
     """One count and one name for rework, on the page and in the chat."""
+    if r and 'messages' in r:            # a fix without its task: messages are counted, a share of tasks would be too low
+        n, loose = r['messages'], r['unlinked']
+        which = '' if n == 1 else f'For {"all " if loose == n else ""}{f(loose)} of them we' if loose else None
+        rest = '' if which is None else f'. {which or "We"} could not tell which task {"it belongs" if loose == 1 else "they belong"} to'
+        return f'You sent work back or took it over in {f(n)} {pl(n, "message")}{rest}'
     if not r or not r['sent_back']:
         return ''
-    return f'{f(r["sent_back"])} of {f(r["tasks"])} {pl(r["tasks"], "task")} sent back or taken over'
+    return f'{f(r["sent_back"])} of {f(r["tasks"])} {pl(r["tasks"], "task")} sent back or taken over' + (' in the history we could read' if partial else '')
 
 
-def why_line(ev):
-    """Why the recommended rule is for this person, from their own count. No count, no line."""
-    if not ev or not ev['without_evidence']:
+def own_rewrites(a, rework, partial):
+    """Tasks the person took over, including statements of intent. None when that was not measured.
+    Where every fix has its task, each of them is also one of the tasks sent back or taken over (of)."""
+    found, act = taken_over(a), (a.get('agent_activity_v2') or {}).get('activity') or {}
+    if not rework or not found or act.get('origin_unknown_minutes'):      # «yourself» needs chats with a known author
+        return None
+    n, seen = found
+    back, tasks = rework.get('sent_back'), rework.get('tasks')
+    whole = not partial and seen == tasks
+    if not n and not whole:
+        return None                       # nothing found in a part is no zero
+    return dict(n=n, of=back if back is not None and n <= back else None, tasks=tasks, whole=whole)
+
+
+def own_line(own):
+    """The second line on rework, on the page and in the chat."""
+    meaning = 'Taking over means you rewrote a task or said you would finish it without AI.'
+    if own is None:
+        return 'How many tasks you took over yourself: not measured. ' + meaning
+    n, of = own['n'], own['of']
+    number = f(n) if own['whole'] else 'at least ' + f(n)
+    if of:
+        if n == of and own['whole'] and n > 1:
+            number = 'both' if n == 2 else 'all ' + number
+        said = f'Of the {f(of)} {pl(of, "task")} sent back or taken over, you took over {number} yourself'
+    elif not n:
+        said = f'You took over 0 of your {f(own["tasks"])} {pl(own["tasks"], "task")} yourself'
+    else:
+        said = f'You took over {number} {pl(n, "task")} yourself'
+    word = 'it' if n == 1 else 'them'
+    said += f': you rewrote {word} or said you would finish {word} without AI.' if n else '. ' + meaning
+    return said + ' Only what left a trace in the chat history is counted.'
+
+
+def returned(advice):
+    """The main problem is work sent back or taken over, so the headline already carries that count."""
+    return bool(advice['headline']) and advice['id'] not in ('finish', 'stops')
+
+
+def why_line(advice, partial=False):
+    """Why the advice is for this person, from the count it was chosen by. The same line on the page and in the chat."""
+    if not advice['reading']:
         return ''
-    m, n = ev['messages'], ev['without_evidence']
-    return f'Why this is for you: {f(n)} of {f(m)} “done” {pl(m, "message")} had no proof.'
+    n, total = advice['reading']['n'], advice['reading']['total']
+    what = f'“done” {pl(total, "message")} had no proof' if advice['id'] == 'proof' else advice['result']
+    return f'Why this is for you: {f(n)} of {f(total)} {what}{" in the history we could read" if partial else ""}.'
+
+
+def check_line(advice, partial=False):
+    """The number to watch and where it should go, for every named problem. The same line on the page and in the chat."""
+    if not advice['check']:
+        return ''
+    check = advice['check'].replace('. The number', ' in the history we could read. The number') if partial else advice['check']
+    return f'How you’ll know it works: run Checkup again in {REPEAT_DAYS} days. {check}'
+
+
+def evidence_note(ev, partial):
+    """The reading of «done» messages where the first screen speaks of something else and no question card holds it."""
+    if ev is None:
+        return 'This time we could not count how many “done” messages had evidence of a check.'
+    m = ev['messages']
+    if partial:
+        said = f'AI said “done” {"once" if m == 1 else f(m) + " times"}' if m else 'We found no “done” messages on business work'
+        return said + ' in the history we could read.' + ((' That message' if m == 1 else ' Each of them') + ' came with evidence of a check.' if m else '')
+    if m:
+        return headline('clean', ev, None)
+    return 'We found no “done” messages on business work, so there was no evidence to check.'
 
 
 def detail_link(a, cls):
@@ -294,7 +432,9 @@ def reminder(cls, text, on):
 def first_screen(a, case, fx, rs, window, slot, tool, status_html):
     """(extra class, left column, picture)."""
     ev, chats = fx['done_evidence'], a.get('chats')
-    title = f'<h1 id="finding">{headline(case, ev, chats)}</h1>'
+    problem = fx['advice']['headline'] if case == 'problem' else None
+    title = f'<h1 id="finding">{html.escape(problem["title"], False) if problem else headline(case, ev, chats)}</h1>'
+    limits = limits_said(fx)
     on = return_day(window)
     if case == 'limited':
         setup = dict(a['setup'])
@@ -308,8 +448,10 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html):
 <div class="act"><p class="big">Keep working as usual and run Checkup again {again}.</p>{reminder('btn xl', note, on)}
 <p class="nt" role="status" aria-live="polite" data-ics-note>No account needed. The reminder stays in your calendar.</p>
 <p><a class="quiet" href="{link('https://app.8hats.ai/best-performers', 'example')}">See an example result</a></p></div>''', 'r-back')
-    body = title
-    if case == 'gap':
+    body = title + (f'<p class="nt" data-limits>{limits}</p>' if limits else '')
+    if problem:
+        body += f'<p class="say">{html.escape(problem["text"], False)}</p>' + problem_dots(fx['advice'])
+    elif case == 'gap':
         body += '<p class="say">The results may still be right. You just can’t tell from the chat.</p>' + dots(ev)
     elif case == 'clean':
         body += '<p class="say">That is the habit to keep. A recorded check can still miss an error, so it is worth a look now and then.</p>' + dots(ev)
@@ -317,18 +459,18 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html):
         body += '<p class="say">Without completion reports there was no evidence to check.</p>'
     else:
         # A run without a chat of the person says why, right under the headline.
-        body += f'<div class="say" style="font-weight:400">{status_html}</div>' if status_html else '<p class="say">This time we could not count how many “done” messages had evidence of a check.</p>'
+        body += f'<div class="say" style="font-weight:400">{status_html}</div>' if status_html else f'<p class="say">{evidence_note(ev, fx["partial"])}</p>'
         status_html = ''
     asks = a['href'] == '#detail-prompt'
     compare = f'ave today’s result to compare in {REPEAT_DAYS} days.'
-    if case in ('gap', 'clean'):
+    if case in ('problem', 'gap', 'clean'):
         ask = 'See what happened next, and s' + compare
     else:                        # no finding to follow up: name the tasks only when a task count was measured
         ask = 'See your tasks in detail, and s' + compare if rs[2]['text'] is not None else 'S' + compare
     lead = f'<p class="big">{ask}</p>' if asks else ''
     note = f'<p class="nt">Copies a prompt for your {html.escape(tool)} chat. You approve what is uploaded.</p>' if asks else ''
     body += f'<div class="act">{lead}{detail_link(a, "btn xl")}{note}{slot}{status_html}</div>'
-    return ('', body, 'r-proof')
+    return ('', body, 'r-lanes' if problem else 'r-proof')
 
 
 def tile(key):
@@ -360,7 +502,11 @@ def comparison(a, case, fx, rs, share):
     power, usage, output = rs
     limited = case == 'limited'          # too little history to compare with anyone
     done = None if limited else business_done(a)
-    rework = '' if limited else rework_line(fx.get('rework'))
+    rework = '' if limited or returned(fx['advice']) else rework_line(fx.get('rework'), fx['partial'])
+    given = a.get('short_page_v1') is not None          # without that block takeovers are not given, which is not «not measured»
+    own = '' if limited or not given or not a.get('chats') or a.get('ex') else own_line(fx['own'])
+    back = [f'{rework}.'] * bool(rework)
+    takeover = f'<p class="mt12"><span data-own>{own}</span></p>' if own else ''
     example = f'<p class="mt12"><a class="quiet" href="{link("https://app.8hats.ai/best-performers", "example")}">See an example result</a></p>'
     share_button = '<button class="ghost" type="button" data-result-share aria-haspopup="dialog" hidden>Share my result</button>' if share else ''
     can = not limited and (power['value'] is not None or usage['value'] is not None or bool(done))
@@ -375,12 +521,12 @@ def comparison(a, case, fx, rs, share):
         n, total = done
         whole = output['count'] if a.get('all_tasks_v1') else None
         also = [f'AI reported completing {output["text"]} {pl(whole, "task")} across all types of work.' if whole is not None and output['text'] else None]
-        also += [x for x in output['notes'] if x.startswith('Partial')] + ([f'{rework}.'] if rework else [])
+        also += [x for x in output['notes'] if x.startswith('Partial')] + back
         cards.append(card('Output', 'Business tasks AI said it finished', share_of(n, total), n / total,
                           share_of(FOUNDER['done'], FOUNDER['tasks']), FOUNDER['done'] / FOUNDER['tasks'], also))
     else:
         label = output['desc'] if output['head'].startswith('Output') else f'{output["head"]}: {output["desc"]}'
-        cards.append(card('Output', label, output['text'], extra=output['notes'] + ([f'{rework}.'] if rework else [])))
+        cards.append(card('Output', label, output['text'], extra=output['notes'] + back))
     sentences = []
     if not limited and power['value'] is not None:
         mine = power['value']
@@ -401,22 +547,33 @@ def comparison(a, case, fx, rs, share):
         tail = '' if limited else example       # the first screen of a short history has its own example link
     heading = 'How do you compare?' if can else 'What we measured'
     say = f'<p class="big mt8">{" ".join(sentences)}</p>' if sentences else ''
+    ev = fx['done_evidence']           # with messages lacking evidence it has its own question card (locks)
+    evidence = f'<p class="mt16" data-evidence>{evidence_note(ev, fx["partial"])}</p>' if case == 'problem' and not (ev and ev['without_evidence']) else ''
     return (f'<section class="sec w" id="compare-you" aria-labelledby="compare-h"><h2 id="compare-h">{heading}</h2>{say}'
-            f'<div class="three mt16">{"".join(cards)}</div>{tail}</section>')
+            f'<div class="three mt16">{"".join(cards)}</div>{takeover}{evidence}{tail}</section>')
 
 
 def locks(a, fx):
-    """A locked question appears only when the Detailed report of the same run has its answer."""
+    """A locked question appears only when the Detailed report of the same run has its answer. Three at most; a fourth reading
+    keeps its number in a line under them. The reading of «done» messages comes first where the headline is about tasks or requests."""
     cards = []
 
     href = html.escape(a['href'])
     opens = ' data-detail' if a['href'] == '#detail-prompt' else ''      # the same action as the main button
 
     def add(hero, unit, known, question):
+        if len(cards) == 3:
+            rest.append(f'{hero} {unit} {known}. <a href="{href}"{opens}>{question}</a>')
+            return
         cards.append(f'<div class="paper lock"><p class="hero">{hero}<small> {unit}</small></p><p class="known">{known}</p>'
                      f'<div class="q"><a href="{href}"{opens}>{LOCK}<span>{question}</span></a></div></div>')
-    s, r, p = fx['stepped_in'], fx['requests'], fx['providers']
-    if s and s['stepped']:
+    rest = []
+    s, r, p, ev, advice = (fx[k] for k in ('stepped_in', 'requests', 'providers', 'done_evidence', 'advice'))
+    if advice['headline'] and ev and ev['without_evidence']:
+        add(f(ev['without_evidence']), f'of {f(ev["messages"])}', f'business “done” {pl(ev["messages"], "message")} without evidence of a check',
+            'What counts as evidence?')
+    repeats = returned(advice) and s and advice['reading'] == dict(n=s['stepped'], total=s['tasks'])       # the headline has this number
+    if s and s['stepped'] and not repeats:
         add(f(s['stepped']), f'of {f(s["tasks"])}', f'{pl(s["tasks"], "task")} where you stepped in', 'How many were after AI said “done”?')
     if r and r['long']:
         add(f'{r["median_minutes"]:g}', 'min', 'of AI work after a typical request', 'How much active time followed longer requests?')
@@ -425,51 +582,57 @@ def locks(a, fx):
         add(str(len(names)), 'AI providers', f'shared your AI’s work: {", ".join(names[:-1])} and {names[-1]}', 'Which one did most of the work?')
     if not cards:
         return ''
-    return (f'<section class="sec w locked" aria-labelledby="answers"><h2 id="answers">Your detailed report answers</h2>'
-            f'<div class="three mt16">{"".join(cards)}</div><p class="mt16">{detail_link(a, "btn")}</p></section>')
+    warning = f'<p class="nt">{LESS_CERTAIN}</p>' if (fx.get('limits') or {}).get('labels') else ''
+    return (f'<section class="sec w locked" aria-labelledby="answers"><h2 id="answers">Your detailed report answers</h2>{warning}'
+            f'<div class="three mt16">{"".join(cards)}</div>{"".join(f"""<p class="mt12">{x}</p>""" for x in rest)}<p class="mt16">{detail_link(a, "btn")}</p></section>')
 
 
-def fix(case, advice=None, why=''):
-    # «Fix» names a problem, so it is used only when a gap was found.
-    title = {'gap': 'Not ready for the full report? Fix this one thing.', 'clean': 'Keep it that way',
-             'limited': 'One thing you can set up today'}.get(case, 'Not ready for the full report? Try this one thing.')
-    if advice:          # the package's one action: a prompt for the AI agent
-        reason = f'<p class="mt12" data-why><b>{why}</b></p>' if why else ''
-        return (f'<section class="sec w" aria-labelledby="fix"><h2 id="fix">{title}</h2><div class="paper mt16">'
-                f'<blockquote id="p-verify">{html.escape(advice)}</blockquote>{reason}'
-                '<p class="row mt12"><button class="ghost sm" type="button" data-copy="p-verify" hidden>Copy prompt</button>'
-                '<span class="nt">Paste it into your AI agent chat. It asks before it changes a file.</span></p></div></section>')
-    what = ('Ask your assistant to use it to define what “finished” means, run a fresh check and flag anything that still needs your review.'
-            if case == 'clean' else 'Your assistant states what “finished” means, runs a fresh check and flags what still needs your review.')
-    rows = ''.join(f'<div class="cmd"><b>{name}</b><code id="{key}">{command}</code>'
-                   f'<button class="ghost sm" type="button" data-copy="{key}" aria-label="Copy the {name} command" hidden>Copy</button></div>'
-                   for name, key, command in COMMANDS)
-    return (f'<section class="sec w" aria-labelledby="fix"><h2 id="fix">{title}</h2><div class="paper mt16">'
-            f'<p class="big"><b>Done Verify</b> is a free 8Hats skill. {what}</p><div class="mt12">{rows}</div>'
-            f'<p class="mt12">Start a new chat and ask your assistant to use done-verify. <a href="{DONE_VERIFY}" rel="noreferrer" target="_blank">View Done Verify</a></p>'
-            '<details class="tap"><summary>Prefer not to install? Copy one prompt</summary><div class="in">'
-            '<blockquote id="p-verify">When you finish, show me what you produced, how you checked it and what you found. Flag anything you couldn’t verify.</blockquote>'
+def fix(case, advice, partial=False, uncertain=False):
+    """The one action: the prompt for the main problem, why it is for this person, and the number to watch."""
+    # «Fix» names a problem, so it is used only when one was found.
+    title = ('Not ready for the full report? Fix this one thing.' if advice['named'] else
+             'One thing you can set up today' if case == 'limited' else 'Keep it that way' if case == 'clean' and advice['id'] == 'nothing' else
+             'Not ready for the full report? Try this one thing.')
+    told = advice['headline'] or advice['id'] == 'proof' and advice['reading']['n'] > 1         # the first screen already says it
+    say = '' if told else f'<p data-finding>{html.escape(advice["say"], False)}</p>'
+    why = why_line(advice, partial)
+    why = f'<p class="mt8" data-why><b>{html.escape(why, False)}</b></p>' if why else ''
+    if uncertain and why:
+        why += f'<p class="nt">{LESS_CERTAIN}</p>'
+    lead, _, know = check_line(advice, partial).partition(':')
+    know = know and f'<p class="mt8" data-check><b>{lead}:</b>{html.escape(know, False)}</p>'
+    return (f'<section class="sec w" aria-labelledby="fix" data-advice="{advice["id"]}"><h2 id="fix">{title}</h2><div class="paper mt16">{say}'
+            f'<h3{" class=mt12" if say else ""}>{html.escape(advice["heading"], False)}</h3>{why}'
+            f'<p class="mt8"><b>What you get:</b> {html.escape(advice["benefit"], False)}</p>{know}'
+            f'<blockquote id="p-verify" class="prompt mt12">{html.escape(advice["prompt"], False)}</blockquote>'
             '<p class="row mt12"><button class="ghost sm" type="button" data-copy="p-verify" hidden>Copy prompt</button>'
-            '<span class="nt">You decide whether to accept the result.</span></p></div></details></div></section>')
+            f'<span class="nt">{html.escape(advice["how"], False)}</span></p></div></section>')
 
 
 def comeback(case, fx, window):
     if case == 'limited':
         return ''
     on = return_day(window)
+    whole = not restricted(fx['limits'])       # a figure read in part is not a figure to compare the next Checkup with
     title = f'Come back on {day(on)}' if on else f'Come back in {REPEAT_DAYS} days to see your progress'
-    if case in ('gap', 'clean'):
-        m, n = fx['done_evidence']['messages'], fx['done_evidence']['without_evidence']
+    advice = fx['advice']
+    if case in ('problem', 'gap', 'clean') and whole:       # the number the advice is about, or «0 of n» when every message had evidence
+        m, n = ((advice['reading']['total'], advice['reading']['n']) if case == 'problem' else
+                (fx['done_evidence']['messages'], fx['done_evidence']['without_evidence']))
+        counts = advice['counts'] if case == 'problem' else 'without evidence of a check'
         panel = (f'<div class="paper mt16 ba"><div><p class="nt">Today</p><p class="hero">{f(n)}<small> of {f(m)}</small></p>'
-                 '<p class="nt">without evidence of a check</p></div><div class="arr" aria-hidden="true">→</div>'
+                 f'<p class="nt">{counts}</p></div><div class="arr" aria-hidden="true">→</div>'
                  f'<div><p class="nt">{f"{day(on)}, {on.year}" if on else f"In {REPEAT_DAYS} days"}</p>'
                  f'<p class="hero q" aria-label="Not known yet">?</p><p class="nt">the same share, {REPEAT_DAYS} days on</p></div></div>')
         verb = 'had no' if n else 'lacked'
         text = f"Last result: {f(n)} of {f(m)} 'done' {pl(m, 'message')} {verb} evidence of a check. Run Checkup again and compare."
+        if case == 'problem':
+            text = last_result(advice)
         kept = 'The reminder includes today’s result, so choose a private calendar.'
     else:
-        panel = '<p class="big mt12">Pick one prompt to try. Then run another Checkup on the same setup and compare the two reports.</p>'
-        text, kept = 'Run Checkup again on the same setup and compare.', 'The reminder stays in your calendar.'
+        panel = '<p class="big mt12">Try the prompt above. Then run another Checkup on the same setup and compare the two reports.</p>'
+        text = 'Run Checkup again on the same setup and compare.' if whole else 'Run Checkup again and compare.'      # no result from a restricted reading
+        kept = 'The reminder stays in your calendar.'
     return (f'<section class="sec w back" aria-labelledby="back-h"><div class="two mid"><div><h2 id="back-h">{title}</h2>{panel}'
             f'<p class="mt16">{reminder("ghost", text, on)}</p><p class="nt mt8" role="status" aria-live="polite" data-ics-note>No account needed. {kept}</p>'
             f'<p><a class="quiet" href="{link("https://8hats.ai/checkup", "return")}">Run another Checkup</a></p></div>{im("r-back", "", "pic")}</div></section>')
@@ -519,7 +682,9 @@ def more(a, case, rs, chat_note, local, findings_html, image):
 
     def to(part):
         return href + part if href == 'detailed.html' or href[0] == '/' and '#' not in href else href
-    profile = a.get('au_rework_profile')
+    page = a.get('short_page_v1') or {}
+    unusable = 'limits' in page and page['limits'] is None and not a.get('ex')
+    profile = None if unusable else a.get('au_rework_profile')
     cause = top_rework_cause(profile)
     streams = len((a.get('au_work_slices') or {}).get('slices', []))
     outcomes = a.get('au_task_outcomes')
@@ -527,13 +692,11 @@ def more(a, case, rs, chat_note, local, findings_html, image):
     tasks = len(outcomes['tasks']) if active else 0
     evidence = task_evidence(a, active, tasks)
     body = findings_html if local else ''
-    body += deck_insight(streams, profile, cause) + evidence + how_we_count(a, rs, chat_note)
-    tip_index = cause[2] if cause else 5
-    tip = TIPS[tip_index]
-    body += (f'<div class="one"><h3>One prompt to try now</h3><p><b>{tip[1]}</b></p><blockquote id="tip{tip_index}">{tip[2]}</blockquote>'
-             f'<p class="row mt12"><button class="ghost sm" type="button" data-prompt="tip{tip_index}">Copy prompt</button>'
-             '<span class="prompt-copy-status nt" role="status" aria-live="polite"></span></p>'
-             f'<p><a class="quiet" href="{to("#prompts")}">Explore the prompts in your free detailed report →</a></p></div>')
+    insight = deck_insight(streams, profile, cause)
+    if insight and profile and (page.get('limits') or {}).get('labels'):
+        insight += f'<p class="nt">{LESS_CERTAIN}</p>'
+    body += insight + evidence + how_we_count(a, rs, chat_note)
+    body += f'<p><a class="quiet" href="{to("#prompts")}">Explore the prompts in your free detailed report →</a></p>'      # no second prompt here
     if local:
         body += setup_change(a, to)
     d = a['driver']
@@ -549,7 +712,7 @@ def more(a, case, rs, chat_note, local, findings_html, image):
     body += invite(a)      # the LinkedIn card and post, where this report has them
     body += (f'<h3>Also in this report</h3><p class="row"><a href="{link("https://app.8hats.ai/checkout/pit-crew", "pit_crew")}">See 8Hats Pit Crew</a>'
              '<button class="quiet js" type="button" data-print>Print / PDF</button></p>')
-    return ('<details class="fold"><summary><span>More from this report<span class="nt">How we count, one prompt, task tracking</span></span></summary>'
+    return ('<details class="fold"><summary><span>More from this report<span class="nt">How we count, task tracking</span></span></summary>'
             f'<div class="in">{body}</div></details>')
 
 
@@ -569,9 +732,9 @@ def result_dialog(share, sample):
             f'<p class="nt mt8" id="result-text">{html.escape(share_text(share, sample))}</p></dialog>')
 
 
-def short(a, slot='', local=False, *, findings_html='', tool='AI agent', about_html=None, status_html=''):
+def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI agent', about_html=None, status_html=''):
     """slot, findings_html, about_html and status_html are trusted HTML from the caller. slot holds the upload instruction."""
-    fx, window = facts(a), window_of(a)
+    fx, window = facts(a, upload), window_of(a)
     rs, chat_note = readings(a)
     case = case_of(a, fx, rs)
     limited = case == 'limited'
@@ -601,5 +764,5 @@ def short(a, slot='', local=False, *, findings_html='', tool='AI agent', about_h
     about = f'<details class="fold" id="upload"><summary>What is uploaded</summary><div class="in">{ABOUT if about_html is None else about_html}</div></details>'
     rest = f'<section class="sec w" aria-label="More">{why}{request}{more(a, case, rs, chat_note, local, findings_html, image)}{about}</section>'
     footer = f'<footer><span>8Hats AI Executive Checkup. Your detailed report stays private.</span>{method("footer")}</footer>'
-    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, (a.get('short_page_v1') or {}).get('advice_prompt'), why_line(fx['done_evidence'])) + comeback(case, fx, window) + rest + '</main>' + footer
+    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, fx['advice'], fx['partial'], fx['limits']['labels']) + comeback(case, fx, window) + rest + '</main>' + footer
             + result_dialog(share, a['ex']) + (share_preview(image) if image else '') + dialogs(a))

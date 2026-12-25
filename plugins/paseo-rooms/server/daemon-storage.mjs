@@ -13,6 +13,31 @@ const mismatch = () => failure('storage_owner_mismatch', 'The Paseo home, server
 const overlap = () => failure('share_folder_refused', 'A share folder contains saved Rooms storage or lies inside it. Choose a separate folder. ' + activate);
 const absolute = value => typeof value === 'string' && path.isAbsolute(value) && path.resolve(value) === value && !value.includes('\0');
 
+/**
+ * The daemon's settings with each folder in one form. The records hold that form, so a slash at the end does not count
+ * as another folder.
+ */
+export function cabinetSettings(env) {
+  const folders = {};
+  for (const name of ['PASEO_HOME', 'PASEO_ROOMS_HOME', 'AC_COWORK_SHARE_DIR']) {
+    if (env[name] === undefined) continue;
+    if (!path.isAbsolute(env[name])) {
+      throw failure('invalid_folder_setting', `${name} must be the absolute path of a folder, but it is "${env[name]}". Correct or remove it in the environment of the Paseo daemon, and restart the daemon.`);
+    }
+    folders[name] = path.resolve(env[name]);
+  }
+  return { ...env, ...folders };
+}
+
+/** The package helper refuses a home folder behind a link as well. Say so before a check that seems to have another repair. */
+export function checkHome(home = userInfo().homedir) {
+  let real;
+  try { real = fs.realpathSync.native(home); } catch { return; /* The checks below refuse it. */ }
+  if (real !== path.resolve(home)) {
+    throw failure('linked_home_folder', `The account entry names the home folder ${home}, which is a link or lies below one. Cabinet needs the real path of the home folder in the account entry: ${real}. A setting of Rooms does not help.`);
+  }
+}
+
 // The helper replaces each JSON file atomically. Check the descriptor we read,
 // including that the same file cannot also be reached through a hard link.
 function privateRecord(file, optional = false) {
@@ -97,6 +122,7 @@ function checkShares(rows) {
 // Only the package helper writes the index and binding. While holding its lock
 // it may propose a new storage or replace the share for an existing owner.
 export function checkActivation(root, env, home) {
+  checkHome(home);
   checkRuntime(root);
   const actual = current(root, env, shareFolder(env, { home }));
   const rows = records(home ?? userInfo().homedir);
@@ -117,9 +143,9 @@ export function checkDaemonStorage(root, env, home) {
   checkRuntime(root);
   const binding = privateRecord(path.join(root, 'daemon.json'), true);
   if (binding === undefined) throw failure('storage_unbound', 'This storage has no Rooms registration. ' + activate);
-  const share = shareFolder(env, { home });
+  const share = shareFolder(env, { home, registered: validate(binding).share_folder });
   const actual = current(root, env, share);
-  if (!matches(validate(binding), actual)) throw mismatch();
+  if (!matches(binding, actual)) throw mismatch();
   const rows = records(home ?? userInfo().homedir);
   if (!rows.some(row => matches(row, actual))) throw mismatch();
   return { daemon: actual, share, folders: checkShares(rows) };
@@ -131,5 +157,9 @@ export function checkSend(started, root, env, home) {
   if (root !== started.storage) throw mismatch();
   const { daemon, folders, share } = checkDaemonStorage(root, env, home);
   if (!matches(daemon, started)) throw mismatch();
+  // Only the first send makes the current default folder. The old one is never made.
+  if (!share.chosen && !share.create && !fs.lstatSync(share.folder, { throwIfNoEntry: false })) {
+    throw failure('share_folder_refused', `The registered share folder ${share.folder} is missing. Make it again, or stop Rooms for this daemon and choose a share folder anew. ${activate}`);
+  }
   return { folders, real: daemon.share_folder, share };
 }

@@ -75,6 +75,18 @@
         "authentication": "ON_USE"
       },
       "category": "Developer Tools"
+    },
+    {
+      "name": "practice-first-round",
+      "source": {
+        "source": "local",
+        "path": "./plugins/practice-first-round"
+      },
+      "category": "Productivity",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      }
     }
   ]
 }

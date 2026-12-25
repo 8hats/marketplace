@@ -17,8 +17,8 @@ function fixture(t) {
   const a = desktop(home, 'a', home + '/.local/share/paseo-rooms', home + '/out');
   const b = desktop(home, 'b', home + '/room-b', home + '/out-b');
   const room = new FakeRoom({ origin });
-  const launch = (daemon, env = {}) => start(t, a.storage, room, {
-    cabinet: true, cabinetHome: home, autoBind: false,
+  const launch = (daemon, env = {}, options = {}) => start(t, a.storage, room, {
+    cabinet: true, cabinetHome: home, autoBind: false, ...options,
     env: { PASEO_HOME: daemon.daemon_home, PASEO_ROOMS_HOME: daemon.storage, AC_COWORK_SHARE_DIR: daemon.share_folder, ...env },
   });
   fs.mkdirSync(a.storage, { recursive: true, mode: 0o700 });
@@ -110,4 +110,32 @@ test('a private binding also needs a readable matching entry in the account inde
   }
   fs.unlinkSync(indexFile(home));
   assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
+});
+
+test('a home folder behind a link is refused first, with the real path that the account entry needs', async t => {
+  const { home, a, launch } = fixture(t);
+  const linked = home + '/linked', below = home + '/accounts/owner';
+  fs.mkdirSync(below, { recursive: true });
+  fs.symlinkSync(home, linked);
+  fs.symlinkSync(path.dirname(below), home + '/parent');
+  const { checkActivation } = await import('../server/daemon-storage.mjs');
+  const env = { PASEO_HOME: a.daemon_home, AC_COWORK_SHARE_DIR: a.share_folder };
+  for (const registered of [false, true]) {
+    if (registered) bind(home, a);
+    for (const [cabinetHome, real] of [[linked, home], [home + '/parent/owner', below]]) {
+      const logs = [], before = snapshot(a.storage);
+      const refusal = error => {
+        assert.equal(error.code, 'linked_home_folder');
+        assert.ok(error.message.includes(cabinetHome + ',') && error.message.includes('real path of the home folder in the account entry: ' + real + '.'), error.message);
+        assert.match(error.message, /A setting of Rooms does not help/);
+        assert.doesNotMatch(error.message, /activate/);
+        return true;
+      };
+      assert.throws(() => launch(a, {}, { cabinetHome, log: line => logs.push(line) }), refusal);
+      assert.throws(() => checkActivation(a.storage, env, cabinetHome), refusal);
+      assert.deepEqual(logs, []);
+      assert.deepEqual(snapshot(a.storage), before);
+    }
+  }
+  launch(a, {}, { cabinetHome: home + '/' });
 });
