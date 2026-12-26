@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { PaseoCli } from '../server/paseo-cli.mjs';
 import { cabinetPrograms, checkRuntime } from '../server/programs.mjs';
 import fs, { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import { scratch } from '../test-support/storage.mjs';
 
 const home = '/home/owner', local = home + '/.local', prefix = local + '/opt/paseo-0.22.4';
@@ -184,6 +186,127 @@ test('the shim checks both sandbox programs again after a change of permissions'
   assert.throws(() => programs.checkSandbox(node, codex));
 });
 
+const opt = '/opt/tools', system = '/usr/bin/node';
+const refusals = [['owned by the current user', { uid: 1000 }], ['owned by another user', { uid: 1001 }], ['group-writable', { mode: 0o775 }],
+  ['writable by everybody', { mode: 0o777 }], ['a public temporary folder', { mode: 0o1777 }], ['a link', { isFile: () => false, isDirectory: () => false }]];
+/** The file and every folder above it. */
+const parts = file => file.split('/').map((_, index, names) => names.slice(0, index + 1).join('/') || '/');
+
+test('a running CLI in any folder works when only root can change its whole path', () => {
+  for (const base of [opt + '/lib', opt + '/lib/node_modules/@getpaseo/cli', '/srv/tools/paseo-0.22.4']) {
+    const { options, files, permissions, logs } = host({ base, execPath: system });
+    const script = base.endsWith('/cli') ? opt + '/lib' + cli : base + cli;
+    files.add(script);
+    const programs = cabinetPrograms(options);
+    assert.deepEqual([programs.node, programs.script, programs.launcherError], [system, script, undefined]);
+    assert.deepEqual(logs, []);
+    programs.checkCli();
+    // The same rules as below /usr, for the CLI and for the worker that names it, also after the selection.
+    for (const file of new Set([...parts(script), ...parts(base + worker)])) {
+      for (const [reason, change] of refusals) {
+        permissions.set(file, change);
+        assert.equal(cabinetPrograms(options).script, undefined, file + ' ' + reason);
+        assert.throws(() => programs.checkCli(), { code: 'unsafe_runtime' }, file + ' ' + reason);
+        permissions.clear();
+      }
+    }
+    files.add('/opt/.git/HEAD'); files.add('/srv/.git/HEAD');
+    assert.throws(() => programs.checkCli(), /Contains \.git/);
+  }
+});
+
+test('a root-owned CLI is refused when the running worker does not belong to it', () => {
+  for (const entry of [undefined, opt + '/daemon.js', opt + '/lib/../lib' + worker, 'lib' + worker, opt + '/lib' + worker + '.js']) {
+    const { options } = host({ base: opt + '/lib', execPath: system });
+    // Without an entry the default would be this test file.
+    const programs = cabinetPrograms({ ...options, entry: entry ?? '' });
+    assert.equal(programs.script, undefined);
+    assert.match(programs.launcherError, /Cannot identify the running CLI/);
+    assert.throws(() => programs.checkCli(), { code: 'paseo_cli_not_found' });
+  }
+});
+
+test('Codex in any folder can be the sandbox when only root can change its whole path', () => {
+  const vendor = opt + '/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex';
+  for (const codex of ['/usr/bin/codex', '/usr/local/bin/codex', opt + '/bin/codex', vendor]) {
+    const { options, files, permissions, io } = host({ base: opt + '/lib', execPath: system });
+    files.add(codex);
+    const programs = cabinetPrograms(options), refused = { code: 'sandbox_unavailable' };
+    programs.checkSandbox(system, codex);
+    for (const file of parts(codex)) {
+      for (const [reason, change] of refusals) {
+        permissions.set(file, change);
+        assert.throws(() => programs.checkSandbox(system, codex), { code: parts(system).includes(file) ? 'unsafe_runtime' : refused.code }, file + ' ' + reason);
+        permissions.clear();
+      }
+    }
+    permissions.set(codex, { mode: 0o644 });
+    assert.throws(() => programs.checkSandbox(system, codex), refused);
+    permissions.clear();
+    const repository = parts(codex).at(-2) + '/.git';
+    files.add(repository);
+    assert.throws(() => programs.checkSandbox(system, codex), { code: repository === '/usr/bin/.git' ? 'unsafe_runtime' : refused.code });
+    files.delete(repository);
+    const { openSync, readSync } = io;
+    io.openSync = file => file;
+    io.readSync = (file, buffer) => buffer.write(file === codex ? '#!/u' : '\x7fELF');
+    assert.throws(() => programs.checkSandbox(system, codex), refused);
+    Object.assign(io, { openSync, readSync });
+    programs.checkSandbox(system, codex);
+  }
+});
+
+test('a program named codex that a user of the computer can write or replace is refused in every place', () => {
+  for (const [codex, changes] of [
+    ['/tmp/codex', { '/tmp': { mode: 0o1777 }, '/tmp/codex': { uid: 1001 } }],
+    ['/tmp/codex', { '/tmp': { mode: 0o1777 } }],
+    ['/tmp/tools/bin/codex', { '/tmp': { mode: 0o1777 } }],
+    ['/var/tmp/codex', { '/var/tmp': { mode: 0o1777 } }],
+    ['/dev/shm/codex', { '/dev/shm': { mode: 0o1777 } }],
+    [local + '/bin/codex', {}],
+    [local + '/lib/node_modules/@openai/codex/vendor/bin/codex', {}],
+    ['/home/other/bin/codex', { '/home/other': { uid: 1001 }, '/home/other/bin': { uid: 1001 }, '/home/other/bin/codex': { uid: 1001 } }],
+    ['/home/other/bin/codex', { '/home/other': { uid: 1001 } }],
+    ['/usr/local/bin/codex', { '/usr/local/bin': { mode: 0o775, gid: 50 } }],
+    ['/usr/bin/codex', { '/usr/bin/codex': { uid: 1001 } }],
+    [opt + '/bin/codex', { [opt]: { uid: 1000 } }],
+    [opt + '/bin/codex', { [opt + '/bin/codex']: { isFile: () => false } }],
+    [opt + '/current/bin/codex', { [opt + '/current']: { isDirectory: () => false } }],
+  ]) {
+    const { options, files, permissions } = host({ base: opt + '/lib', execPath: system });
+    files.add(codex);
+    const programs = cabinetPrograms(options);
+    for (const [file, change] of Object.entries(changes)) permissions.set(file, change);
+    assert.throws(() => programs.checkSandbox(system, codex), error => ['sandbox_unavailable', 'unsafe_runtime'].includes(error.code), codex);
+  }
+});
+
+test('a safe Codex that was installed or repaired after the plugin started can be the sandbox', () => {
+  for (const codex of ['/usr/bin/codex', opt + '/bin/codex']) {
+    const { options, files, permissions } = host({ base: opt + '/lib', execPath: system });
+    const programs = cabinetPrograms(options);
+    assert.throws(() => programs.checkSandbox(system, codex), { code: 'sandbox_unavailable' });
+    files.add(codex);
+    permissions.set(codex, { mode: 0o775 });
+    assert.throws(() => programs.checkSandbox(system, codex), { code: 'sandbox_unavailable' });
+    permissions.clear();
+    programs.checkSandbox(system, codex);
+  }
+});
+
+test('no other program, no relative path and no Codex in the home folder can be the sandbox', () => {
+  const { options, files, permissions } = host({ base: opt + '/lib', execPath: system });
+  const own = local + '/bin/codex', names = ['/usr/bin/bash', opt + '/bin/codex-helper', opt + '/bin/Codex', own];
+  for (const file of [...names, opt + '/bin/codex']) files.add(file);
+  // Even if root owns the home folder.
+  for (const file of parts(own).slice(2)) permissions.set(file, { uid: 0 });
+  const programs = cabinetPrograms(options);
+  programs.checkSandbox(system, opt + '/bin/codex');
+  for (const file of [...names, 'codex', opt + '/bin/../bin/codex', opt + '//bin/codex', opt + '/missing/codex', undefined, null, 1, {}]) {
+    assert.throws(() => programs.checkSandbox(system, file), { code: 'sandbox_unavailable' }, String(file));
+  }
+});
+
 test('npm global installation finds the CLI containing the worker', () => {
   for (const root of [local + '/lib', '/usr/local/lib']) {
     const base = root + '/node_modules/@getpaseo/cli';
@@ -298,4 +421,63 @@ test('all writable parents on each path are named in a single quoted repair comm
     assert.equal(error.message.split('chmod ').length, 2);
     return true;
   });
+});
+
+/** Real folders, seen as installed by root. `codex` puts a program there and says whether it may be the sandbox. */
+function place(t) {
+  const root = scratch(t);
+  mkdirSync(root, { recursive: true });
+  const top = fs.realpathSync(root), { options } = host({ execPath: system }), io = { ...options.io }, synthetic = io.lstatSync;
+  io.lstatSync = (file, look) => {
+    if (!file.startsWith(top + '/') && !top.startsWith(file)) return synthetic(file, look);
+    const info = fs.lstatSync(file, look);
+    if (info) Object.assign(info, { uid: 0, mode: info.mode & ~0o7777 | 0o755 });
+    return info;
+  };
+  const codex = (folder, homedir) => {
+    const file = path.join(top, folder, 'codex');
+    mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '');
+    try { cabinetPrograms({ ...options, io, account: { ...account, homedir } }).checkSandbox(system, file); return 'accepted'; }
+    catch (error) { assert.equal(error.code, 'sandbox_unavailable'); return 'refused'; }
+  };
+  mkdirSync(path.join(top, 'homes/me'), { recursive: true });
+  return { top, codex };
+}
+
+test('Codex in the home folder is refused as the sandbox, also when the system names that folder through a link', t => {
+  const { top, codex } = place(t), linked = path.join(top, 'link/me');
+  fs.symlinkSync('homes', path.join(top, 'link'));
+  assert.equal(codex('homes/me/tools', linked), 'refused');
+  assert.equal(codex('homes/me2/tools', linked), 'accepted');
+  // The link is followed again for every use.
+  mkdirSync(path.join(top, 'moved'));
+  fs.rmSync(path.join(top, 'link'));
+  fs.symlinkSync('moved', path.join(top, 'link'));
+  mkdirSync(path.join(top, 'moved/me'));
+  assert.equal(codex('homes/me/tools', linked), 'accepted');
+  assert.equal(codex('moved/me/tools', linked), 'refused');
+});
+
+test('Codex in the home folder is refused as the sandbox, also when the system names that folder with a slash at the end', t => {
+  const { top, codex } = place(t), slash = path.join(top, 'homes/me') + '/';
+  assert.equal(codex('homes/me/tools', slash), 'refused');
+  assert.equal(codex('homes/me2/tools', slash), 'accepted');
+});
+
+test('no Codex is the sandbox when the home folder is the root of the system', t => {
+  const { top, codex } = place(t);
+  assert.equal(codex('opt/tools', path.join(top, 'homes/me')), 'accepted');
+  assert.equal(codex('opt/tools', '/'), 'refused');
+});
+
+test('Codex inside a bare Git repository is refused as the sandbox', t => {
+  const { top, codex } = place(t), homedir = path.join(top, 'homes/me'), parts = ['HEAD', 'objects', 'refs'];
+  for (const missing of parts) {
+    for (const name of parts) if (name !== missing) mkdirSync(path.join(top, 'no-' + missing, name), { recursive: true });
+    assert.equal(codex('no-' + missing + '/tools', homedir), 'accepted', missing);
+  }
+  execFileSync('git', ['init', '--quiet', '--bare', path.join(top, 'bare')]);
+  assert.equal(codex('bare', homedir), 'refused');
+  assert.equal(codex('bare/tools/bin', homedir), 'refused');
 });

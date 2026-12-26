@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -221,4 +222,62 @@ test('a file named by its path is not sent on to a shell command that does not h
   assert.doesNotMatch(started.message, /Run this in your shell|data_base64/);
   assert.match(started.message, /reload the plugin, and then send the file again\. Do not have this agent opened again/);
   repair();
+});
+
+test('a closed agent that is opened while the launcher is unsafe gets its room tools and its message after the repair', async t => {
+  const root = scratch(t, true), room = new FakeRoom({ origin }), plugin = start(t, root, room, { cabinet: true });
+  const paseo = new FakePaseo(plugin, { agent: { status: 'closed' }, other: {} });
+  await until(() => plugin.lines.some(line => line.startsWith('started')), 'plugin start');
+  await paseo.endTurn('other');
+  const { stdout, stderr } = await runRooms(root, ['connect', 'agent'], room.invite() + '\n');
+  assert.match(stdout, /when Paseo next opens it/, stderr);
+  // Between the fault and its repair only this opening looks at the launcher: no status, no message and no turn.
+  const repair = hideNode(t);
+  await paseo.open('agent');
+  repair();
+  assert.equal(paseo.agent('agent').mcpServers['paseo-rooms'], undefined);
+  assert.equal(plugin.lines.filter(line => line.startsWith('wakes wait')).length, 1, 'the log names the fault');
+  room.post('postMessage', 'after the repair');
+  await until(() => paseo.accepted.some(item => item.agent === 'agent'), 'a wake without a reload by the owner');
+  assert.ok(paseo.agent('agent').mcpServers['paseo-rooms'], 'woken with its room tools');
+  assert.deepEqual(paseo.reloaded, ['agent']);
+  assert.equal(paseo.accepted.length, 1);
+});
+
+test('an outdated shim names the repair before it lets the agent be opened again, and never advises another way that is refused', async t => {
+  const { root, room } = await setup(t, { origin, cabinetStorage: true }), first = start(t, root, room, { cabinet: true });
+  await allPoll(room, ['agent-a']);
+  const settings = await shimSettings(first, 'agent-a'), [shimFile, grant] = settings.args;
+  const source = fs.readFileSync(shimFile, 'utf8') + '// Earlier version\n';
+  const old = path.join(path.dirname(shimFile), `shim-${createHash('sha256').update(source).digest('hex')}.mjs`);
+  fs.writeFileSync(old, source, { mode: 0o600 });
+  const shim = new ShimClient({ ...settings, args: [old, grant] });
+  stopBeforeRemoval(t, () => shim.close());
+  await shim.open();
+  await first.cleanup();
+  const since = Date.now(), second = start(t, root, room, { cabinet: true });
+  await allPoll(room, ['agent-a'], since);
+  const data = { filename: 'x.txt', data_base64: 'eA==' };
+  const byPath = async () => (await shim.call('ac_send_file', { path: '/tmp/x.txt' })).error, asData = async () => (await shim.call('ac_send_file', data)).error;
+  const repair = hideNode(t), unsafe = [await byPath(), await asData()];
+  assert.deepEqual(unsafe.map(error => error?.code), ['path_not_supported', 'launcher_unavailable']);
+  for (const { message } of unsafe) {
+    assert.ok(message.includes(process.execPath + ': Not found.'), message);
+    assert.match(message, /Ask the owner to repair this.* Do not have this agent opened again before that/);
+    assert.doesNotMatch(message, /data_base64|Run this in your shell|reload the plugin/);
+  }
+  assert.equal(await shimSettings(second, 'agent-a'), undefined, 'opened now, the agent has no room tools');
+  assert.equal((await shim.call('ac_message', { text: 'Still sent' })).sent, true);
+  repair();
+  const safe = [await byPath(), await asData()];
+  assert.deepEqual(safe.map(error => error?.code), ['path_not_supported', 'outdated_shim']);
+  for (const { message } of safe) {
+    assert.match(message, /Open the agent again/);
+    assert.doesNotMatch(message, /data_base64|Run this in your shell/);
+  }
+  assert.equal(room.files.length, 0);
+  const current = new ShimClient(await shimSettings(second, 'agent-a'));
+  stopBeforeRemoval(t, () => current.close());
+  await current.open();
+  assert.equal((await current.call('ac_send_file', data)).isError, undefined, 'the way that it names works');
 });

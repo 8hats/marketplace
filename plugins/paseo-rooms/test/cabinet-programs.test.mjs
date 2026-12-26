@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import fs, { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { PaseoCli } from '../server/paseo-cli.mjs';
@@ -41,6 +41,74 @@ test('Cabinet pins the owner command, shim, file commands and refuses even a mat
   const result = await shim.call('ac_send_file', { path: path.join(root, 'file') }, codex.meta);
   assert.equal(result.error?.code, 'sandbox_unavailable');
   assert.deepEqual(codex.calls(), []);
+});
+
+test('Cabinet reads a file through its own Codex parent only while both the shim and the plugin find that only root can change it', async t => {
+  const { root, room } = await setup(t, { origin: 'https://app.agentscoworking.com', cabinetStorage: true });
+  const work = path.dirname(scratch(t)), share = path.join(path.dirname(root), 'share'), report = path.join(share, 'report.txt');
+  mkdirSync(share, { recursive: true, mode: 0o700 });
+  writeFileSync(report, 'report');
+  const codex = fakeCodex(work, share), folder = path.dirname(codex.executable), original = fs.lstatSync;
+  // A real program outside the home folder. This process, which runs the plugin, and the shim each see it as installed by root, with the changes of `seen`.
+  const seen = { plugin: {}, shim: {} }, shimSees = path.join(work, 'shim-sees.json'), preload = path.join(work, 'preload.cjs');
+  const look = (info, name, changes) => {
+    if (info && (name === '/var/tmp' || name === work || name.startsWith(work + '/'))) {
+      info.uid = 0;
+      info.mode = (info.mode & ~0o7777) | 0o755;
+      const { link, ...change } = changes[name] ?? {};
+      Object.assign(info, change, link && { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false });
+    }
+    return info;
+  };
+  writeFileSync(preload, `const fs = require('node:fs'), original = fs.lstatSync, work = ${JSON.stringify(work)}, look = ${look};
+fs.lstatSync = (name, options) => look(original(name, options), name, JSON.parse(fs.readFileSync(${JSON.stringify(shimSees)}, 'utf8')));`);
+  let asked = 0;
+  t.mock.method(fs, 'lstatSync', (name, options) => {
+    if (name.startsWith('/var/tmp')) asked++;
+    return look(original(name, options), name, seen.plugin);
+  });
+  const see = change => { Object.assign(seen, { plugin: {}, shim: {} }, change); writeFileSync(shimSees, JSON.stringify(seen.shim)); asked = 0; };
+  // Codex is repaired only after the plugin has started.
+  see({ plugin: { [codex.executable]: { uid: process.getuid() } } });
+  const plugin = start(t, root, room, { cabinet: true });
+  see({});
+  await allPoll(room, ['agent-a']);
+  const settings = await shimSettings(plugin, 'agent-a', { provider: 'codex' }), started = codex.start({ ...settings, args: ['--require', preload, ...settings.args] });
+  const open = async command => {
+    const shim = new ShimClient({ ...started, command });
+    stopBeforeRemoval(t, () => shim.close());
+    await shim.open();
+    return (codexExecutable = command) => shim.call('ac_send_file', { path: report }, { ...codex.meta, 'codex/sandbox-launcher': { codexExecutable } });
+  };
+  const send = await open(codex.executable), sent = await send();
+  assert.equal(sent.error, undefined, JSON.stringify(sent));
+  assert.deepEqual(room.files.map(({ agent, name, bytes }) => [agent, name, String(bytes)]), [['agent-a', 'report.txt', 'report']]);
+  assert.equal(codex.calls().length, 1);
+  // Both check again for every file. A refusal of the shim does not need the plugin.
+  const ownUid = process.getuid();
+  for (const part of [codex.executable, folder, '/var/tmp']) {
+    for (const change of [{ uid: ownUid }, { mode: 0o775 }, { mode: 0o757 }, { mode: 0o1777 }, { link: true }]) {
+      for (const side of ['shim', 'plugin']) {
+        see({ [side]: { [part]: change } });
+        const refused = await send(), name = [side, part, JSON.stringify(change)].join(' ');
+        assert.equal(refused.error?.code, 'sandbox_unavailable', name);
+        assert.equal(asked > 0, side === 'plugin', name);
+      }
+    }
+  }
+  // Another name of the same program.
+  see({});
+  const link = path.join(work, 'link'), other = path.join(folder, 'codex-other');
+  symlinkSync(codex.executable, link);
+  linkSync(codex.executable, other);
+  for (const { error } of [await send(link), await (await open(other))()]) {
+    assert.equal(error?.code, 'sandbox_unavailable');
+    assert.match(error.message, /could not be confirmed as your provider/);
+  }
+  assert.equal(asked, 0);
+  assert.equal(codex.calls().length, 1);
+  assert.equal(room.files.length, 1);
+  assert.equal((await send()).error, undefined);
 });
 
 test('fixed locations still reject links, repositories, writable components and interpreter wrappers', async () => {

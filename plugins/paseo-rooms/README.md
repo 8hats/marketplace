@@ -41,7 +41,8 @@ kept after a change. Neither can contain the other. The plugin checks this at st
 and checks the records again before the shell command or a room tool reads a file to send.
 An unreadable index blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
 After an update, a shim that is still open from before is refused (`outdated_shim`) until the agent is opened again;
-its other calls go on. A `send` or `save` command that an agent kept from before the update ends with Node's
+its other calls go on. While the launcher is unsafe, the refusal is `launcher_unavailable` instead and names the repair
+that comes first. A `send` or `save` command that an agent kept from before the update ends with Node's
 `Cannot find module` and does nothing. Look at `rooms status` first: while it names a problem of the launcher, repair
 that before anything else, because an agent opened meanwhile gets no room tools. Then open the agent again and use the
 command that its tools name.
@@ -59,12 +60,14 @@ directories (0700) and atomic file replacements (0600).
 Cabinet uses only the Node executable running the plugin and the CLI of that Paseo installation.
 The server can be beside the CLI package or nested inside it. Desktop in `/opt/Paseo`
 or in a folder below your home that ends in `opt/Paseo` uses its own Electron in Node mode to read `app.asar`.
-This includes system installations under `/usr` and `/usr/local`. If a check fails, Cabinet
+An installation outside your home, for example under `/usr`, `/usr/local` or `/opt/tools`, is accepted
+when only root can change the CLI, the running plugin worker and every folder above them.
+Node outside your home must be `/usr/bin/node` or `/usr/local/bin/node`. If a check fails, Cabinet
 reports the reason and stops that launch. It never tries another installation. Neither
 `PATH` nor `PASEO_CLI` selects a program.
 If the CLI is unavailable, wakes wait for Paseo's first API hook. Reading a file by path through
-the Codex sandbox requires a matching native `bin/codex` under one of the system prefixes. A Codex
-installed through npm starts with a script and is not accepted for this.
+the Codex sandbox requires that the running Codex is a native program named `codex` outside your home,
+and that only root can change it and every folder above it. A Codex in your home is not accepted for this.
 Then use the absolute file command shown by the tool.
 
 Keep programs and storage outside repositories and free of links. That includes the home folder: the account
