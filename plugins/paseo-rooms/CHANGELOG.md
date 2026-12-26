@@ -1,6 +1,6 @@
 # Changes in Paseo Rooms
 
-## Next version
+## 0.4.2
 
 The last point concerns both editions, the others only the Cabinet edition.
 
