@@ -487,6 +487,7 @@ prints them as ASCII with JSON escapes, so they cannot control a terminal.
 **The page "Room requests"** in the side bar of the Paseo app shows this list for one connected agent, with its original
 texts, and looks again every 30 seconds while it is open.
 
+- Paseo asks once on each device "Allow plugin in this app?". The item is in the side bar after "Allow".
 - It has two calls to the plugin. `requests.read` gives the connections as in `rooms status` and the list as `rooms
   requests` prints it. `requests.mark` closes or reopens one row. The page can do nothing else and sends nothing to the room.
 - It runs in Paseo's sandbox without network, and places every text of the room as text.

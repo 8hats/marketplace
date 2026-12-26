@@ -97,10 +97,19 @@ try {
   await firefox.open(`${app}/favicon.ico`);
   await setTheme('light');
   await firefox.open(app);
-  await until(() => firefox.run(`(() => { const item = [...document.querySelectorAll('*')].find(element => element.childElementCount === 0 && element.textContent === 'Room requests'); item?.setAttribute('data-check', 'item'); return Boolean(item); })()`), 'the item in the side bar', 90000);
+  // Before Paseo runs the page of a plugin, it asks the person once on each device. Until then nothing of the page is there.
+  const allow = '[data-testid="plugin-execution-approval-allow"]', isAsked = () => firefox.run(`Boolean(document.querySelector(${JSON.stringify(allow)}))`);
+  const hasItem = () => firefox.run(`(() => { const item = [...document.querySelectorAll('*')].find(element => element.childElementCount === 0 && element.textContent === 'Room requests'); item?.setAttribute('data-check', 'item'); return Boolean(item); })()`);
+  await firefox.until(isAsked, 'the question whether the plugin may run in the app', 60000);
+  await delay(1000); // The window slides in.
+  if (out) await firefox.picture(path.join(out, 'app-first-question.png'));
+  assert.equal(await hasItem(), false, 'no item before the person allows it');
+  await firefox.click(allow);
+  await firefox.until(async () => !await isAsked(), 'the question to close', 10000);
+  await firefox.until(hasItem, 'the item in the side bar', 60000);
   await firefox.click('[data-check="item"]');
   /** The frame of the page, once it shows the list. */
-  const findPage = (rows = 14) => until(async () => {
+  const findPage = (rows = 14) => firefox.until(async () => {
     for (const { context } of await firefox.frames()) if (await firefox.run(`document.querySelectorAll('.msg-card').length === ${rows}`, context).catch(() => false)) return context;
     return null;
   }, 'the page with its rows', 60000);
@@ -139,16 +148,16 @@ try {
   await firefox.click(`${card(first)} .close-btn`, page);
   const closed = await until(async () => { const row = await rowOf(first); return row.state === 'closed' && row; }, 'the closed row', 20000);
   assert.deepEqual(closed.by, { kind: 'person', name: 'Kim' });
-  await until(async () => await inGroup(first) === 'Answered or closed', 'the row to move', 20000);
+  await firefox.until(async () => await inGroup(first) === 'Answered or closed', 'the row to move', 20000);
   assert.equal(JSON.stringify((await list()).messages[ids.pump].steps), stepsBefore, 'closing changes no step');
   assert.equal((await rowOf(`${ids.pump}/2`)).state, 'open');
   assert.equal(await ask(`document.querySelector('${card(`${ids.pump}/2`)} .msg-details').open`), true, 'an opened original stays open');
   await firefox.click(`${card(hold)} .close-btn`, page);
-  await until(async () => (await rowOf(hold)).state === 'closed' && await inGroup(hold) === 'Answered or closed', 'the ended hold', 20000);
+  await firefox.until(async () => (await rowOf(hold)).state === 'closed' && await inGroup(hold) === 'Answered or closed', 'the ended hold', 20000);
   if (out) await firefox.picture(path.join(out, 'app-1440-light-closed.png'));
   const at = Date.now();
   assert.equal((await rooms(['reopen', agent, first, '--by', 'Kim'])).code, 0);
-  await until(async () => await inGroup(first) === 'Waiting for us', 'the page to see the command by itself', 60000);
+  await firefox.until(async () => await inGroup(first) === 'Waiting for us', 'the page to see the command by itself', 60000);
   step({ step: 'closed and reopened', closedBy: closed.by, closedAt: closed.at, pageSawTheCommandAfterMs: Date.now() - at, postedToTheRoom: room.posted.length - posted });
   assert.equal(room.posted.length, posted, 'nothing was sent to the room');
   const log = await pluginLog();

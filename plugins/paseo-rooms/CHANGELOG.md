@@ -4,7 +4,7 @@
 
 Both editions change.
 
-- New page "Room requests" in the side bar of the Paseo app. It shows what is still open in the room of one connected agent, one row for each request, with the original text, who sent it and when, and how far the message got. A person closes and reopens rows there.
+- New page "Room requests" in the side bar of the Paseo app. It shows what is still open in the room of one connected agent, one row for each request, with the original text, who sent it and when, and how far the message got. A person closes and reopens rows there. Paseo asks once on each device whether the plugin may run in the app; the page is there after "Allow".
 - The same with the `rooms` command: `requests`, `close` and `reopen`.
 - Connected agents get the tool `room_requests_record`. With it an agent says what a message asks for and which message answered it. It can neither close a row nor take one off the list. An agent that is already open gets the tool when it is opened again.
 - All of this is kept on your computer, in the new folder `requests/` of the plugin's storage. Nothing is sent to the room. An older version leaves the folder alone, so you can go back and forward again without losing it.

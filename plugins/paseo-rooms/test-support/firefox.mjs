@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 
 /** Every process that descends from one. */
 function family(pid) {
@@ -86,6 +87,14 @@ export class Firefox {
     const { type, result, exceptionDetails } = await this.send('script.evaluate', { expression: `(async () => JSON.stringify(await (${expression})) ?? 'null')()`, target: { context }, awaitPromise: true });
     if (type === 'exception') throw new Error(exceptionDetails.text);
     return JSON.parse(result.value);
+  }
+  /** Like `until` in storage.mjs, but asks only four times a second: the connection ends after its 4097th answer (seen with Firefox 153). */
+  async until(check, what, timeoutMs = 5000) {
+    for (const end = Date.now() + timeoutMs; Date.now() < end; await delay(250)) {
+      const value = await check();
+      if (value) return value;
+    }
+    throw new Error(`Timed out waiting for ${what}`);
   }
   /** A real click at the middle of an element, as a person does it. */
   async click(selector, context = this.tab) {
