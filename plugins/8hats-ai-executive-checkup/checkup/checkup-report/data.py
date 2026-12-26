@@ -579,7 +579,7 @@ def short_page_block(v):
     Each part is a value or null. A part left null is not shown."""
     from datetime import date
     where = 'short_page_v1'
-    extra = {'rework', 'unconfirmed_origin', 'task_kinds', 'limits'}          # optional
+    extra = {'rework', 'unconfirmed_origin', 'task_kinds', 'limits', 'counts_withheld'}          # optional
     need(isinstance(v, dict), f'{where}: an object is expected')
     keys({k: x for k, x in v.items() if k not in extra}, ['window_dates', 'done_evidence', 'stepped_in', 'requests', 'providers'], where)
     back, unconfirmed, kinds = (v.get(k) for k in ('rework', 'unconfirmed_origin', 'task_kinds'))
@@ -590,6 +590,7 @@ def short_page_block(v):
     if v.get('limits') is not None:
         keys(v['limits'], ['part', 'labels'], where + '.limits')
         need(all(type(x) is bool for x in v['limits'].values()), f'{where}.limits: true or false')
+    need(type(v.get('counts_withheld', False)) is bool, f'{where}.counts_withheld: true or false')
     if unconfirmed is not None:
         keys(unconfirmed, ['paseo_left_out'], where + '.unconfirmed_origin')
         need(type(unconfirmed['paseo_left_out']) is bool, f'{where}.unconfirmed_origin.paseo_left_out: true or false')
