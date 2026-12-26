@@ -41,7 +41,10 @@ test('the history from the newest entry back, complete also when new messages ar
   assert.deepEqual([texts(second), texts(third), third.data.next_cursor], [range(6, 25), range(1, 5), undefined]);
   // Reading the history takes nothing from the unread messages.
   await until(() => staged().length === 1, 'the new message');
-  assert.deepEqual((await shim.call('ac_messages')).messages.map(message => message.text), ['new 1']);
+  // The connector saves a message a moment before it can hand it out, so the first call may still find nothing.
+  let unread = [];
+  for (let calls = 0; unread.length === 0 && calls < 20; calls++) unread = (await shim.call('ac_messages')).messages;
+  assert.deepEqual(unread.map(message => message.text), ['new 1']);
 });
 
 test('the newest entries say whose words they hold, as the connector does', async t => {

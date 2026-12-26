@@ -6,11 +6,14 @@ import { confirmOnReceipt, confirmReads, inToolCall } from './receipts.mjs';
 import { isRenewal, renewOnlyAfterPoll, restoreWatchedSeat } from './renewal.mjs';
 import { seatDirectory } from './storage.mjs';
 
+export const usualServer = 'https://app.agentscoworking.com';
+const foreignOrigin = () => failure('central_origin_mismatch', 'Cabinet supports only the declared room service.');
+
 /**
  * The connector recovers the lease of a dead process but does not check the nonce first, so it would
  * also discard a damaged lease. Refuse one here, before the connector sees it, and leave it in place.
  */
-function checkLease(filename) {
+export function checkLease(filename) {
   const malformed = () => failure('malformed_lease', `${filename} is not a valid lease. It was left unchanged.`);
   let lease;
   try {
@@ -26,12 +29,18 @@ function checkLease(filename) {
  * hold another credential, for example when `rooms connect` used a link but could not save the binding.
  * The connector would list it, and connect to it by id or room name.
  */
-function boundStore(ConnectionStore, root, agentId, connectionId) {
+export function boundStore(ConnectionStore, root, agentId, connectionId, cabinet) {
   return new class extends ConnectionStore {
     // The connector finds every record and lease through this method.
     file(id) {
       if (id !== connectionId) throw failure('connection_not_bound', 'This agent is not bound to that connection.');
       return super.file(id);
+    }
+    // History and interrupted renewals use the row before the connector binds it.
+    async load(id) {
+      const row = await super.load(id);
+      if (cabinet && row.origin !== usualServer) throw foreignOrigin();
+      return row;
     }
     async list() {
       try { return [await this.load(connectionId)]; } catch (error) { if (error.code === 'connection_not_found') return []; throw error; }
@@ -60,8 +69,13 @@ export class Seats {
    * @param retryMs first and longest pause between attempts to open a seat.
    * @param stopMs longest wait for requests in flight when stopping. Paseo sends SIGTERM after 2000.
    */
-  constructor({ root, connector, onEvent = () => {}, onHistory = () => {}, log = () => {}, fetchFn = fetch, retryMs = [1000, 60000], stopMs = 1500 }) {
-    Object.assign(this, { root, connector, onEvent, onHistory, log, fetchFn, retryMs, stopMs });
+  constructor({ root, connector, cabinet = false, onEvent = () => {}, onHistory = () => {}, log = () => {}, fetchFn = fetch, retryMs = [1000, 60000], stopMs = 1500 }) {
+    Object.assign(this, { root, connector, cabinet, onEvent, onHistory, log, fetchFn, retryMs, stopMs });
+    // Shared by invitation exchange, background requests and tool calls.
+    if (cabinet) this.fetchFn = (url, init) => {
+      if (new URL(url).origin !== usualServer) throw foreignOrigin();
+      return fetchFn(url, { ...init, redirect: 'error' });
+    };
   }
 
   /** Opens a saved connection. Returns at once; the seat keeps trying until it opens or stops. */
@@ -164,7 +178,7 @@ export class Seats {
     const { CentralClient, ConnectionStore, createRuntime } = this.connector;
     const handlers = new Map();
     const client = new CentralClient({
-      store: boundStore(ConnectionStore, this.root, seat.agentId, seat.connectionId),
+      store: boundStore(ConnectionStore, this.root, seat.agentId, seat.connectionId, this.cabinet),
       // null, not undefined: the saved connection names its own server, never AC_COWORK_URL.
       origin: null,
       fetchFn: (url, init) => this.#fetch(seat, url, init),

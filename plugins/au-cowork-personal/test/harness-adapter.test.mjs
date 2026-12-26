@@ -221,7 +221,7 @@ test('the Host adapter tells its agent whose words room content is, and never se
     client.store = { root: client.store.root, protectedRoots: client.store.protectedRoots, legacy: [], async save() {}, async release() {} };
     client.row = { origin: 'https://cowork.example', credential: 'b'.repeat(43), connection_id: 'x', staged: [], consumed_files: [] };
     const send = file => tools.get('mcp__au-cowork__ac_send_file').execute({ path: file }, { signal: new AbortController().signal });
-    await assert.rejects(() => send(outside), { code: 'file_outside_share_folder' });
+    await assert.rejects(() => send(outside), error => error.code === 'file_outside_share_folder' && JSON.parse(error.message).error.message.includes(share));
     await send(path.join(share, 'in.txt'));
     assert.deepEqual(uploads, ['inside']);
   } finally {

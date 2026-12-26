@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -480,6 +481,21 @@ test('a disconnect whose answer is lost is answered after a plugin reload', asyn
   assert.equal(next.error.code, 'seat_not_open');
   assert.match(next.error.message, /connection_not_watched/);
   assert.deepEqual(savedAnswers(root), []);
+});
+
+test('an update keeps the shim of an earlier version, and an agent that still has it can send a file', async t => {
+  const { root, plugin, room, settings } = await running(t), [shimFile, grant] = settings.args;
+  // An earlier version did not say which file it is.
+  const source = readFileSync(shimFile, 'utf8').replace(' shim: path.basename(shimFile),', '') + '// Earlier version\n';
+  const old = path.join(path.dirname(shimFile), `shim-${createHash('sha256').update(source).digest('hex')}.mjs`);
+  writeFileSync(old, source, { mode: 0o600 });
+  await plugin.cleanup();
+  start(t, root, room);
+  await allPoll(room, ['agent-a']);
+  assert.equal(existsSync(old), true);
+  const shim = await openShim(t, { ...settings, args: [old, grant] });
+  assert.equal((await shim.call('ac_send_file', { filename: 'x.txt', data_base64: 'eA==' })).isError, undefined);
+  assert.equal(room.files.length, 1);
 });
 
 test('a link in place of the shims folder is refused at start', async t => {

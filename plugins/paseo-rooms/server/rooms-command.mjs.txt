@@ -11,7 +11,11 @@ import { parseArgs } from 'node:util';
 const usage = `Usage:
   rooms connect <agent> [--name <name in the room>]   asks for the invitation link
   rooms status [<agent>]
+  rooms move <agent> <new agent>                      gives its connection and unread messages to another agent
   rooms disconnect <agent>
+
+"rooms move" needs a room service that can move connections. Until yours can, it answers move_not_supported and
+changes nothing: the old agent keeps its connection and its messages.
 
 Do not put the link in the command: other users can read the arguments of a process.`;
 
@@ -25,6 +29,7 @@ const tools = {
   background_work: 'It has work running in the background, which is not interrupted. It gets its room tools after its first turn without such work.',
   next_open: 'It gets its room tools when Paseo next opens it, or at the latest after its next turn.',
   reopen_failed: 'Paseo could not reopen it. It is tried again when its next turn ends. To get its room tools now, run "paseo agent reload" for it.',
+  launcher_unavailable: 'Its room tools cannot start now, so opening it again does not help. First repair what "rooms status" names in its last line. The agent then gets them when Paseo next opens it, or at the latest after its next turn.',
   agent_gone: 'Paseo no longer has this agent. To end the connection, run "rooms disconnect" for it.',
   disconnected: 'It was disconnected again meanwhile.',
 };
@@ -34,6 +39,8 @@ const states = {
   agent_deleted: 'paused, because Paseo no longer has the agent; to end the connection, run "rooms disconnect"',
   left_by_agent: 'the agent left the room; to connect it again, run "rooms disconnect" and use a new link',
 };
+/** A connection on its way to another agent. */
+const moving = ({ to, error }) => `paused, because it is being moved to agent ${to}${error ? ` (last attempt: ${error})` : ''}; neither agent receives messages until this ends`;
 /** What the agent does, if that is why a message waits. It is not a problem. */
 const activities = { busy: 'the agent is working', awaiting_permission: 'the agent waits for a permission' };
 /** Problems of the connection. Those of single messages are in `handover`. */
@@ -89,11 +96,13 @@ function print(command, result) {
   const lines = {
     connect: () => [`Agent ${result.agent_id} is connected to the room "${plain(result.room_name)}" as "${plain(result.name)}".`, tools[result.tools]],
     disconnect: () => [`Agent ${result.agent_id} is disconnected from the room "${plain(result.room_name)}". The room still lists it as a member; remove it there if needed.`],
+    move: () => [`Agent ${result.to} now has the connection of agent ${result.agent_id} to the room "${plain(result.room_name)}", with everything unread. The old agent has no access any more.`, tools[result.tools]],
     status: () => (result.agents.length === 0 ? ['No agent is connected to a room.'] : result.agents.flatMap(agent => [
-      `${agent.agent_id}  "${plain(agent.room_name)}"  ${states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
+      `${agent.agent_id}  "${plain(agent.room_name)}"  ${agent.move ? moving(agent.move) : states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
       ...(agent.tools ? [`  ${tools[agent.tools]}`] : []),
     ])),
   }[command]();
+  if (command === 'status' && result.launcher_error) lines.push(plain(result.launcher_error));
   console.log(lines.join('\n'));
 }
 
@@ -104,10 +113,11 @@ try {
   const { values, positionals: [command, agent, ...rest] } = parsed;
   if (values.help) console.log(usage);
   else {
-    const complete = { connect: agent !== undefined, status: true, disconnect: agent !== undefined };
-    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > 0 || (values.name !== undefined && command !== 'connect')) throw new Problem(usage);
-    const { result, error } = await ask({ command, agent, ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });
+    const complete = { connect: agent !== undefined, status: true, move: rest.length === 1, disconnect: agent !== undefined };
+    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > (command === 'move' ? 1 : 0) || (values.name !== undefined && command !== 'connect')) throw new Problem(usage);
+    const { result, error } = await ask({ command, agent, ...(command === 'move' ? { to: rest[0] } : {}), ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });
     if (error) throw new Problem(`${error.code}: ${plain(error.message)}`);
+    if (result.unfinished) throw new Problem(`The move of agent ${result.agent_id} to agent ${result.to} has not ended yet${result.error ? ` (${result.error})` : ''}. The plugin goes on with it by itself, also after a restart. Until then neither agent receives messages from the room "${plain(result.room_name)}"; none is lost. "rooms status" shows how far it is. To end the connection instead, run "rooms disconnect ${result.agent_id}"; that needs a new invitation link afterwards.`);
     print(command, result);
   }
 } catch (error) {

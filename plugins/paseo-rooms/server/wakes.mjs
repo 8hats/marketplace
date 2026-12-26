@@ -5,6 +5,8 @@ import { codeOf } from './failure.mjs';
 export const AGENT_ARCHIVED = 'agent_archived';
 /** The same for an agent that Paseo no longer has. */
 export const AGENT_DELETED = 'agent_deleted';
+/** The same while a connection is on its way to another agent (see moves.mjs). */
+export const SEAT_MOVING = 'moving';
 /** These pauses end when the agent is opened for work. */
 const UNTIL_OPENED = [AGENT_ARCHIVED, AGENT_DELETED];
 /** The only kinds that agents can read, with the path that names the author. */
@@ -17,6 +19,16 @@ const BUSY = ['running', 'initializing'];
 /** The CLI cannot give a message an id, so a wake that it sends has the id in its text. */
 const marked = (text, id) => (text.includes(id) ? text : `${text} (notice ${id})`);
 const isWake = (item, id) => item.id === id || Boolean(item.text?.includes(id));
+
+/** What is saved with a seat that stops polling. `cleared` keeps what counts again if its last wake never had a turn. */
+const pausedFor = (reason, { wake, reminded_seq, cleared }) => ({
+  state: 'paused', reason, wake: null, reopen_for: undefined,
+  cleared: wake ? {
+    id: wake.id, from: wake.from ?? 0, reminded_from: wake.reminded_from ?? reminded_seq ?? 0,
+    ...(wake.delayed_announced?.length > 0 && { delayed_announced: wake.delayed_announced }),
+    ...(wake.delayed_reminded?.length > 0 && { delayed_reminded: wake.delayed_reminded }),
+  } : cleared,
+});
 
 /** What stays saved of a wake that Paseo has accepted. */
 const accepted = ({ cli, reopen, ...wake }) => ({ ...wake, text: null });
@@ -98,6 +110,7 @@ export class Wakes {
   /**
    * @param cli the Paseo CLI, or null if there is none. Then nothing is sent before the first hook.
    * @param handover tells which messages the agent was given without proof that it has them.
+   * @param checkTools refuses a wake when the launcher cannot provide tools, even to a closed agent.
    * @param awaitsTools tells whether an open agent still has to be reopened for its room tools.
    * @param recoverTools reopens a session left without tools by an orphan send when safe.
    * @param settleMs pause before a wake, so that events that arrive together are counted together.
@@ -105,8 +118,8 @@ export class Wakes {
    * @param lookEvery after how many ticks every agent is looked up, also if nothing happens.
    * @param absentMs how long the CLI must not find an agent before that agent counts as deleted.
    */
-  constructor({ bindings, handover, cli = null, awaitsTools = () => false, recoverTools, log = () => {}, settleMs = 150, retryMs = [2000, 60000], lookEvery = 5, absentMs = 60000 }) {
-    Object.assign(this, { bindings, handover, cli, awaitsTools, recoverTools, log, settleMs, retryMs, lookEvery, absentMs });
+  constructor({ bindings, handover, cli = null, checkTools, awaitsTools = () => false, recoverTools, log = () => {}, settleMs = 150, retryMs = [2000, 60000], lookEvery = 5, absentMs = 60000 }) {
+    Object.assign(this, { bindings, handover, cli, checkTools, awaitsTools, recoverTools, log, settleMs, retryMs, lookEvery, absentMs });
   }
 
   /** Paseo gives its API to hooks only. With the first one, every seat is checked. */
@@ -155,6 +168,11 @@ export class Wakes {
       state.look = true;
       this.#plan(state);
     }
+  }
+
+  /** Whether wakes still go through the Paseo CLI: before the first hook, and after it for a wake that the CLI began. */
+  needsCli() {
+    return Boolean(this.cli) && (!this.#paseo || this.bindings.list().some(({ connection: { wake } }) => wake?.text && wake.cli !== undefined));
   }
 
   /** A hint of the connector. After each start it repeats them for all unread events. */
@@ -229,29 +247,68 @@ export class Wakes {
     for (const connection of this.bindings.connections(agentId)) {
       if (connection.state !== 'active') continue;
       const { connection_id } = connection, state = this.#state(agentId, connection_id);
-      state.epoch++;
-      state.absent = null;
-      state.hints.clear();
-      clearTimeout(state.timer);
-      state.timer = null;
-      const { wake } = connection;
-      const cleared = wake ? {
-        id: wake.id, from: wake.from ?? 0, reminded_from: wake.reminded_from ?? connection.reminded_seq ?? 0,
-        ...(wake.delayed_announced?.length > 0 && { delayed_announced: wake.delayed_announced }),
-        ...(wake.delayed_reminded?.length > 0 && { delayed_reminded: wake.delayed_reminded }),
-      } : connection.cleared;
-      try { this.bindings.update(agentId, connection_id, { state: 'paused', reason, wake: null, reopen_for: undefined, cleared }); }
+      this.#rest(state);
+      try { this.bindings.update(agentId, connection_id, pausedFor(reason, connection)); }
       catch (error) { this.#report(state, 'could not save that it is paused', error); }
       this.#report(state, text);
       this.#seats?.close(agentId, connection_id).catch(error => this.#report(state, 'could not release its lease', error));
     }
   }
 
+  /** Ends what runs or waits for a seat that no longer polls. */
+  #rest(state) {
+    state.epoch++;
+    state.absent = null;
+    state.hints.clear();
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+
+  /**
+   * The connection starts its way to another agent: from now on nothing wakes this one, and a wake that still waits in
+   * its queue is withdrawn. Throws if this cannot be saved, and then nothing has changed.
+   * @param move `{ id, to }`, saved with the connection until the move ends.
+   */
+  moving(agentId, connectionId, move) {
+    const state = this.#state(agentId, connectionId), connection = this.#connection(state), { wake } = connection;
+    const was = connection.state === 'paused' ? connection.reason ?? 'paused' : undefined;
+    this.bindings.update(agentId, connectionId, { ...pausedFor(SEAT_MOVING, connection), move: { ...move, ...(was && { was }) } }, wake?.id);
+    this.#rest(state);
+    if (wake) this.#takeBack(state, wake.id);
+  }
+
+  /** The move was given up. The agent goes on where it was. Throws if this cannot be saved. */
+  staying(agentId, connectionId) {
+    const state = this.#state(agentId, connectionId), { move: { was } } = this.#connection(state);
+    this.bindings.update(agentId, connectionId, { state: was ? 'paused' : 'active', reason: was, move: undefined });
+    if (!was) this.#resume(state);
+  }
+
+  /** The connection has moved, which is saved already. What is unread is announced to its new agent. */
+  moved(from, to, connectionId) {
+    const old = this.#state(from, connectionId);
+    if (!old.running) this.#states.delete(old.key);
+    if (!this.#stopping) this.#resume(this.#state(to, connectionId));
+  }
+
+  /** Opens the seat and looks at its agent: it may be archived, and may have something to read. */
+  #resume(state) {
+    state.epoch++;
+    state.missed = state.check = true;
+    void this.#seats?.open(state.agentId, state.connectionId).ready.then(() => this.#plan(state));
+    this.#plan(state);
+  }
+
   /** The agent is being opened for work. This ends the pause that archiving or deleting it caused, and no other pause. */
   opened(agentId) {
     if (this.#stopping) return;
-    for (const { connection_id, state: saved, reason } of this.bindings.connections(agentId)) {
+    for (const { connection_id, state: saved, reason, move } of this.bindings.connections(agentId)) {
       const state = this.#state(agentId, connection_id);
+      // If the move is given up, the seat must not go back into a pause that would have ended now.
+      if (UNTIL_OPENED.includes(move?.was)) {
+        try { this.bindings.update(agentId, connection_id, { move: { ...move, was: undefined } }); }
+        catch (error) { this.#report(state, 'could not save that its agent was opened', error); }
+      }
       if (saved === 'paused') {
         if (!UNTIL_OPENED.includes(reason)) continue;
         state.epoch++;
@@ -433,6 +490,12 @@ export class Wakes {
     }
     state.absent = null;
     if (found.archivedAt) { this.archived(agentId); return; }
+    // Keep the stored message unannounced until the agent can receive its tools.
+    // The next check or plugin restart revisits the connector's saved events.
+    if (this.checkTools) {
+      // The check logs why. A retry asks again, so that a repair needs no restart.
+      try { this.checkTools(); } catch (error) { return error; }
+    }
     if (connection.reopen_for && (found.status === 'closed' || state.toolsReady || found.mcpServers?.['paseo-rooms'])) {
       this.#save(state, { reopen_for: undefined });
       connection = this.#connection(state);
@@ -794,8 +857,9 @@ export class Wakes {
       }
     }
     if (left()) {
-      // Disconnected meanwhile. If the plugin stops, the next process finds out whether it arrived.
-      if (!this.#stopping && !this.#connection(state)) this.#takeBack(state, id);
+      // Disconnected or moving meanwhile. If the plugin stops, the next process finds out whether it arrived.
+      const connection = this.#connection(state);
+      if (!this.#stopping && (!connection || connection.move?.to)) this.#takeBack(state, id);
       return;
     }
     this.#save(state, { wake: accepted(wake) });

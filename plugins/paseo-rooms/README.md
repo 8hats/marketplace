@@ -13,6 +13,96 @@ required: a required plugin that fails stops the daemon.
 
 To build and install a release, update it, and roll it back, follow [INSTALL.md](INSTALL.md).
 
+## Linux Cabinet build
+
+**Not released yet.** No package of this edition has been published and its review is still open.
+This section is for its builders; the helper paseo-rooms.py named below is not in this repository.
+
+Package producers pass `--cabinet` to `scripts/package-release.mjs` and check for `"cabinet": true` in
+`MANIFEST.json`. This fixes the policy in the packaged entry point, including on automatic restarts.
+Only `https://app.agentscoworking.com` is allowed. A different `AC_COWORK_URL` blocks startup.
+Saved connections to other servers stay closed, and `rooms move` refuses them with
+`central_origin_mismatch`; the old agent keeps such a connection. Redirects are refused.
+
+Run `~/.8hats-packages/paseo-rooms/bin/paseo-rooms.py activate` for each daemon before
+starting its Cabinet plugin. Give each daemon separate private storage. The plugin checks
+the real Paseo home, server ID, storage and share folder against `daemon.json` in the
+storage and the account's `~/.8hats-packages/paseo-rooms-records/index.json`. If a record
+is missing or no longer matches, the plugin stops before writing, listening or polling.
+Restore the daemon's settings or activate again. Without `AC_COWORK_SHARE_DIR`, activation
+chooses one of the two default share folders, and that one stays the share folder until the next
+activation, even if the other one appears. If `~/cowork-share` was registered and is gone, the plugin
+starts and receives, and only refuses to send a file by path (`share_folder_refused`).
+Set `PASEO_HOME`, `PASEO_ROOMS_HOME` and `AC_COWORK_SHARE_DIR` to absolute paths. A slash at the end
+makes no difference; a relative or empty value stops the start (`invalid_folder_setting`).
+
+Keep every share folder separate from every registered storage folder, including those
+kept after a change. Neither can contain the other. The plugin checks this at startup
+and checks the records again before the shell command or a room tool reads a file to send.
+An unreadable index blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
+After an update, a shim that is still open from before is refused (`outdated_shim`) until the agent is opened again;
+its other calls go on. A `send` or `save` command that an agent kept from before the update ends with Node's
+`Cannot find module` and does nothing. Look at `rooms status` first: while it names a problem of the launcher, repair
+that before anything else, because an agent opened meanwhile gets no room tools. Then open the agent again and use the
+command that its tools name.
+This prevents mistakes, not a forged request.
+
+For package builders, `server/check-activation.mjs` is the read-only check before
+registration. Under the helper's lock, run it with the verified Node executable and
+the daemon's settings. The helper supplies the private index, initially
+`{"version":1,"daemons":[]}` on first install. Exit 0 prints a proposed row with
+`version`, `daemon_home`, `server_id`, `storage` and `share_folder`. An error prints
+JSON on stderr and exits 1. Only the helper may save a row after consent. It writes
+the same row to `daemon.json` and the index, with one row per storage. Use private
+directories (0700) and atomic file replacements (0600).
+
+Cabinet uses only the Node executable running the plugin and the CLI of that Paseo installation.
+The server can be beside the CLI package or nested inside it. Desktop in `/opt/Paseo`
+or in a folder below your home that ends in `opt/Paseo` uses its own Electron in Node mode to read `app.asar`.
+This includes system installations under `/usr` and `/usr/local`. If a check fails, Cabinet
+reports the reason and stops that launch. It never tries another installation. Neither
+`PATH` nor `PASEO_CLI` selects a program.
+If the CLI is unavailable, wakes wait for Paseo's first API hook. Reading a file by path through
+the Codex sandbox requires a matching native `bin/codex` under one of the system prefixes. A Codex
+installed through npm starts with a script and is not accepted for this.
+Then use the absolute file command shown by the tool.
+
+Keep programs and storage outside repositories and free of links. That includes the home folder: the account
+entry must name its real path, because neither the plugin nor activation accepts a home folder behind a link
+(`linked_home_folder`), and no setting of Rooms changes that.
+A version manager installed as a Git clone, as nvm often is, counts as a repository: use Node and Paseo installed as
+system packages, or a version manager installed without Git. Only root or the current user
+may own the running installation and its parents. Cabinet refuses group write access even for a
+one-person group. On Linux the group bits can also grant write access through an ACL.
+The error lists the affected paths together in one command, for example `chmod g-w -- "$HOME/.local"`.
+Check whether others need write access before applying it, then reload the plugin.
+A shared parent of the storage folder prevents startup. Rooms storage itself must stay private
+(mode 0700).
+
+If storage is safe but no interpreter passes, saved rooms keep polling and Paseo API hooks
+still work. Messages wait for tools, invitations stay unused and `rooms move` changes nothing
+until you repair the launcher.
+An agent whose room tools are still open keeps them, but cannot send files (`launcher_unavailable`): repair the launcher
+and reload the plugin before that agent is opened again, or it loses the tools that still work.
+No new room tools or executable command are installed. The plugin logs and the
+authenticated owner socket's `status` response give the first failure. Fix that path and
+reload the plugin before running the command directly.
+
+If the interpreter or a folder above it becomes unsafe while the plugin runs, wakes wait too. The log says so once,
+with the path, and `status` gives the reason. After the repair no reload is needed: the waiting messages wake
+their agents after at most about a minute, and the log says that wakes go on. An agent that still waits for its room
+tools is not opened again before the repair, and `status` says so instead of advising it.
+
+Before Paseo's first API hook, wakes need the Paseo CLI. If its folder, or one above it, becomes unsafe meanwhile, the log
+and `status` name the folder and the command that repairs it. This needs no reload either. Room tools and polling go on,
+and after the first hook wakes no longer need the CLI, except to finish one that it had begun.
+
+The checks cover the programs that the plugin starts and the folders above them, not every file that those programs
+load. The CLI of the running installation belongs to the same files as the daemon itself.
+
+Proxy and certificate settings in the daemon's environment, for example `NODE_USE_ENV_PROXY` or `NODE_EXTRA_CA_CERTS`,
+also apply to the room traffic. The plugin does not check them: an owner who sets them decides for the whole daemon.
+
 ## The `rooms` command
 
 The plugin writes the command to its storage folder at each start. Run it as the same user:
@@ -20,12 +110,13 @@ The plugin writes the command to its storage folder at each start. Run it as the
 ```sh
 ~/.local/share/paseo-rooms/runtime/rooms.mjs connect <agent> [--name <name in the room>]
 ~/.local/share/paseo-rooms/runtime/rooms.mjs status [<agent>]
+~/.local/share/paseo-rooms/runtime/rooms.mjs move <agent> <new agent>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs disconnect <agent>
 ```
 
 `<agent>` is an agent id or the start of one. Right after the plugin started it cannot ask Paseo yet,
-and `connect` is refused without using the link (`paseo_not_ready`). Send any agent a message or open
-it, and try again.
+and `connect` and `move` are refused without using the link or changing anything (`paseo_not_ready`).
+Send any agent a message or open it, and try again.
 
 Any agent or program of the same user can run `rooms` too: this is the same trust level as the shim's token.
 
@@ -33,7 +124,7 @@ Any agent or program of the same user can run `rooms` too: this is the same trus
 command line: other users can read the arguments of a process, and the shell keeps a history. The
 plugin writes the link to no file and no log.
 
-- Only links from `https://app.agentscoworking.com` are accepted. For another server, set `AC_COWORK_URL` to
+- Only links from `https://app.agentscoworking.com` are accepted. In ordinary builds, for another server, set `AC_COWORK_URL` to
   its HTTPS origin in the daemon's environment; then only that server's links are accepted. Any other link is
   refused (`other_server`) and not used. Saved connections are not affected.
 - A link works once. The agent, the name, the limit of one connection and the storage folder are
@@ -50,6 +141,29 @@ plugin writes the link to no file and no log.
 got, and what the agent still waits for before it has its tools. It also shows what keeps messages from reaching
 the agent (see "Handover" and "Faults"), how many messages are not proven read after a reminder, and whether the
 agent is working or waits for a permission, which is no fault.
+
+**move** gives the connection of one agent to another agent of the same Paseo. The new one is the same member of the
+room, with the same name, and gets every message that the old one had not read. No invitation link is needed. The old
+agent may be archived or deleted. The new one must have no connection yet; open it first if it is closed.
+
+**The room service must support this.** The plugin asks it first (`seat_move` in the answer of `/session`). As long as
+it does not, the command answers `move_not_supported` and the old agent keeps its connection and its messages.
+
+- The plugin first closes the seat of the old agent, after a tool call in progress. From then on the old agent has no
+  access and no wake, and one that still waits in its queue is withdrawn.
+- The plugin makes a new credential, saves it for the new agent, and sends the room only its hash. The room ends every
+  credential of the connection and accepts the new one in one step.
+- Messages that the old agent was given, but not proven to have, are given to the new one too (see "Handover").
+- The new agent gets its tools as after `connect`, and a wake for what is unread.
+- If the plugin stops, the network fails or an answer is lost, neither agent gets the seat until it is clear whether
+  the room has moved it: the plugin asks with the new credential first. It goes on by itself, also after a restart, and
+  tries again after at most a minute. `status` shows this, and after ten minutes it is a fault like any seat that does
+  not receive.
+- If the room refuses, or the command could not send it the request at all, the old agent goes on as before.
+- If the room was closed or the connection removed after the room had moved it, the new agent has the connection, and
+  `status` shows the reason why it does not receive.
+- `disconnect` for the old agent ends a move that does not get on, and deletes both credentials. The new agent then
+  needs a new link.
 
 **disconnect** finishes the tool call in progress, stops polling and deletes the credential. The room
 still lists the agent as a member. The agent is not reopened; until it is, its tools answer
@@ -70,7 +184,7 @@ each use: if it is a link or open to others, only that agent has no room tools (
 | --- | --- |
 | `bindings.json` | Which agent holds which connection. No secrets. |
 | `seats/<sha256 of agent id>/` | The connector's own store: credential, unread events, lease. |
-| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. `owner.json` holds the command's token for the socket, a new one at each start. |
+| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. The Cabinet edition then deletes the shims of other versions; the ordinary one keeps them, so that commands which agents still have go on working. `owner.json` holds the command's token for the socket, a new one at each start. |
 | `shims/<sha256 of agent id>/` | `grant.json`, the agent's token for the socket and its provider, and answers that did not arrive. |
 | `handover/<connection id>.json` | Ids and hashes of messages that the agent was given but may not have; see "Handover". No texts. |
 | `plugin.sock` | The socket between the plugin and the shims and the `rooms` command. |
@@ -84,7 +198,10 @@ each use: if it is a link or open to others, only that agent has no room tools (
 - `connections` is a list, but v1 accepts one connection per agent (`connection_limit_reached`), also
   when it reads the file. One connection belongs to one agent.
 - `state` is `active` (polled) or `paused` (kept, not polled). `reason` says why it is paused:
-  `agent_archived` or `agent_deleted`.
+  `agent_archived`, `agent_deleted` or `moving`.
+- `move` is `{ "id", "to" }` while the connection is on its way to another agent. `was` is the reason of the pause from
+  before, which counts again if the move is given up. The new agent has `{ "id", "from" }` until the old agent's
+  credential is deleted.
 - `announced_seq`: events up to this number have been covered by a wake.
 - `reminded_seq`: events up to this number have had their reminder. `failed_seq`: the turn of that reminder
   has ended, so what is still not handed over up to here is a fault.
@@ -108,7 +225,7 @@ repeats what was written.
 - Events that arrive during the wake's own turn cause a new wake when that turn ends, unless the agent has
   read them by then.
 - If an agent reads everything in its busy turn, the wake that already waits is withdrawn. `rooms disconnect`
-  withdraws it too. Both wait for Paseo's first hook if the plugin has just started. Pending withdrawals
+  and `rooms move` withdraw it too. All wait for Paseo's first hook if the plugin has just started. Pending withdrawals
   survive plugin restarts. A wake whose turn has started or is just starting cannot be withdrawn.
 - An agent's own messages and files do not wake it. A message that cannot be read at the moment, so that
   its author is unknown, is looked at again later. A message that the room no longer gives wakes nobody and is a
@@ -182,9 +299,18 @@ does not support MCP servers opens without it.
 
 ### Files on disk
 
-An agent sends files from one folder, the **share folder**: `cowork-share` in the home folder of the daemon's user, or
-the folder in `AC_COWORK_SHARE_DIR` in the daemon's environment. The owner puts there what may be sent. The connector by
-itself asks about any other file; here nobody can be asked, so it is refused (`file_outside_share_folder`).
+The daemon selects one **share folder** for sending files. Put only files you want to share there.
+The plugin refuses files outside it (`file_outside_share_folder`) because it cannot ask you to approve them.
+
+1. If you set `AC_COWORK_SHARE_DIR` in the daemon's environment, it takes priority. Use the absolute path of an existing folder.
+2. Otherwise the daemon uses `~/.local/share/au-cowork-share` on Linux and macOS or `%LOCALAPPDATA%\au-cowork-share` on Windows if it exists.
+3. If the new folder is absent, the daemon keeps using an existing `~/cowork-share`.
+4. If neither exists, the first send creates the new folder.
+
+In the Cabinet edition, activation makes the choice in 2 to 4, and it stays until the next activation.
+
+Nothing moves. If the selected folder fails a safety check, the plugin refuses the send and shows the path.
+It never switches folders on a refusal. On a Mac, press Shift-Command-G in Finder, paste the path and press Return.
 
 An agent also sends only what its own command line can read. So it sends and saves files with a command that it runs in
 its own shell, the same for every provider:
@@ -193,6 +319,11 @@ its own shell, the same for every provider:
 node <shim> <grant.json> send <file> ['<other arguments of ac_send_file, as JSON>']
 node <shim> <grant.json> save <wire id> <new file>
 ```
+
+Call `ac_files` with no arguments to list files. Use `limit` only with `wire_ids` to receive a subset.
+Use `open_wire_id` alone to open one file.
+The list starts with the oldest files that the agent has not received, at most 100; for the newest ones call `ac_read` with
+`kind: "history"` and `order: "newest"`, and open a file by its id.
 
 The command is the shim itself. The agent finds it with the real paths in the descriptions of `ac_send_file` and
 `ac_files`, in the answer that refuses a `path`, and as `save_command` in the answers of `ac_files`. It prints one
@@ -209,7 +340,7 @@ with where to look.
   and sends what it opened, so a file, a folder or a link that is swapped meanwhile does not bring another file in. On
   Linux it asks the kernel for the path of the open file. macOS and Windows have no such answer, so there somebody who
   renames folders and renames them back between two looks, both times, is not noticed; the connector has the same gap.
-- The default folder is made at the first `send`, private (mode 0700). It must be a real folder of this user that nobody
+- The new folder is private (mode 0700). Either default must be a real folder of this user that nobody
   else can change. A folder that holds the home folder or saved connections, or lies inside saved connections, is
   refused (`share_folder_refused`), and so is one in `AC_COWORK_SHARE_DIR` that does not exist.
 - The daemon tells the shim which folder it is, so a setting in the agent's own shell changes nothing.
@@ -217,7 +348,8 @@ with where to look.
   tell where they come from; the same is true for a message. An agent with a shell can also copy a file into the
   folder. This prevents mistakes and does not replace the agent's sandbox and approvals.
 - Nothing is sent from the storage folder of this plugin and from the folders where the plugin and the connector keep
-  their connections without settings, and nothing is saved there (`file_path_refused`). This holds for `path` on Codex
+  their connections without settings, or with the settings of the daemon or of the agent's shell, and nothing is saved
+  there (`file_path_refused`). This holds for `path` on Codex
   too. The shim compares the folders and the opened file, not the names, so links and `..` make no difference.
 - The plugin also sends no bytes that contain the credential of an open connection, wherever they come from
   (`file_contains_credential`). It does not recognise the credential of a paused connection in a copy, nor one that
@@ -364,7 +496,8 @@ changed and then the health file:
 
 - `last_successful_poll` is the connector's own time of the last poll that worked. The connector keeps it in
   memory, so it is `null` after a start or a reconnect until a poll works.
-- A `paused` seat is written with `expected: false`. Its reason is `agent_archived` if the saved connection has
+- A seat that is being moved is written with `expected: true`, because nobody receives its messages meanwhile. Any other
+  `paused` seat is written with `expected: false`. Its reason is `agent_archived` if the saved connection has
   that `reason`, otherwise `paused`.
 - A seat whose agent left its room (`disconnect_from_room` or `rooms disconnect`) is not in the file.
 - At start the plugin reads the old file first and logs since when there were no checks.
@@ -434,8 +567,9 @@ localhost, and delete them at the end. `check:daemon` checks restarts, kills, in
 an open shim. `check:files` has real Claude, Codex and OpenCode agents, with a stand-in for the model and no login, send
 and save a file of 2 MiB with the command, and checks that agents in a sandbox get the refusal that says what to do
 instead. It runs on Linux and needs those three programs in the `PATH`. Antigravity needs a login, so it is not part of this. `check:handover` cancels turns and kills the plugin and the daemon after a message was
-read, and checks that one reminder brings it again. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
-searches the process list, the logs and every file for the links. `check:wakes` counts the wakes of a busy
+read, and checks that one queued notice or reminder brings it back. The result says whether a reminder was seen. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
+searches the process list, the logs and every file for the links. It also moves a connection, from an open and from an
+archived agent, and searches for the credentials. `check:wakes` counts the wakes of a busy
 agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
 of the daemon. `check:release` builds a release bundle, installs it as `INSTALL.md` says, rolls it back and installs it
 again. All need `node` 22.18 or newer; those with a daemon also need `openssl`.

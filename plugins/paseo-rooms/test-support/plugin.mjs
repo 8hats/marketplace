@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { healthFile, ROOT_OVERRIDE } from '../server/incidents.mjs';
 import { createPlugin } from '../server/plugin.mjs';
+import { bind, bindingFile } from './cabinet-records.mjs';
 import { FakeRoom } from './fake-room.mjs';
 import { commandSource, connectorSource, saveSeat, shimSource, scratch, stopBeforeRemoval, until } from './storage.mjs';
 
@@ -22,18 +23,23 @@ export function configurePaseo(root, entry, settings = {}) {
 }
 
 /** Runs the plugin as Paseo does: call it, keep the cleanup function. */
-export function start(t, root, room, { openMs, settleMs = 10, wakeOptions, ...options } = {}) {
+export function start(t, root, room, { cabinet, cabinetHome = path.dirname(root), autoBind = true, openMs, settleMs = 10, patienceMs, wakeOptions, moveOptions, ...options } = {}) {
   const lines = [], events = [], exits = [], hooks = {};
   if (!existsSync(paseoHome(root))) {
     configurePaseo(root, { source: 'directory', path: '/plugin', enabled: true });
     writeFileSync(path.join(paseoHome(root), 'server-id'), `${SERVER_ID}\n`);
   }
+  const share = path.join(path.dirname(root), 'share');
+  if (cabinet && autoBind && !existsSync(bindingFile(root))) {
+    bind(cabinetHome, { version: 1, daemon_home: paseoHome(root), server_id: SERVER_ID, storage: root, share_folder: share });
+  }
   const contribute = createPlugin({
-    connectorSource, shimSource, commandSource,
+    cabinet, cabinetHome, connectorSource, shimSource, commandSource,
     // A share folder that does not exist, never the one in the real home folder.
-    env: { AC_COWORK_URL: room.origin, AC_COWORK_SHARE_DIR: path.join(path.dirname(root), 'share'), PASEO_ROOMS_HOME: root, PASEO_HOME: paseoHome(root), [ROOT_OVERRIDE]: incidents(root), ...options.env }, log: line => lines.push(line), exit: code => exits.push(code),
+    env: { AC_COWORK_URL: room.origin, AC_COWORK_SHARE_DIR: share, PASEO_ROOMS_HOME: root, PASEO_HOME: paseoHome(root), [ROOT_OVERRIDE]: incidents(root), ...options.env }, log: line => lines.push(line), exit: code => exits.push(code),
     seatOptions: { fetchFn: room.fetchFn, retryMs: [10, 20], onEvent: event => { events.push(event); }, ...options },
-    callOptions: openMs ? { openMs } : {}, roomsOptions: { settleMs },
+    callOptions: openMs ? { openMs } : {}, roomsOptions: { settleMs, ...(patienceMs && { patienceMs }) },
+    moveOptions: { retryMs: [20, 50], ...moveOptions },
     wakeOptions: { settleMs: 20, retryMs: [20, 50], ...wakeOptions },
   });
   const cleanup = contribute({ addHook: (name, handler) => { hooks[name] = handler; } });
@@ -215,7 +221,7 @@ export function runRooms(root, args, input = '') {
 export const allPoll = (room, names, since = Date.now()) => until(() => names.every(name => room.requests.filter(request => request.agent === name && request.waitMs > 0 && request.at >= since).length >= 2), `polls from ${names}`);
 
 export async function setup(t, options) {
-  const root = scratch(t), room = new FakeRoom(options), ids = {};
+  const root = scratch(t, options?.cabinetStorage), room = new FakeRoom(options), ids = {};
   for (const agentId of agents) ids[agentId] = await saveSeat({ root, room, agentId });
   return { root, room, ids };
 }

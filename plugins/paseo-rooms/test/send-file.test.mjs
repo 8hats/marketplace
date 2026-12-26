@@ -4,7 +4,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import fs, { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { homedir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { shareFolder } from '../server/shims.mjs';
@@ -18,11 +17,11 @@ const MiB = 1024 * 1024;
 
 /**
  * An open shim, started by a stand-in for Codex, and a folder that the agent's sandbox allows beside
- * one that it forbids. The first is the share folder, unless `share` names another one.
+ * one that it forbids. The first is the share folder, unless `share` names another one. `daemon` adds to the daemon's settings.
  */
-async function running(t, { provider = 'codex', env, share, ...options } = {}) {
+async function running(t, { provider = 'codex', env, share, daemon, ...options } = {}) {
   const { root, room, ids } = await setup(t), work = path.dirname(root), allowed = path.join(work, 'allowed'), forbidden = path.join(work, 'forbidden');
-  const plugin = start(t, root, room, { env: { AC_COWORK_SHARE_DIR: share?.(work) ?? allowed } });
+  const plugin = start(t, root, room, { env: { AC_COWORK_SHARE_DIR: share?.(work) ?? allowed, ...daemon?.(work) } });
   for (const directory of [allowed, forbidden]) mkdirSync(directory);
   const secret = path.join(forbidden, 'secret.txt'), report = path.join(allowed, 'report.txt');
   writeFileSync(secret, 'secret');
@@ -404,6 +403,21 @@ test('the command sends nothing from the folders where the plugin and the connec
   assert.equal(room.files.length, 0);
 });
 
+test('the daemon also names the storage folders from its own settings, so the shell of the agent cannot leave them out', async t => {
+  // The share folder is by mistake the parent of a storage folder that only the daemon's settings name.
+  for (const [name, daemon, folder] of [['AC_COWORK_HOME', shared => shared + '/own', 'own'], ['LOCALAPPDATA', shared => shared, 'au-cowork-central']]) {
+    await t.test(name, async t => {
+      const context = await running(t, { provider: 'claude', share: work => path.join(work, 'shared'), daemon: work => ({ [name]: daemon(path.join(work, 'shared')) }) }), { room, work } = context;
+      const file = path.join(work, 'shared', folder, 'made-up.json');
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, '{}');
+      const answer = await act({ ...context, env: { HOME: path.join(work, 'home'), AC_COWORK_HOME: '', LOCALAPPDATA: '' } }, 'send', file);
+      assert.equal(answer.error?.code, 'share_folder_refused');
+      assert.equal(room.files.length, 0);
+    });
+  }
+});
+
 test('the check is about the file that was opened, also when the path changes meanwhile', async t => {
   const { root, room, ids, work, settings, report } = await running(t, { provider: 'claude' }), link = path.join(work, 'link'), preload = path.join(work, 'swap.cjs');
   symlinkSync(recordFile(root, 'agent-b', ids['agent-b']), link);
@@ -488,12 +502,14 @@ test('a folder that cannot be the share folder sends nothing', async t => {
   }
 });
 
-test('without a setting the share folder is made in the home folder, private, and only a real one is used', async t => {
-  const context = await running(t, { provider: 'claude' }), { room, work, report, settings } = context, folder = path.join(work, 'cowork-share'), file = path.join(folder, 'x');
-  // As the daemon writes it without AC_COWORK_SHARE_DIR; its own home folder here is the real one.
+test('without a setting the share folder is made under local data, private, and only a real one is used', async t => {
+  const context = await running(t, { provider: 'claude' }), { room, work, report, settings } = context, folder = path.join(work, '.local', 'share', 'au-cowork-share'), file = path.join(folder, 'x');
   const grant = settings.args.at(-1);
-  writeFileSync(grant, JSON.stringify({ ...JSON.parse(readFileSync(grant, 'utf8')), share: shareFolder({}) }).replaceAll(path.join(homedir(), 'cowork-share'), folder));
-  assert.equal((await act(context, 'send', report)).error.code, 'file_outside_share_folder');
+  writeFileSync(grant, JSON.stringify({ ...JSON.parse(readFileSync(grant, 'utf8')), share: shareFolder({}, { home: work }) }));
+  const { error } = await act(context, 'send', report);
+  assert.equal(error.code, 'file_outside_share_folder');
+  assert.ok(error.message.includes(folder));
+  if (process.platform === 'darwin') assert.match(error.message, /Finder.*Shift.*Command.*G/);
   assert.equal(statSync(folder).mode & 0o777, 0o700);
   writeFileSync(file, 'x');
   assert.equal((await act(context, 'send', file)).sent, true);

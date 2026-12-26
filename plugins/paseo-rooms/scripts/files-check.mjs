@@ -26,7 +26,7 @@ const program = name => (process.env.PATH ?? '').split(path.delimiter).map(direc
 const pluginLog = () => paseo('plugin', 'logs', 'paseo-rooms');
 const statusOf = async id => JSON.parse(await paseo('ls', '--json', '--all')).find(agent => agent.id === id)?.status;
 
-const workspace = path.join(work, 'workspace'), secrets = path.join(work, 'secrets'), file = path.join(daemon.env.HOME, 'cowork-share', 'report 1.bin'), outside = path.join(workspace, 'outside.txt'), secret = path.join(secrets, 'secret.txt');
+const workspace = path.join(work, 'workspace'), secrets = path.join(work, 'secrets'), file = path.join(daemon.env.HOME, '.local', 'share', 'au-cowork-share', 'report 1.bin'), outside = path.join(workspace, 'outside.txt'), secret = path.join(secrets, 'secret.txt');
 const bytes = randomBytes(2 * 1024 * 1024);
 
 /** The command as the provider passed it to the model, with these arguments. */
@@ -85,7 +85,7 @@ try {
     codex: { command: [program('codex')], env: { ...local, CODEX_HOME: homes.codex } }, opencode: { command: [program('opencode')], env: { ...local, XDG_CONFIG_HOME: homes.opencode } },
   } } });
   // The share folder without a setting, in the home folder of the daemon.
-  mkdirSync(path.dirname(file), { mode: 0o700 });
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeFileSync(file, bytes);
   await paseo('daemon', 'start');
   assert.equal(process.platform, 'linux', 'this check is only for Linux');

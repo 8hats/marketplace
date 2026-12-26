@@ -1,5 +1,6 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { userInfo } from 'node:os';
 import { importConnector, installConnector } from '../server/connector.mjs';
 import { Bindings, prepareStorage, seatDirectory } from '../server/storage.mjs';
 
@@ -12,8 +13,9 @@ const stops = new WeakMap();
 export const stopBeforeRemoval = (t, stop) => { stops.get(t).push(stop); };
 
 /** A private scratch folder, removed after the test. Never the default storage folder. */
-export function scratch(t) {
-  const directory = mkdtempSync('/var/tmp/paseo-rooms-test-');
+export function scratch(t, cabinetStorage = false) {
+  // /var/tmp is writable by other users, so Cabinet cannot run scripts there.
+  const directory = mkdtempSync(path.join(cabinetStorage ? userInfo().homedir : '/var/tmp', 'paseo-rooms-test-'));
   // A test may have several folders.
   if (!stops.has(t)) stops.set(t, []);
   t.after(async () => {

@@ -1,0 +1,28 @@
+{
+  "name": "practice-first-round",
+  "version": "0.1.0",
+  "description": "Six short exercises for working with an AI agent: give it context, agree on the result, ask for proof, say what is wrong. Runs in your chat.",
+  "author": {
+    "name": "8Hats Lab"
+  },
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Practice Coach: First Round",
+    "shortDescription": "Practice working with an AI agent in six short exercises.",
+    "longDescription": "Six short exercises for working with an AI agent: give it context, agree on the result, ask for proof, say what is wrong. Runs in your chat.",
+    "developerName": "8Hats Lab",
+    "category": "Productivity",
+    "defaultPrompt": [
+      "Start the first practice round.",
+      "Give me the exercise about checking evidence."
+    ]
+  },
+  "keywords": [
+    "learning",
+    "practice",
+    "delegation",
+    "ai-agent",
+    "prompting"
+  ]
+}

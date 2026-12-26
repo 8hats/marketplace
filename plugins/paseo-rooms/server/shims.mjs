@@ -1,8 +1,11 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { failure } from './failure.mjs';
+import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
+import { destination } from './incidents.mjs';
+import { checkRuntime } from './programs.mjs';
 import { checkAgentDirectory } from './storage.mjs';
 
 /** The name of the MCP server in an agent's settings. */
@@ -23,6 +26,21 @@ export function installShim(root, source) {
   return filename;
 }
 
+/**
+ * Deletes the shims of other versions, so that a command which an agent kept from one does not run any more. A shim
+ * that is already running goes on. Only for Cabinet: an ordinary shim makes no check that an older one lacks, so there
+ * this would only break the commands that agents still have.
+ */
+export function retireShims(shim, log) {
+  const directory = path.dirname(shim), report = error => log(`could not delete an old shim code=${codeOf(error)}`);
+  let entries = [];
+  try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) { report(error); }
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^shim-[a-f0-9]{64}\.mjs$/.test(entry.name) || entry.name === path.basename(shim)) continue;
+    try { rmSync(path.join(directory, entry.name), { force: true }); } catch (error) { report(error); }
+  }
+}
+
 /** The folder with an agent's token and saved answers, checked. Ask for it again before each use. */
 export function shimDirectory(root, agentId, options) {
   const directory = path.join(root, 'shims', createHash('sha256').update(agentId).digest('hex'));
@@ -30,8 +48,30 @@ export function shimDirectory(root, agentId, options) {
   return directory;
 }
 
-/** The share folder as the connector names it by itself: AC_COWORK_SHARE_DIR, or `cowork-share` in the home folder. */
-export const shareFolder = env => ({ folder: env.AC_COWORK_SHARE_DIR ?? path.join(homedir(), 'cowork-share'), chosen: env.AC_COWORK_SHARE_DIR !== undefined });
+// Only absence permits fallback. A broken link or inaccessible path must face the usual safety checks.
+function present(folder) {
+  try { lstatSync(folder); return true; } catch (error) { return error.code !== 'ENOENT'; }
+}
+
+/**
+ * Resolve the same folder as the connector, using only the daemon's settings. If one of the two default folders is
+ * `registered`, it stays the choice, whichever of them exists now.
+ */
+export function shareFolder(env, { home = homedir(), platform = process.platform, registered } = {}) {
+  if (env.AC_COWORK_SHARE_DIR !== undefined) return { folder: env.AC_COWORK_SHARE_DIR, chosen: true };
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const data = platform === 'win32' ? env.LOCALAPPDATA || paths.join(home, 'AppData', 'Local') : paths.join(home, '.local', 'share');
+  const folder = paths.join(data, 'au-cowork-share'), legacy = paths.join(home, 'cowork-share');
+  const current = { folder, chosen: false, create: true }, old = { folder: legacy, chosen: false };
+  // A link may have taken the place of one of them. Then it is the registered folder only if it leads there.
+  const isRegistered = item => { try { return destination(item.folder) === registered; } catch { return false; } };
+  return (registered && [current, old].find(isRegistered)) ?? (!present(folder) && present(legacy) ? old : current);
+}
+
+/** Where the daemon's settings put saved connections. The agent's shell may have other settings or none. */
+export function storageFolders(env) {
+  return [...(env.AC_COWORK_HOME ? [env.AC_COWORK_HOME] : []), ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'au-cowork-central')] : [])].map(folder => path.resolve(folder));
+}
 
 function readGrant(root, agentId) {
   const directory = shimDirectory(root, agentId);
@@ -41,18 +81,32 @@ function readGrant(root, agentId) {
   } catch { return null; }
 }
 
+// Connecting and waking must be possible with the same tools that an agent open would receive.
+export function checkShim(root, shim, programs) {
+  programs.checkNode();
+  checkRuntime(root);
+  const info = lstatSync(shim);
+  if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) ||
+      path.basename(shim) !== 'shim-' + createHash('sha256').update(readRegularFile(shim)).digest('hex') + '.mjs') {
+    throw failure('unsafe_runtime', 'The Cabinet shim or its interpreter changed. Restart the plugin to check its runtime.');
+  }
+}
+
 /**
  * The MCP server entry for an agent. After a plugin reload Paseo asks for it again and reopens the
  * agent if it differs, so it must stay the same. It names only the token's file, because providers
  * pass it on as process arguments, which other users can read. The token is made once for each agent.
  * The file also names the provider, because the shim believes only Codex about its sandbox, and the only folder
  * whose files an agent may send. It comes from the daemon, so that an agent does not choose it with its own shell.
+ * So do `folders`, which hold saved connections.
  */
-export function shimSettings(root, shim, agentId, provider, share) {
+export function shimSettings(root, shim, agentId, provider, share, programs, folders = []) {
+  if (programs) checkShim(root, shim, programs);
   const filename = path.join(shimDirectory(root, agentId, { create: true }), 'grant.json'), socket = socketFile(root), saved = readGrant(root, agentId);
-  if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen) {
-    writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share })}\n`);
+  if (saved?.socket !== socket || saved.provider !== provider || saved.share?.folder !== share.folder || saved.share.chosen !== share.chosen || saved.share.create !== share.create || JSON.stringify(saved.folders) !== JSON.stringify(folders)) {
+    writeFileAtomically(filename, `${JSON.stringify({ agent_id: agentId, token: saved?.token ?? randomBytes(32).toString('base64url'), socket, provider, share, folders })}\n`);
   }
+  if (programs) return { type: 'stdio', command: programs.node, args: [shim, filename], env: { NODE_OPTIONS: '', NODE_PATH: '', PATH: '/dev/null', ...(programs.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } };
   // In the desktop app Node is part of Electron, which runs a script only when told to.
   return { type: 'stdio', command: process.execPath, args: [shim, filename], env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {} };
 }

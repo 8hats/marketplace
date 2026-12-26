@@ -27,9 +27,12 @@ const waitMs = Number(process.env.PASEO_ROOMS_WAIT_MS ?? 30000);
 const maxLost = 3;
 const protocols = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
+// Replaced only in the Cabinet shim installed by the plugin.
+const cabinet = null;
+const node = cabinet?.node ?? process.execPath;
 const quoted = text => `'${text.replaceAll("'", "'\\''")}'`;
 /** What an agent types in its shell to run this file. In the desktop app Node is part of Electron. */
-const command = (...args) => [...(process.versions.electron ? ['ELECTRON_RUN_AS_NODE=1'] : []), ...[process.execPath, shimFile, grantFile].map(quoted), ...args].join(' ');
+const command = (...args) => [...(process.versions.electron ? ['ELECTRON_RUN_AS_NODE=1'] : []), ...[node, shimFile, grantFile].map(quoted), ...args].join(' ');
 // No angle brackets: Claude Code passes them to the model as `&lt;`, and a shell reads them as redirections.
 const sendCommand = command('send', 'FILE'), saveCommand = command('save', 'WIRE_ID', 'NEW_FILE');
 // Codex shows its model only about the first 250 characters, and the descriptions of tools only when it looks for them.
@@ -48,7 +51,8 @@ function ask(request, signal) {
     let connected = false, cause;
     const socket = net.connect({ path: address, signal }, () => {
       connected = true;
-      socket.write(`${JSON.stringify({ agent_id, token, ...request })}\n`);
+      // The name of this file changes with its content, so it tells the plugin whether this is its current version.
+      socket.write(`${JSON.stringify({ agent_id, token, shim: path.basename(shimFile), ...request })}\n`);
     });
     socket.on('data', chunk => {
       chunks.push(chunk);
@@ -93,11 +97,12 @@ function homeFolders() {
 
 /**
  * The folders with the credentials of room connections: the storage of the plugin, where the socket is, and
- * those where the plugin and the connector keep their connections without settings. No file leaves or enters them here.
+ * those where the plugin and the connector keep their connections without settings or with those of the daemon or of
+ * this shell. No file leaves or enters them here.
  */
 function privateFolders() {
-  const { AC_COWORK_HOME: own, LOCALAPPDATA: local } = process.env;
-  return [path.dirname(readGrant().socket), ...(own ? [own] : []), ...(local ? [path.join(local, 'au-cowork-central')] : []),
+  const { AC_COWORK_HOME: own, LOCALAPPDATA: local } = process.env, { socket, folders = [] } = readGrant();
+  return [path.dirname(socket), ...folders, ...(own ? [own] : []), ...(local ? [path.join(local, 'au-cowork-central')] : []),
     ...homeFolders().flatMap(home => [['.local', 'share', 'paseo-rooms'], ['.local', 'share', 'au-cowork-central'], ['.au-cowork-central'], ['AppData', 'Local', 'au-cowork-central']].map(parts => path.join(home, ...parts)))];
 }
 
@@ -143,13 +148,13 @@ function fileChecks(fs, path, folders) {
    * The share folder, open where the kernel can name it; the caller closes `handle`. A folder so wide that it holds one
    * of `homes` or of `folders` is no choice of files. Throws when it cannot be the share folder.
    */
-  const openShare = ({ folder, chosen }, homes) => {
+  const openShare = ({ folder, chosen, create }, homes) => {
     let handle;
     const need = condition => { if (!condition) throw new Error('Not a share folder'); };
     try {
       need(path.isAbsolute(folder));
       // Only the default folder is made: a mistyped setting must not become a new folder.
-      if (!chosen) try { fs.mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      if (!chosen && create) fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
       const real = fs.realpathSync.native(folder);
       if (process.platform === 'linux') handle = fs.openSync(real, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
       const info = handle === undefined ? fs.lstatSync(real, big) : fs.fstatSync(handle, big);
@@ -209,15 +214,39 @@ function fileChecks(fs, path, folders) {
   return { isPrivate, openShare, reopenShare, read };
 }
 
+const finderHint = process.platform === 'darwin' ? ' In Finder, press Shift-Command-G, paste the folder path and press Return.' : '';
+
 /** The refusal of a share folder that cannot be one. */
 function shareRefused() {
   const { folder, chosen } = readGrant().share ?? {};
-  return refusal('share_folder_refused', `The share folder ${folder} cannot be used, so nothing was sent. ${chosen ? '' : 'It must be a real folder of this user that nobody else can change. '}Tell your person: they can correct it, or set AC_COWORK_SHARE_DIR in the environment of the Paseo daemon to the full path of a folder made only for sharing. It must not contain the home folder or saved connections, or lie inside saved connections.`);
+  return refusal('share_folder_refused', `The share folder ${folder} cannot be used, so nothing was sent. ${chosen ? '' : 'It must be a real folder of this user that nobody else can change. '}Tell your person: they can correct it, or set AC_COWORK_SHARE_DIR in the environment of the Paseo daemon to the full path of a folder made only for sharing. It must not contain the home folder or saved connections, or lie inside saved connections.${finderHint}`);
 }
 
-/** The share folder, the only one whose files are sent, open. Unlike the connector alone, nobody can be asked about another file. */
-function shareFolder(checks) {
-  try { return checks.openShare(readGrant().share, homeFolders()); } catch { throw shareRefused(); }
+// The daemon sees all registrations, including later changes. Never fall back
+// to the ordinary folder list if the Cabinet check is unavailable.
+async function sendPolicy(signal) {
+  const { answer, socket } = await forward({ op: 'check_share' }, signal);
+  socket.end();
+  if (answer.error) throw refusal(answer.error.code, answer.error.message + ' Nothing was sent.');
+  const policy = answer.result, grant = readGrant().share;
+  if (!policy?.share || !Array.isArray(policy.folders) || !policy.folders.length ||
+      policy.share.folder !== grant?.folder || policy.share.chosen !== grant.chosen ||
+      policy.share.create !== grant.create || typeof policy.real !== 'string') throw shareRefused();
+  return policy;
+}
+
+/** Keep the checked share open until the reader finishes. */
+function openForSend(policy) {
+  const folders = privateFolders().concat(policy?.folders ?? []);
+  const checks = fileChecks(fs, path, folders);
+  try {
+    const share = checks.openShare(policy?.share ?? readGrant().share, homeFolders());
+    if (policy && share.real !== policy.real) {
+      closeShare(share);
+      throw shareRefused();
+    }
+    return { folders, checks, share };
+  } catch { throw shareRefused(); }
 }
 const closeShare = ({ handle }) => { if (handle !== undefined) fs.closeSync(handle); };
 
@@ -243,8 +272,8 @@ if (share) try {
 /** Why a file was not read, from `fileChecks` or as an error of the system. `share` is the path of the share folder. */
 function notRead(reason, share) {
   if (reason === 'share_folder_refused') return shareRefused();
-  if (reason === 'file_outside_share_folder') return refusal(reason, `The file is outside the share folder ${share}, so nothing was sent. Ask your person to put the file there if they want it sent. Do not copy it there yourself unless they ask you to, and do not send its content in another way.`);
-  if (reason === 'file_has_other_names') return refusal(reason, `The file is a hard link, so it also has a name elsewhere. Nothing was sent. Your person can put a real copy into the share folder ${share}.`);
+  if (reason === 'file_outside_share_folder') return refusal(reason, `The file is outside the share folder ${share}, so nothing was sent. Ask your person to put the file there if they want it sent. Do not copy it there yourself unless they ask you to, and do not send its content in another way.${finderHint}`);
+  if (reason === 'file_has_other_names') return refusal(reason, `The file is a hard link, so it also has a name elsewhere. Nothing was sent. Your person can put a real copy into the share folder ${share}.${finderHint}`);
   if (reason === 'file_too_large') return refusal(reason, 'The file is larger than 2 MiB, the most that the room takes. Nothing was sent.');
   if (reason === 'not_a_file') return refusal(reason, 'The path is not a regular file. Nothing was sent.');
   if (reason === 'file_path_refused') return refusal(reason, 'The file is in the private storage of the room connections, or its path changed while it was opened. Nothing was sent. Never send or copy files from there.');
@@ -259,6 +288,7 @@ function notRead(reason, share) {
 function ownProvider(launcher) {
   try {
     const parent = realpathSync(`/proc/${process.ppid}/exe`);
+    if (cabinet && (launcher !== parent || !cabinet.codex.includes(parent))) return null;
     return realpathSync(launcher) === parent ? parent : null;
   } catch { return null; }
 }
@@ -270,7 +300,11 @@ function ownProvider(launcher) {
  */
 async function readForAgent({ path: file, ...rest }, meta, signal) {
   if (typeof file !== 'string' || !file || file.includes('\0')) throw refusal('invalid_path', 'Pass the full path of the file.');
-  const instead = `Nothing was sent. Run this in your shell, which reads the file with your own rights: ${command('send', quoted(file), ...(Object.keys(rest).length ? [quoted(JSON.stringify(rest))] : []))} . If you have no shell, pass data_base64 and filename, only for a small file in the share folder ${readGrant().share?.folder}.`;
+  const policy = cabinet ? await sendPolicy(signal) : null;
+  const asData = `pass data_base64 and filename, only for a small file in the share folder ${readGrant().share?.folder}.${finderHint}`;
+  const instead = policy?.no_files ?? (policy?.launcher_error
+    ? `Nothing was sent. The command for your shell cannot be used now either: ${policy.launcher_error} Ask the owner to repair this. Until then, ${asData}`
+    : `Nothing was sent. Run this in your shell, which reads the file with your own rights: ${command('send', quoted(file), ...(Object.keys(rest).length ? [quoted(JSON.stringify(rest))] : []))} . If you have no shell, ${asData}`);
   const state = meta?.[sandboxState], launcher = meta?.[sandboxLauncher]?.codexExecutable;
   if (readGrant().provider !== 'codex' || state === null || typeof state !== 'object' || typeof launcher !== 'string' || !path.isAbsolute(launcher)) {
     throw refusal('path_not_supported', `The room tools open no files for you. ${instead}`);
@@ -278,13 +312,20 @@ async function readForAgent({ path: file, ...rest }, meta, signal) {
   if (!path.isAbsolute(file)) throw refusal('invalid_path', 'Pass the full path of the file.');
   const codex = ownProvider(launcher);
   if (!codex) throw refusal('sandbox_unavailable', `The sandbox program could not be confirmed as your provider. ${instead}`);
+  // The plugin can recheck the installation and local group membership even
+  // when the provider hides account files or the plugin restarted meanwhile.
+  if (cabinet) {
+    const { answer, socket } = await forward({ op: 'check_sandbox', node, codex }, signal);
+    socket.end();
+    if (answer.result?.checked !== true) throw refusal('sandbox_unavailable', (answer.error?.message ?? 'Sandbox check failed.') + ' ' + instead);
+  }
   // The agent may read the environment of the reader in /proc, so it holds nothing but this.
-  const env = Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
+  const env = cabinet ? { PATH: '/dev/null', ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } : Object.fromEntries(['PATH', 'ELECTRON_RUN_AS_NODE'].filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
   // The exit code says little; without a complete answer the file counts as not read.
   // The share folder stays open here until the reader ends, so no other folder can get its identity.
-  const folders = privateFolders(), share = shareFolder(fileChecks(fs, path, folders)), known = { real: share.real, dev: String(share.info.dev), ino: String(share.info.ino) };
+  const { folders, share } = openForSend(policy), known = { real: share.real, dev: String(share.info.dev), ino: String(share.info.ino) };
   const output = await new Promise(resolve => {
-    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', process.execPath, '-e', reader, file, String(maxFileBytes), JSON.stringify(folders), JSON.stringify(known)];
+    const args = ['sandbox', '--sandbox-state-json', JSON.stringify(state), '--', node, '-e', reader, file, String(maxFileBytes), JSON.stringify(folders), JSON.stringify(known)];
     execFile(codex, args, { env, encoding: 'buffer', maxBuffer: maxFileBytes + 1024, timeout: 20000, killSignal: 'SIGKILL', signal }, (_error, stdout) => resolve(stdout ?? Buffer.alloc(0)));
   }).finally(() => closeShare(share));
   signal.throwIfAborted();
@@ -391,7 +432,7 @@ const actions = {
     try { options = JSON.parse(more); } catch { /* Refused below. */ }
     if (!file || rest.length > 0 || options === null || typeof options !== 'object' || Array.isArray(options)) throw usage();
     if (['path', 'data_base64'].some(name => Object.hasOwn(options, name))) throw refusal('invalid_request', 'The file is the first argument. Pass neither path nor data_base64.');
-    const checks = fileChecks(fs, path, privateFolders()), share = shareFolder(checks);
+    const { checks, share } = openForSend(cabinet ? await sendPolicy(new AbortController().signal) : null);
     let read;
     try { read = checks.read(file, maxFileBytes, share); } catch (error) { throw notRead(error.code); } finally { closeShare(share); }
     if (read.error) throw notRead(read.error, share.real);
