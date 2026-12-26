@@ -105,8 +105,8 @@ export class ShimSocket {
         }
         throw error;
       }
-      // Not a refusal: a file that was sent before still gets its saved answer. The shim then gives no advice that needs the launcher.
-      const no_files = this.calls.noFiles();
+      // Not a refusal: a file that was sent before still gets its saved answer. The shim then names no other way that is refused too.
+      const refusal = this.calls.fileRefusal(request.shim), no_files = refusal?.message.replace(`${refusal.code}: `, '');
       let launcher_error;
       if (!no_files) try { this.checkTools?.(); } catch (error) { launcher_error = error.message; }
       this.#end(socket, { result: { ...result, ...(no_files && { no_files }), ...(launcher_error && { launcher_error }) } });

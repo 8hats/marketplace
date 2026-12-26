@@ -95,6 +95,8 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       wakes.opened(request.agentId);
       if (!shim || !request.capabilities?.mcpServers || bindings.connections(request.agentId).length === 0) return request;
       try {
+        // Also remembers a fault that only this opening meets. Without that, nothing gives the agent its tools after the repair.
+        checkTools?.();
         const settings = shimSettings(root, shim, request.agentId, request.provider, share ?? shareFolder(env), programs, storageFolders(env));
         rooms.opened(request.agentId);
         wakes.toolsReady(request.agentId);
@@ -155,7 +157,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       moves.resume();
       const opened = seats.list().length;
       const tools = await listTools(connector);
-      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, checkTools, launcherError, calls: new Calls({ root, seats, bindings, handover, requests, tools, log, fileShim: cabinet ? shim && path.basename(shim) : undefined, launcherError, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, checkTools, launcherError, calls: new Calls({ root, seats, bindings, handover, requests, tools, log, fileShim: cabinet ? shim && path.basename(shim) : undefined, launcherError, checkTools, onRead: agentId => wakes.read(agentId), ...callOptions }) });
       await socket.listen();
       log(`started, saved seats: ${opened}`);
     }).catch(error => {

@@ -173,12 +173,16 @@ export class Moves {
     } finally { await store.release(connectionId).catch(error => this.#report(agentId, connectionId, 'could not release its lease', error)); }
   }
 
-  /** The record that an earlier attempt of this move saved for the new agent, or null. */
+  /**
+   * The record that an earlier attempt of this move saved for the new agent, or null if it is absent or damaged. Any
+   * other failure to read it passes and must be tried again: it may hold the only credential that the room still accepts.
+   */
   #prepared({ id, to, connectionId }) {
     const directory = seatDirectory(this.root, to);
     checkAgentDirectory(directory, { create: true });
+    const bytes = readRegularFile(path.join(directory, `${connectionId}.json`));
     let saved = null;
-    try { saved = JSON.parse(readRegularFile(path.join(directory, `${connectionId}.json`))); } catch { /* None, or damaged. */ }
+    try { saved = JSON.parse(bytes); } catch { /* Damaged. */ }
     return saved?.move_id === id ? saved : null;
   }
 
