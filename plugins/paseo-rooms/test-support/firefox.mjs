@@ -16,6 +16,11 @@ function family(pid) {
 export class Firefox {
   #next = 0;
   #open = new Map();
+  /** Why no further answer can come, once the connection has ended. */
+  closed;
+  /** The beginning of the last message from Firefox, and the end of what it wrote to stderr: they show why a connection ended. */
+  last = '';
+  stderr = '';
   /** Errors and messages that pages wrote to the console. */
   logs = [];
 
@@ -33,12 +38,19 @@ export class Firefox {
     const url = await new Promise((resolve, reject) => {
       let text = '';
       const timer = setTimeout(() => reject(new Error(`Firefox did not start: ${text}`)), 60000);
-      self.child.stderr.on('data', chunk => { text += chunk; const found = /WebDriver BiDi listening on (ws:\/\/\S+)/.exec(text); if (found) { clearTimeout(timer); resolve(found[1]); } });
+      self.child.stderr.on('data', chunk => { text += chunk; self.stderr = `${self.stderr}${chunk}`.slice(-2000); const found = /WebDriver BiDi listening on (ws:\/\/\S+)/.exec(text); if (found) { clearTimeout(timer); resolve(found[1]); } });
       self.child.once('error', reject);
     });
     self.socket = new WebSocket(`${url}/session`);
     await new Promise((resolve, reject) => { self.socket.onopen = resolve; self.socket.onerror = () => reject(new Error('No connection to Firefox')); });
+    self.socket.onerror = ({ message }) => { self.closed ??= `The connection to Firefox failed: ${message}`; };
+    self.socket.onclose = ({ code, reason }) => {
+      self.closed = `${self.closed ?? 'Firefox closed the connection'} (${code}${reason && ` ${reason}`})`;
+      for (const { method, reject } of self.#open.values()) reject(new Error(`${self.closed}, no answer to ${method}`));
+      self.#open.clear();
+    };
     self.socket.onmessage = ({ data }) => {
+      self.last = `${data.length} characters: ${data.slice(0, 300)}`;
       const { id, type, result, error, message, method, params } = JSON.parse(data), waiting = self.#open.get(id);
       if (method === 'log.entryAdded') self.logs.push(`${params.level}: ${params.text}`);
       if (!waiting) return;
@@ -51,11 +63,14 @@ export class Firefox {
     return self;
   }
 
+  /** Never waits without an end: a closed connection or a minute without an answer is an error that names the method. */
   send(method, params) {
+    if (this.closed) return Promise.reject(new Error(`${this.closed}, ${method} not sent`));
     const id = ++this.#next, answer = Promise.withResolvers();
-    this.#open.set(id, answer);
+    const timer = setTimeout(() => { this.#open.delete(id); answer.reject(new Error(`Firefox did not answer ${method} within a minute`)); }, 60000);
+    this.#open.set(id, { method, ...answer });
     this.socket.send(JSON.stringify({ id, method, params }));
-    return answer.promise;
+    return answer.promise.finally(() => clearTimeout(timer));
   }
   get processes() { return family(this.child.pid).length; }
   open(url) { return this.send('browsingContext.navigate', { context: this.tab, url, wait: 'complete' }); }
@@ -88,7 +103,7 @@ export class Firefox {
 
   async stop() {
     await this.send('browser.close', {}).catch(() => {});
-    const timer = setTimeout(() => this.child.kill('SIGKILL'), 10000);
+    const timer = setTimeout(() => this.child.kill('SIGKILL'), this.closed ? 0 : 10000);
     await this.ended;
     clearTimeout(timer);
     rmSync(this.profile, { recursive: true, force: true });

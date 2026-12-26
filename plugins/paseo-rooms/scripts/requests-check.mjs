@@ -185,7 +185,7 @@ try {
   evidence.result = 'fail';
   evidence.error = String(error?.stack ?? error);
   if (firefox && out) await firefox.picture(path.join(out, 'failure.png')).catch(() => {});
-  if (firefox) Object.assign(evidence, { page: await firefox.run('({ address: location.href, text: document.body.innerText.slice(0, 3000) })').catch(String), frames: (await firefox.frames().catch(() => [])).length, console: firefox.logs.slice(0, 40) });
+  if (firefox) Object.assign(evidence, { page: await firefox.run('({ address: location.href, text: document.body.innerText.slice(0, 3000) })').catch(String), frames: (await firefox.frames().catch(() => [])).length, console: firefox.logs.slice(0, 40), firefox: { closed: firefox.closed ?? null, last: firefox.last, stderr: firefox.stderr } });
   evidence.events = events().slice(-30);
   evidence.log = await pluginLog();
   process.exitCode = 1;
