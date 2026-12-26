@@ -1284,7 +1284,7 @@
           "aliases": [],
           "context_window": null,
           "id": "gpt-6.2-astra",
-          "labeller_model": false,
+          "labeller_model": true,
           "output_limit": null,
           "pricing": {
             "cache_read": 0.4,
@@ -1292,6 +1292,15 @@
             "input": 8.0,
             "output": 40.0
           },
+          "wire_exact": false
+        },
+        {
+          "aliases": [],
+          "context_window": null,
+          "id": "gpt-6.3-astra",
+          "labeller_model": true,
+          "output_limit": null,
+          "pricing": null,
           "wire_exact": false
         }
       ],
@@ -1443,7 +1452,9 @@
       "gpt-6",
       "gpt-6-astra",
       "gpt-6.1-sol",
+      "gpt-6.2-astra",
       "gpt-6.2-sol",
+      "gpt-6.3-astra",
       "k3.1-pro",
       "k3.1-pro-highspeed",
       "kimi-for-coding",
