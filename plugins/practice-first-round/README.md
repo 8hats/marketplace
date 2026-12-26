@@ -28,6 +28,8 @@ Open Terminal on Mac or Linux, or PowerShell on Windows. Copy the line for the p
 claude plugin install practice-first-round --marketplace 8hats/marketplace
 ```
 
+If the command fails, install or update Claude Code so you can run `claude` in your terminal, then try again.
+
 **Codex**
 
 Run the two lines one at a time. If you already added the 8Hats marketplace, use just the second line.

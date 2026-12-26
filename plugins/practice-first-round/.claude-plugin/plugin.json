@@ -1,6 +1,6 @@
 {
   "name": "practice-first-round",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Six short exercises for working with an AI agent: give it context, agree on the result, ask for proof, say what is wrong. Runs in your chat.",
   "author": {
     "name": "8Hats Lab"
