@@ -57,7 +57,9 @@ test('what a person closed in the list of requests moves with the seat', async t
   const { root, room, move } = await connected(t), id = room.post('postMessage', 'Could you look?');
   assert.equal((await runRooms(root, ['close', from, `${id}/1`, '--by', 'Kim'])).code, 0);
   assert.equal((await move()).code, 0);
-  const { agent_id, rows } = JSON.parse((await runRooms(root, ['requests', to])).stdout);
+  // A move ends a moment before the connection is open for the new agent. Until then the command says that it is not open.
+  const { stdout } = await until(async () => { const answer = await runRooms(root, ['requests', to]); return answer.code === 0 && answer; }, 'the open connection of the new agent');
+  const { agent_id, rows } = JSON.parse(stdout);
   assert.deepEqual([agent_id, rows.map(row => [row.id, row.state, row.by.name])], [to, [[`${id}/1`, 'closed', 'Kim']]]);
 });
 
