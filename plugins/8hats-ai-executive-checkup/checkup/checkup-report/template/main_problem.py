@@ -13,9 +13,29 @@ def often(n, total):
     return n >= PATTERN and 4 * n >= total
 
 
+def label_state(check, drift):
+    """How far the labels of a run can be trusted. The same rule as activity_projection.label_state in the Checkup package
+    and labelState in the Cabinet's main-problem.ts."""
+    check = check if isinstance(check, dict) else {}
+    if check.get('passed') is True:
+        return 'less_certain' if drift else 'checked'
+    of, labelled, agreed = (check.get(k) for k in ('control_messages', 'labelled', 'agreed'))
+    counts = all(type(n) is int and n >= 0 for n in (of, labelled, agreed))
+    return 'less_certain' if counts and of and labelled == of and 2 * agreed >= of else 'unusable'
+
+
+def unusable_labels(a):
+    """The caller names the state, or gives the check itself. Without either the labels are taken as checked by the caller."""
+    return a.get('label_state') == 'unusable' or 'labelling_check' in a and label_state(a['labelling_check'], None) == 'unusable'
+
+
 def partly_read(a):
-    """Counts of tasks and requests may be wrong wherever the history, the activity, the jobs or the tasks were read in part."""
+    """Counts of tasks and requests may be wrong wherever the history, the activity, the jobs or the tasks were read in part,
+    or only a sample of the messages got labels (ADV-24)."""
     v, tasks = a.get('agent_activity_v2') or {}, a.get('all_tasks_v1') or {}
+    read, eligible = a.get('read'), a.get('eligible')
+    if a.get('labelled_in_part') is True or read is not None and eligible is not None and read < eligible and not a.get('ex'):
+        return True
     return bool(a.get('partial')) or 'partial' in (v.get('activity_coverage'), v.get('jobs_coverage'), tasks.get('coverage'))
 
 
@@ -104,4 +124,6 @@ def nothing_found(a):
 
 
 def main_problem(a):
+    if unusable_labels(a):
+        return problem('unknown')
     return task_problem(a) or proof_problem(a, PATTERN) or stops_problem(a) or proof_problem(a, 1) or nothing_found(a)

@@ -17,6 +17,8 @@ FOUNDER = dict(name='8Hats Lab founder', period='Dec 4–17, 2026', peak=41, hou
 PEAK_PARTIAL = 'Partial history. The measured peak may differ.'
 JOBS_PARTIAL = 'Partial coverage. Additional evidence may change this count.'
 TASKS_PARTIAL = 'Partial coverage. Counted in the part of your history we could read and link.'
+# Counts that depend on a missing or failed label check (CHECKUP-ADVICE-02), in the Cabinet's words.
+WITHHELD_COUNTS = 'We could not verify how AI classified the messages.'
 LESS_CERTAIN = 'Less certain than usual: AI sorted some of our test messages differently than expected.'
 NOT_MEASURED = 'Not measured'
 MAKER_NAMES = ('Anthropic', 'OpenAI', 'Google', 'Moonshot AI')
@@ -60,7 +62,7 @@ def period(window):
 def read_in_part(a):
     """The one answer to «was the history read in part?» for the headline, the page, the chat, the advice and the reminder."""
     own = a.get('short_page_v1')
-    sampled = own is None and a.get('read') is not None and a['read'] < a['eligible']
+    sampled = a.get('read') is not None and a['read'] < a['eligible'] and (own is None or not a.get('ex'))
     return bool(((own or {}).get('limits') or {}).get('part')) or partly_read(a) or sampled
 
 
@@ -95,10 +97,12 @@ def facts(a, upload=None):
         out['done_evidence'] = source['short_page_v1']['done_evidence']
     # More messages than one run labels: the counts come from a sample. A complete task block does not say so, it covers fewer
     # tools. The choice of the problem stays the Cabinet's.
-    sampled = a.get('read') is not None and a['read'] < a['eligible'] and not a.get('ex')
-    out['partial'] = read_in_part(a) or read_in_part(source) or sampled
+    out['partial'] = read_in_part(a) or read_in_part(source)
     out['limits'] = dict(part=out['partial'], labels=bool((out.get('limits') or {}).get('labels')))
     out['advice'] = advice_for(advice_figures(source))
+    out['withheld'] = bool((source.get('short_page_v1') or {}).get('counts_withheld'))
+    if out['withheld']:                   # the check is the reason there is no problem to name, not the amount of history
+        out['advice']['say'] = f'{WITHHELD_COUNTS} So this is one thing to try.'
     if out['limits']['labels']:
         out['advice']['check'] = None
     out['own'] = own_rewrites(a, out.get('rework'), out['partial'])
@@ -398,8 +402,10 @@ def check_line(advice, partial=False):
     return f'How you’ll know it works: run Checkup again in {REPEAT_DAYS} days. {check}'
 
 
-def evidence_note(ev, partial):
+def evidence_note(ev, partial, withheld=False):
     """The reading of «done» messages where the first screen speaks of something else and no question card holds it."""
+    if ev is None and withheld:
+        return WITHHELD_COUNTS
     if ev is None:
         return 'This time we could not count how many “done” messages had evidence of a check.'
     m = ev['messages']
@@ -459,7 +465,7 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html):
         body += '<p class="say">Without completion reports there was no evidence to check.</p>'
     else:
         # A run without a chat of the person says why, right under the headline.
-        body += f'<div class="say" style="font-weight:400">{status_html}</div>' if status_html else f'<p class="say">{evidence_note(ev, fx["partial"])}</p>'
+        body += f'<div class="say" style="font-weight:400">{status_html}</div>' if status_html else f'<p class="say">{evidence_note(ev, fx["partial"], fx["withheld"])}</p>'
         status_html = ''
     asks = a['href'] == '#detail-prompt'
     compare = f'ave today’s result to compare in {REPEAT_DAYS} days.'
@@ -548,7 +554,7 @@ def comparison(a, case, fx, rs, share):
     heading = 'How do you compare?' if can else 'What we measured'
     say = f'<p class="big mt8">{" ".join(sentences)}</p>' if sentences else ''
     ev = fx['done_evidence']           # with messages lacking evidence it has its own question card (locks)
-    evidence = f'<p class="mt16" data-evidence>{evidence_note(ev, fx["partial"])}</p>' if case == 'problem' and not (ev and ev['without_evidence']) else ''
+    evidence = f'<p class="mt16" data-evidence>{evidence_note(ev, fx["partial"], fx["withheld"])}</p>' if case == 'problem' and not (ev and ev['without_evidence']) else ''
     return (f'<section class="sec w" id="compare-you" aria-labelledby="compare-h"><h2 id="compare-h">{heading}</h2>{say}'
             f'<div class="three mt16">{"".join(cards)}</div>{takeover}{evidence}{tail}</section>')
 

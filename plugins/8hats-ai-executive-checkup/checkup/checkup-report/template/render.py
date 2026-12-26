@@ -554,7 +554,7 @@ WORDS=[('AI chat','One recorded AI session. It counts once per minute with an AI
  ('No evidence','The record does not show how the result was checked. The work may still be correct.'),
  ('Task group','Related requests that belong to one piece of work. AI sorts them, so a label can miss context.'),
  ('Business work','Everything except engineering, including work with no clear category. Mixed work is counted on its own.'),
- ('Change or takeover','You asked AI to change a result, or finished the work yourself. It can be a new idea, not a fault.'),
+ ('Change or takeover','You asked AI to change a result, or took the work over yourself. It can be a new idea, not a fault.'),
  ('Tool attempt','One try by AI to use a tool, such as opening a file or running a command. It may not succeed.')]
 def covers(a):
     nm='<span class="na">Not measured</span>';R=[]

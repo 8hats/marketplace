@@ -319,7 +319,8 @@ def _on_page(pkg):
 
 
 def _limits(pkg):
-    """What restricts the counted answer: a part of the history that was not read, labels that missed the check. None when the
+    """What restricts the counted answer: a part of the history that was not read or only a sample of the messages that got
+    labels, labels that missed the check. None when the
     labels are unusable, so there is no answer to restrict. Expects the package of _on_page."""
     from activity_projection import label_state
     labels = label_state(pkg.get('labelling_check'), pkg.get('drift'))
@@ -327,8 +328,17 @@ def _limits(pkg):
         return None
     block = _current_activity(pkg).get('agent_activity_v2') or {}
     # «Unavailable» or no block at all means not measured, which is not the same as read in part (the Cabinet's countedInPart).
-    return {'part': bool(history_partial(pkg) or 'partial' in (block.get('activity_coverage'), block.get('jobs_coverage'))),
+    sampling = _get(pkg, 'benchmark_daily', 'sampling') or {}
+    read, eligible = sampling.get('labelled_n'), sampling.get('eligible_n')
+    sampled = _whole(read, eligible) and read < eligible                    # the Cabinet's labelledInPart
+    return {'part': bool(history_partial(pkg) or sampled or 'partial' in (block.get('activity_coverage'), block.get('jobs_coverage'))),
             'labels': labels == 'less_certain'}
+
+
+def _nothing_to_label(pkg):
+    """A run without AI messages: no chat at all, or an empty control batch and no task (the Cabinet's nothingToLabel)."""
+    return (_get(pkg, 'counts', 'sessions') == 0 or _get(pkg, 'labelling_check', 'control_messages') == 0
+            and _get(pkg, 'domain_slices', 'all', 'tasks') == 0)
 
 
 def _current_activity(pkg):
@@ -510,7 +520,9 @@ def short_figures(pkg, *, example=False):
     ia, _ = v2.activity_blocks(pkg)
     return {'window_dates': _window_dates(pkg), 'done_evidence': _done_evidence(pkg, example), 'limits': None if example else _limits(pkg),
             'stepped_in': _stepped_in(pkg, ia), 'requests': _requests(ia) if example or _limits(pkg) else None, 'providers': _provider_time(pkg),
-            'rework': _rework(pkg), 'unconfirmed_origin': _unconfirmed_origin(pkg), 'task_kinds': _task_kinds(pkg)}
+            'rework': _rework(pkg), 'unconfirmed_origin': _unconfirmed_origin(pkg), 'task_kinds': _task_kinds(pkg),
+            # The check failed or is missing and there was something to classify: only then is it the reason for a missing count.
+            'counts_withheld': not example and _limits(pkg) is None and not _nothing_to_label(pkg)}
 
 
 def _task_kinds(pkg):
@@ -678,7 +690,7 @@ def _provider_time(pkg):
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
 KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
-KIT_SHA = 'fb9ef4cdb15c47e4c830e66197525471d77450c1'
+KIT_SHA = '01f55ec48edf315631510c2a24f5edac82cb86dd'
 
 
 REPORTS_URL = 'https://app.8hats.ai/dashboard/diagnostics'          # the plain Reports address
