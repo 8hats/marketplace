@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { fakeCodex } from '../test-support/codex.mjs';
 import { allPoll, setup, shimSettings, start } from '../test-support/plugin.mjs';
 import { ShimClient } from '../test-support/shim.mjs';
-import { stopBeforeRemoval } from '../test-support/storage.mjs';
+import { readRecord, stopBeforeRemoval } from '../test-support/storage.mjs';
 
 // Walk the actual tools/list response. For tools that require several fields,
 // exercise the required set too, so no tool can disappear behind that condition.
@@ -39,7 +39,7 @@ test('every advertised tool accepts each argument allowed on its own', async t =
   const provider = fakeCodex(work, share), shim = new ShimClient(provider.start(settings));
   stopBeforeRemoval(t, () => shim.close());
   await shim.open();
-  const message = room.post(), file = 'file-id';
+  const message = room.post(), file = 'file-id', own = room.post('postMessage', 'Hello too', { author: { id: readRecord(root, 'agent-a', ids['agent-a']).agent_id, kind: 'agent' } });
   room.files.push({ id: file, name: 'file.txt', bytes: Buffer.from('ok'), agent: 'agent-b', mime: 'text/plain' });
   await allPoll(room, ['agent-a']);
   const hash = 'a'.repeat(64), ref = { kind: 'message', id: message };
@@ -63,6 +63,7 @@ test('every advertised tool accepts each argument allowed on its own', async t =
     ac_messages: { after_wire_id: message, since: '2026-01-01', wire_ids: [message], limit: 1 },
     ac_files: { wire_ids: [file], open_wire_id: file, limit: 1 },
     ac_send_file: { path: report },
+    room_requests_record: { message, requests: [{ kind: 'request', line: 'Say hello', quote: 'Hello' }], answers: [{ message, part: 1, reply: own }] },
   };
   const tools = await shim.tools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), Object.keys(examples).sort());

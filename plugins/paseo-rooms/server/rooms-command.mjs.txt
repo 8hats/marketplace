@@ -13,6 +13,11 @@ const usage = `Usage:
   rooms status [<agent>]
   rooms move <agent> <new agent>                      gives its connection and unread messages to another agent
   rooms disconnect <agent>
+  rooms requests <agent>                              what is open in its room, as JSON; changes nothing
+  rooms close <agent> <row> --by <your name>          takes one row off the list; <row> is its id there
+  rooms reopen <agent> <row> --by <your name>
+
+"rooms close" and "rooms reopen" are saved on this computer only. Nothing is sent to the room.
 
 "rooms move" needs a room service that can move connections. Until yours can, it answers move_not_supported and
 changes nothing: the old agent keeps its connection and its messages.
@@ -85,18 +90,24 @@ function ask(request) {
     socket.on('data', chunk => chunks.push(chunk)).on('error', () => {}).on('close', () => {
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch {
         reject(new Problem(connected
-          ? `The plugin stopped before it answered.${request.command === 'status' ? '' : ' Check "rooms status" before you try again.'}${request.command === 'connect' ? ' If the agent is not listed there, the link may still be used up.' : ''}`
+          ? `The plugin stopped before it answered.${['status', 'requests'].includes(request.command) ? '' : ['close', 'reopen'].includes(request.command) ? ' Look at "rooms requests" before you try again.' : ' Check "rooms status" before you try again.'}${request.command === 'connect' ? ' If the agent is not listed there, the link may still be used up.' : ''}`
           : 'The Paseo Rooms plugin is not running. Nothing was done. Check "paseo plugin ls".'));
       }
     });
   });
 }
 
+const marked = ({ row, state, by, at, changed }) => `${row} is ${state}${changed ? '' : ' already'}${by ? `, by ${plain(by.name)} at ${at}` : ''}. Nothing was sent to the room.`;
+
 function print(command, result) {
   const lines = {
     connect: () => [`Agent ${result.agent_id} is connected to the room "${plain(result.room_name)}" as "${plain(result.name)}".`, tools[result.tools]],
     disconnect: () => [`Agent ${result.agent_id} is disconnected from the room "${plain(result.room_name)}". The room still lists it as a member; remove it there if needed.`],
     move: () => [`Agent ${result.to} now has the connection of agent ${result.agent_id} to the room "${plain(result.room_name)}", with everything unread. The old agent has no access any more.`, tools[result.tools]],
+    // As ASCII: room text may hold characters that control a terminal, and every JSON reader restores them.
+    requests: () => [JSON.stringify(result, null, 2).replace(/[\u007f-\uffff]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)],
+    close: () => [marked(result)],
+    reopen: () => [marked(result)],
     status: () => (result.agents.length === 0 ? ['No agent is connected to a room.'] : result.agents.flatMap(agent => [
       `${agent.agent_id}  "${plain(agent.room_name)}"  ${agent.move ? moving(agent.move) : states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
       ...(agent.tools ? [`  ${tools[agent.tools]}`] : []),
@@ -109,13 +120,13 @@ function print(command, result) {
 try {
   let parsed;
   // The parser's own message would repeat an argument, which may be a link.
-  try { parsed = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }); } catch { throw new Problem(usage); }
+  try { parsed = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, by: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }); } catch { throw new Problem(usage); }
   const { values, positionals: [command, agent, ...rest] } = parsed;
   if (values.help) console.log(usage);
   else {
-    const complete = { connect: agent !== undefined, status: true, move: rest.length === 1, disconnect: agent !== undefined };
-    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > (command === 'move' ? 1 : 0) || (values.name !== undefined && command !== 'connect')) throw new Problem(usage);
-    const { result, error } = await ask({ command, agent, ...(command === 'move' ? { to: rest[0] } : {}), ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });
+    const complete = { connect: agent !== undefined, status: true, move: rest.length === 1, disconnect: agent !== undefined, requests: agent !== undefined, close: rest.length === 1, reopen: rest.length === 1 }, isMark = ['close', 'reopen'].includes(command);
+    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > (command === 'move' || isMark ? 1 : 0) || (values.name !== undefined && command !== 'connect') || (values.by !== undefined) !== isMark) throw new Problem(usage);
+    const { result, error } = await ask({ command, agent, ...(command === 'move' ? { to: rest[0] } : {}), ...(isMark ? { row: rest[0], name: values.by } : {}), ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });
     if (error) throw new Problem(`${error.code}: ${plain(error.message)}`);
     if (result.unfinished) throw new Problem(`The move of agent ${result.agent_id} to agent ${result.to} has not ended yet${result.error ? ` (${result.error})` : ''}. The plugin goes on with it by itself, also after a restart. Until then neither agent receives messages from the room "${plain(result.room_name)}"; none is lost. "rooms status" shows how far it is. To end the connection instead, run "rooms disconnect ${result.agent_id}"; that needs a new invitation link afterwards.`);
     print(command, result);

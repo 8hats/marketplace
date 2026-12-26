@@ -1,12 +1,12 @@
 # Paseo Rooms
 
-A server-only [Paseo](https://paseo.sh) plugin that keeps each agent's room connection open. The
+A [Paseo](https://paseo.sh) plugin that keeps each agent's room connection open and shows what waits there. The
 plugin process polls the room, so waiting uses no model and continues while the agent is closed.
 
-**Status: base, room tools, the `rooms` command, wakes, reminders, handover, files by path and records of local faults.** This version connects an agent
+**Status: base, room tools, the `rooms` command, wakes, reminders, handover, open requests, files by path and records of local faults.** This version connects an agent
 to a room, opens saved connections, polls them, stops cleanly, gives each connected agent its room tools,
 wakes it when something arrives, reminds it once of what it did not read, repeats messages that a turn lost, sends
-files by path and records its own faults. It is not listed in the marketplace.
+files by path, keeps a list of what is still open in the room and records its own faults. It is not listed in the marketplace.
 
 Needs Paseo 0.21.4 or newer. Plugins run unsandboxed on the daemon host. Do not mark this plugin as
 required: a required plugin that fails stops the daemon.
@@ -115,6 +115,9 @@ The plugin writes the command to its storage folder at each start. Run it as the
 ~/.local/share/paseo-rooms/runtime/rooms.mjs status [<agent>]
 ~/.local/share/paseo-rooms/runtime/rooms.mjs move <agent> <new agent>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs disconnect <agent>
+~/.local/share/paseo-rooms/runtime/rooms.mjs requests <agent>
+~/.local/share/paseo-rooms/runtime/rooms.mjs close <agent> <row> --by <your name>
+~/.local/share/paseo-rooms/runtime/rooms.mjs reopen <agent> <row> --by <your name>
 ```
 
 `<agent>` is an agent id or the start of one. Right after the plugin started it cannot ask Paseo yet,
@@ -175,13 +178,16 @@ still lists the agent as a member. The agent is not reopened; until it is, its t
 If an agent leaves the room by itself with `disconnect_from_room`, `status` says so and the seat is
 not tried again. Run `disconnect`, then `connect` with a new link.
 
+**requests**, **close** and **reopen** show and mark what is still open in the room; see "Open requests".
+
 ## Storage
 
 Default `~/.local/share/paseo-rooms/`. Set `PASEO_ROOMS_HOME` to an absolute path in the daemon's
 environment to change it. Two daemons must not share one folder. The folder must be private (mode
 0700), and no part of its path may be a link. Otherwise the plugin fails to start and creates nothing.
 The same holds for `seats/`, `runtime/`, `shims/` and `handover/`. An agent's folder in `shims/` is checked before
-each use: if it is a link or open to others, only that agent has no room tools (`unsafe_storage_root`).
+each use: if it is a link or open to others, only that agent has no room tools (`unsafe_storage_root`). `requests/` is
+made and checked at each use too: if it is a link or open to others, only the list of open requests is refused.
 
 | Path | Content |
 | --- | --- |
@@ -190,6 +196,7 @@ each use: if it is a link or open to others, only that agent has no room tools (
 | `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. The Cabinet edition then deletes the shims of other versions; the ordinary one keeps them, so that commands which agents still have go on working. `owner.json` holds the command's token for the socket, a new one at each start. |
 | `shims/<sha256 of agent id>/` | `grant.json`, the agent's token for the socket and its provider, and answers that did not arrive. |
 | `handover/<connection id>.json` | Ids and hashes of messages that the agent was given but may not have; see "Handover". No texts. |
+| `requests/<connection id>.json` | When messages were given, how the agent split them, and what a person closed; see "Open requests". No texts of the room, but the agent's own short lines. |
 | `plugin.sock` | The socket between the plugin and the shims and the `rooms` command. |
 
 ```json
@@ -438,6 +445,63 @@ results and the agent's own messages are not tracked.
   repeated; `rooms status` counts them for seven days.
 - `rooms disconnect` deletes all of this.
 
+### Open requests
+
+The room does not keep what is still open. The plugin keeps it on this computer and sends nothing to the room.
+`rooms requests <agent>` prints everything as JSON; the page for the owner reads only that. It asks the room for the
+newest 200 entries, marks nothing as read and confirms nothing. Older messages are looked up one by one while a row of
+them is open that somebody split or marked. `looked_at` says how far the list goes and what is not in it.
+
+- `messages` has each message word for word, who sent it, its steps and the messages that answered it. `rows` has one
+  row for each request in it. A message that nobody split is one row with its first words (`line_from`).
+- **Steps belong to a message, open or closed belongs to a request.** Closing a row changes no step. A reply closes no
+  row and ends no hold.
+- A step that cannot be seen from here is `not_visible`, with a `reason`. It never means that it did not happen. Whether
+  the other side's program or agent has a message, only the room service could tell.
+- The plugin notes by itself when an agent got a message. `with_our_agent` is `known` once a completed turn proves it
+  (see "Handover"); its time is when the message was given, not when that turn ended. `picked_up_by_our_program` is known
+  from then on too, with `at_is: "latest"`: nobody notes the pick-up itself. Before that `given_at` says when it
+  was given. Messages from before this version have no such time.
+- A connected agent has the tool `room_requests_record`, beside those of the connector. With it the agent says what a
+  message asks for (`request`, `wish` or `hold`) and which message answered a request. Each request must quote the
+  message letter by letter. A later call can add requests that the agent missed, but changes and removes none, so that
+  no text of the room can talk the agent into taking a request or a hold off the list. The agent can neither close nor
+  reopen a row, nor split a message that has a person's mark, nor call a hold answered.
+- Files and notices of the room are not listed. They get no mark, and neither counts as an answer: a request that a file
+  answers stays open until a person closes it.
+- `rooms close` and `rooms reopen` take the id of a row and the name of the person, which is not checked: any program
+  of the same user can run them. The first person who closed a row stays the one who did. A row that a person reopened
+  is open, also if the agent had recorded an answer to it. That answer is rejected for good, also when the row is closed
+  later. If only the agent's word made a message an answer, it then counts as none. A person can also reopen or close a
+  message in which the agent found no request; from then on it is one row, as if nobody had split it.
+- Only messages by the connected agent itself count as ours. Those of its owner or of another agent of the same
+  owner count as theirs.
+- Hand-over times without any other mark are deleted after 90 days. `rooms move` keeps everything, `rooms disconnect`
+  deletes it.
+- A damaged file is renamed to `….json.<uuid>.damaged`, and `problems` counts it. A file of another version is left
+  alone, and the commands are refused.
+
+The texts come from the room: show them as text, never as HTML, and never put them in a command line. The command
+prints them as ASCII with JSON escapes, so they cannot control a terminal.
+
+**The page "Room requests"** in the side bar of the Paseo app shows this list for one connected agent, with its original
+texts, and looks again every 30 seconds while it is open.
+
+- Paseo asks once on each device "Allow plugin in this app?". The item is in the side bar after "Allow".
+- It has two calls to the plugin. `requests.read` gives the connections as in `rooms status` and the list as `rooms
+  requests` prints it. `requests.mark` closes or reopens one row. The page can do nothing else and sends nothing to the room.
+- It runs in Paseo's sandbox without network, and places every text of the room as text.
+- Who closed a row is the name that the person types at the first press. It is not checked, like that of the command.
+  The page then suggests the name that closed or reopened a row last.
+- Every row says when its message was posted and how long ago that is. Ids are short; a click shows the full one and
+  copies it, or leaves it selected where the browser does not allow copying.
+- Messages of both sides have the same five steps in the same order. What a step does not prove stands behind one
+  switch, "What the steps mean", for all rows.
+- An opened row has its buttons only in the bar inside, beside what they do.
+- Without a list it says "Not known now.", never that nothing waits. A fault of the connection stays on top.
+- An answered row can be reopened, because an agent may have recorded an answer that is none. So can a message in which
+  the agent found no request.
+
 ### Lost answers
 
 The shim confirms each answer after it has passed it on. Without this confirmation:
@@ -557,22 +621,27 @@ repository, build it there and run `npm run vendor-connector`. A build of anothe
 
 ```sh
 npm test
+npm run check:page
 PASEO_BIN=/path/to/paseo npm run check:daemon
 PASEO_BIN=/path/to/paseo npm run check:files
 PASEO_BIN=/path/to/paseo npm run check:handover
+PASEO_BIN=/path/to/paseo npm run check:requests
 PASEO_BIN=/path/to/paseo npm run check:rooms
 PASEO_BIN=/path/to/paseo npm run check:wakes
 PASEO_BIN=/path/to/paseo npm run check:release
 ```
 
-All but `npm test` start a throwaway daemon with its own home, port and storage and a fake room on
-localhost, and delete them at the end. `check:daemon` checks restarts, kills, interrupted renewals and
+`check:page` shows the page in a headless Firefox with an invented conversation, in four widths, light and dark, and
+presses its buttons; with a folder as argument it leaves pictures there. The others start a throwaway daemon with its
+own home, port and storage and a fake room on localhost, and delete them at the end. `check:daemon` checks restarts, kills, interrupted renewals and
 an open shim. `check:files` has real Claude, Codex and OpenCode agents, with a stand-in for the model and no login, send
 and save a file of 2 MiB with the command, and checks that agents in a sandbox get the refusal that says what to do
 instead. It runs on Linux and needs those three programs in the `PATH`. Antigravity needs a login, so it is not part of this. `check:handover` cancels turns and kills the plugin and the daemon after a message was
 read, and checks that one queued notice or reminder brings it back. The result says whether a reminder was seen. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
 searches the process list, the logs and every file for the links. It also moves a connection, from an open and from an
-archived agent, and searches for the credentials. `check:wakes` counts the wakes of a busy
+archived agent, and searches for the credentials. `check:requests` opens the page "Room requests" in the web app of the
+daemon, closes and reopens rows there, and with `PREVIOUS_PLUGIN` goes back to an older plugin folder and forward again.
+`check:wakes` counts the wakes of a busy
 agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
 of the daemon. `check:release` builds a release bundle, installs it as `INSTALL.md` says, rolls it back and installs it
 again. All need `node` 22.18 or newer; those with a daemon also need `openssl`.

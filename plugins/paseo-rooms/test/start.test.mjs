@@ -76,10 +76,11 @@ test('messages that no turn proved are repeated only after the starting point', 
 });
 
 test('an old notice that the connector drops meanwhile is not counted twice', async t => {
-  const { room, shim, staged } = await open(t, { unread: 5 });
+  const { room, shim } = await open(t, { unread: 5 });
   for (const kind of ['roomHeartbeatNotice', 'postMessage', 'postMessage']) room.post(kind, `new ${room.lastSeq}`);
   room.events.slice(-3).forEach((event, index) => { event.at = minute(6 + index); });
-  await until(() => staged().length === 8, 'the new events');
+  // The next poll shows that the connector can hand them out. It saves them a moment before that.
+  await until(() => room.requests.some(request => request.route === '/events' && request.after === 8), 'the new events');
   // The room has no current notice any more, so the connector drops the saved one during the next call.
   room.events[5].kind = 'ended';
   const answer = await shim.call('ac_messages', { since: minute(7), limit: 1 });

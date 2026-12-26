@@ -86,9 +86,10 @@ export class Handover {
 
   /**
    * @param waitMs how long a call waits for the check of the turn before it.
+   * @param requests keeps when each message was given and proven, see requests.mjs. It never throws here.
    * @param checkMs how long that check may take. After that the turn proves nothing, so that the reminder can come.
    */
-  constructor({ root, bindings, log = () => {}, waitMs = 2000, checkMs = 60000 }) { Object.assign(this, { root, bindings, log, waitMs, checkMs }); }
+  constructor({ root, bindings, requests = null, log = () => {}, waitMs = 2000, checkMs = 60000 }) { Object.assign(this, { root, bindings, requests, log, waitMs, checkMs }); }
 
   #agent(agentId) {
     if (!this.#agents.has(agentId)) this.#agents.set(agentId, { turn: null, given: new Set(), delivery: null });
@@ -130,6 +131,8 @@ export class Handover {
     }
     // Read again: a call may have added messages meanwhile, or `rooms disconnect` deleted the list.
     const items = this.#load(agentId, connectionId), left = items.filter(item => !texts?.has(`${item.id}/${item.sha256}`));
+    // First: if the plugin ends here, the message is given and proven once more, and no time is lost.
+    this.requests?.proven(agentId, connectionId, items.filter(item => !left.includes(item)).map(({ id }) => id));
     const unproven = left.filter(item => item.turn === turnId);
     for (const item of unproven) {
       item.unproven++;
@@ -249,6 +252,7 @@ export class Handover {
         if (!saved || !received) return;
         const ids = given.filter(entry => !entry.unavailable).map(({ id }) => id);
         for (const { id } of given) inThisTurn.add(id);
+        this.requests?.given(agentId, connectionId, ids);
         // The turn counts only for what arrived in it. Its id is saved, because the next process may see its end.
         if (turn && ids.length > 0) this.#change(agentId, connectionId, list => { for (const id of ids) if (list.has(id)) list.get(id).turn = turn; });
       },

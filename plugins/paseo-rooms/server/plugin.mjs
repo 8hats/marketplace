@@ -9,6 +9,7 @@ import { Health } from './health.mjs';
 import { Moves } from './moves.mjs';
 import { cabinetPrograms, cabinetShim } from './programs.mjs';
 import { PaseoCli } from './paseo-cli.mjs';
+import { Requests } from './requests.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
 import { hasLeft, Seats, usualServer } from './seats.mjs';
 import { checkShim, installShim, retireShims, SERVER_NAME, shareFolder, shimSettings, socketFile, storageFolders } from './shims.mjs';
@@ -20,7 +21,7 @@ import { Wakes } from './wakes.mjs';
  * Unsafe storage, an unreadable bindings file or a wrong connector throws here, so Paseo shows the
  * plugin as failed with the reason. The alternative is a running plugin that polls nothing.
  */
-export function createPlugin({ cabinet = false, cabinetHome, connectorSource, shimSource, commandSource, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {}, moveOptions = {} }) {
+export function createPlugin({ cabinet = false, cabinetHome, connectorSource, shimSource, commandSource, pageCalls, env = process.env, log = line => console.log(`[paseo-rooms] ${line}`), exit = code => process.exit(code), seatOptions = {}, callOptions = {}, roomsOptions = {}, wakeOptions = {}, moveOptions = {} }) {
   return function contribute(server) {
     if (cabinet && env.AC_COWORK_URL && ![usualServer, usualServer + '/'].includes(env.AC_COWORK_URL)) {
       throw failure('central_origin_mismatch', 'Remove AC_COWORK_URL from the daemon environment. Cabinet supports only the declared room service.');
@@ -67,8 +68,9 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       }
       return programs?.launcherError;
     };
-    const handover = new Handover({ root, bindings, log });
-    const rooms = new Rooms({ root, bindings, handover, log, checkTools, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
+    const requests = new Requests({ root, bindings, log });
+    const handover = new Handover({ root, bindings, requests, log });
+    const rooms = new Rooms({ root, bindings, handover, requests, log, checkTools, token: installCommand(root, commandSource, programs?.interpreter), server: env.AC_COWORK_URL || undefined, ...roomsOptions });
     const wakes = new Wakes({ bindings, handover, log, checkTools, cli: PaseoCli.find({ root, env, cabinet, programs: programs && { ...programs, checkCli }, log }), awaitsTools: agentId => rooms.awaitsTools(agentId),
       recoverTools: agentId => rooms.recoverTools(agentId), ...wakeOptions });
     const moves = new Moves({ root, bindings, handover, wakes, log, ...moveOptions,
@@ -78,6 +80,11 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
     rooms.onDisconnected = (agentId, connection) => { wakes.disconnected(agentId, connection); faults?.close(agentId); };
     rooms.activity = agentId => wakes.activity(agentId);
     rooms.faults = (agentId, connection) => ({ codes: faults?.current(agentId) ?? [], unread: wakes.failed(agentId, connection).length });
+    // The page in the Paseo app. Both answers travel as one JSON text: the page's `list` is what `rooms requests` prints.
+    if (pageCalls) {
+      server.handle(pageCalls.read, async ({ agent }) => ({ json: JSON.stringify(await rooms.page(agent)) }));
+      server.handle(pageCalls.mark, async input => ({ json: JSON.stringify(await rooms.pageMark(input)) }));
+    }
     const use = paseo => { rooms.use(paseo); wakes.use(paseo); };
 
     // Gives an agent with a room its tools. An error here would keep the agent from opening.
@@ -150,7 +157,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       moves.resume();
       const opened = seats.list().length;
       const tools = await listTools(connector);
-      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, checkTools, launcherError, calls: new Calls({ root, seats, bindings, handover, tools, log, fileShim: cabinet ? shim && path.basename(shim) : undefined, launcherError, checkTools, onRead: agentId => wakes.read(agentId), ...callOptions }) });
+      socket = new ShimSocket({ root, tools, log, rooms, programs, checkShare, checkTools, launcherError, calls: new Calls({ root, seats, bindings, handover, requests, tools, log, fileShim: cabinet ? shim && path.basename(shim) : undefined, launcherError, checkTools, onRead: agentId => wakes.read(agentId), ...callOptions }) });
       await socket.listen();
       log(`started, saved seats: ${opened}`);
     }).catch(error => {
@@ -168,6 +175,7 @@ export function createPlugin({ cabinet = false, cabinetHome, connectorSource, sh
       void wakes.stop();
       await Promise.all([moves.stop(seatOptions.stopMs), rooms.stop(seatOptions.stopMs), seats?.stop(), handover.stop(seatOptions.stopMs)]);
       handover.close();
+      requests.close();
       socket?.drop();
     };
   };

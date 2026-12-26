@@ -5,5 +5,6 @@ import connectorSource from "./server/connector/cowork-mcp.txt";
 import commandSource from "./server/rooms-command.mjs.txt";
 import shimSource from "./server/shim.mjs.txt";
 import { createPlugin } from "./server/plugin.mjs";
+import * as pageCalls from "./shared/page";
 
-export default createPlugin({ connectorSource, shimSource, commandSource });
+export default createPlugin({ connectorSource, shimSource, commandSource, pageCalls });

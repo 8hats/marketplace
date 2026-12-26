@@ -4,8 +4,9 @@
 // Prompts: "hold <name>" works until `<folder>/release-<name>` exists, "post <text>" posts to the room,
 // "read <name>" works until `<folder>/read-<name>` exists, reads the room's messages, then goes on like "hold".
 // "lose <name>" is like "read", but Paseo is not told what the tool returned.
+// "record <name>" calls `room_requests_record` with the JSON in `<folder>/record-<name>.json`.
 // The plugin's wake is a prompt too: it reads the room's messages, as the wake says.
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -54,6 +55,7 @@ async function prompt(text) {
     const answer = servers['paseo-rooms'] ? await servers['paseo-rooms'].call('ac_message', { text: value }) : { isError: true, code: 'no_room_tools' };
     event('posted', { answer });
   }
+  if (action === 'record') event('recorded', { name: value, answer: await servers['paseo-rooms']?.call('room_requests_record', JSON.parse(readFileSync(path.join(folder, `record-${value}.json`), 'utf8'))) });
   // As the answer asks, it calls again while something is left.
   if (text.includes('[Paseo Rooms]')) while ((await read())?.note?.includes('ac_messages again'));
   say(cancelled ? 'interrupted' : `finished ${action ?? 'a wake'}`);
