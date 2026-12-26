@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { chmodSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { seatDirectory } from '../server/storage.mjs';
 import { arrived, connected, from, hasRecord, holder, killedCopy, leaks, next, saved, to } from '../test-support/moves.mjs';
 import { allPoll } from '../test-support/plugin.mjs';
-import { readRecord, until } from '../test-support/storage.mjs';
+import { readRecord, recordFile, until } from '../test-support/storage.mjs';
 
 // The storage is copied right after each saved step, as a killed process would leave it, and the next process starts on
 // the copy. Until then the room has not heard of the move in the first two cases, and has carried it out in the others.
@@ -67,6 +67,26 @@ test('a plugin that stops in the middle of a request leaves the move to the next
   await next(t, root, room);
   await until(() => holder(root)[0] === to, 'the move');
   assert.deepEqual([room.moves.length, readRecord(root, to, connection).credential], [1, credential]);
+});
+
+test('a prepared credential that cannot be read for a while is kept, and the move goes on with it', { skip: process.getuid?.() === 0 }, async t => {
+  let root = null, copy = null;
+  const before = await connected(t, { moveOptions: { onStep: name => { if (name === 'asked') copy = killedCopy(t, root); } } }), { room, connection } = before;
+  ({ root } = before);
+  room.post('postMessage', 'Still unread');
+  await until(() => before.paseo.accepted.length === 1, 'the wake of the old agent');
+  await before.move();
+  await before.plugin.cleanup();
+  const file = recordFile(copy, to, connection), { credential } = readRecord(copy, to, connection);
+  chmodSync(file, 0o000);
+  const { plugin, paseo } = await next(t, copy, room);
+  await until(() => plugin.lines.some(line => /has not moved .* code=EACCES/.test(line) || line.includes('was given up')), 'the first attempt');
+  assert.deepEqual([holder(copy), saved(copy).agents[from].connections[0].reason, hasRecord(copy, to, connection)], [[from], 'moving', true]);
+  chmodSync(file, 0o600);
+  await until(() => holder(copy)[0] === to, 'the move');
+  assert.deepEqual([room.moves.length, readRecord(copy, to, connection).credential, room.accepts(credential)], [1, credential, true]);
+  await until(() => paseo.accepted.some(item => item.agent === to), 'the wake of the new agent');
+  assert.deepEqual(await arrived(t, paseo), ['Still unread']);
 });
 
 test('without a network the next process waits and does not reopen the old seat', async t => {
