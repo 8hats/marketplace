@@ -754,10 +754,10 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
         say = _say(REPLACE_SAY[lang].format(url=rep['url']) if lang in REPLACE_SAY else flow.replace_say(rep['url']), lang)
         if handoff:
             return _step('share', say, _run(cmd(work, out, 'link', '--check')),
-                         _do('Continue with next (without --handoff) from that status.'))
+                         _do('When it prints allowed, tell the person what it printed. Continue with next (without --handoff) from that status.'))
         return _step('share', say, _run(cmd(work, out, 'link', '--wait')),
                      _do('Show the SAY as a separate short message, the link first. While waiting, repeat link --wait '
-                         'without asking for status until it prints allowed or a final status. Then run next.'))
+                         'without asking for status until it prints allowed or a final status. When it prints allowed, tell the person what it printed. Then run next.'))
     if not link and not dauth and flow.device_route(out):
         return _step('share', _say(DEVICE_SAY + ' ' + NETWORK_PERMISSION.format(what='the upload')), _run(cmd(work, out, 'upload')),
                      _do('Tell the person what it printed. Then run next.'))
@@ -770,22 +770,24 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
                                                     dauth.get('expires_at')) if lang == 'en' else
                                        link_say.format(url=dauth['verification_uri_complete']), lang),
                          _run(cmd(work, out, 'link', '--check')),
-                         _do('Continue with next (without --handoff) from that status.'))
+                         _do('When it prints allowed, tell the person what it printed. Continue with next (without --handoff) from that status.'))
         return _step('share', _run(cmd(work, out, 'link', '--wait')),
                      _do('While waiting, repeat link --wait within the 10-minute lifetime without asking for status. '
                          'If the turn ends first, run link --check on the next message before continuing. '
-                         'On any terminal status or approval, run next.'))
+                         'When it prints allowed, tell the person what it printed; on any terminal status or approval, run next.'))
     if not link:
         if lang != 'en':       # T10 is English only: a Russian run keeps the localized link SAY as before
             return _step('share', _say(NETWORK_PERMISSION.format(what='this page and the upload')),
                          _run(cmd(work, out, 'link')),
-                         _do('If link creation failed, skip the link SAY and run next for the error. '
+                         _do('If link prints ALREADY CONNECTED, tell the person what it printed, skip the link SAY and run next. '
+                             'If link creation failed, skip the link SAY and run next for the error. '
                              'Always give the full URL in chat, even if the browser opened. Replace <url> with the printed URL. '
                              'Mention that the first sign-in creates a free account.'),
                          _say(link_say.format(url='<url>'), lang), _do('Then run next.'))
         return _step('share', _say(NETWORK_PERMISSION.format(what='this page and the upload')),
                      _run(cmd(work, out, 'link')),
-                     _do('If link creation failed, skip the link SAY and run next for the error. '
+                     _do('If link prints ALREADY CONNECTED, tell the person what it printed, skip the link SAY and run next. '
+                         'If link creation failed, skip the link SAY and run next for the error. '
                          'Always give the full URL in chat, even if the browser opened. '
                          'Show the SAY that link printed as a separate short message: the link first, nothing else in it (T10).'),
                      _do('Then run next.'))
