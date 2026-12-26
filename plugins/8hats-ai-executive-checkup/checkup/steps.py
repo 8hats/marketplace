@@ -460,11 +460,12 @@ def compute(work, out, *, handoff=False):
                                       'that will label, for example `Claude Code claude-sonnet-5-5 medium` or `Codex gpt-6.2-sol medium`.'
                                       f'{again} Choose it before calibration and set it explicitly: in Claude Code a native subagent '
                                       'with BOTH parameters, `model: "sonnet"` and `effort: "medium"` (this instruction explicitly '
-                                      'requests medium effort: pass `effort` even if your tool sets it only on request), in Codex a custom AI agent with `model = "gpt-6.2-sol"` and '
-                                      '`model_reasoning_effort = "medium"`. If your Claude Code runs on a Kimi Code subscription '
+                                      'requests medium effort: pass `effort` even if your tool sets it only on request). In Codex, prefer `gpt-6.2-sol` at medium effort if already running it or if you can select it for a subagent. '
+                                      'Otherwise label directly with the current Codex model (GPT or o-series). '
+                                      'Record the actual model and effort in `labels/LABELLER.txt`, for example `Codex gpt-6.3-astra medium`. If your Claude Code runs on a Kimi Code subscription '
                                       '(every model name there is the one Kimi model), use a fresh subagent on that Kimi model '
                                       'and name it exactly, for example `Claude Code k3.1-pro` or `Claude Code kimi-for-coding`. The same model and effort label the calibration set and '
-                                      'every batch; the line names the effort you actually passed. Never label in its place with the parent model. If that worker model cannot be '
+                                      'every batch; the line names the effort you actually passed. In Claude Code and Kimi Code, never use the parent model in place of the selected worker. Never switch models or invent labels. If no permitted labelling model can be '
                                       'used, write `unavailable` as the line instead. Then run next.'))
         cal = flow.calibration_result(work, state)
         if cal is not None and cal.get('pending'):          # spec v2 step 5a: the labelling is checked before the batches
@@ -487,7 +488,7 @@ def compute(work, out, *, handoff=False):
                                       f"{work / 'TASK.md'} and {work / 'CLASSIFY.md'} again first. Read {work / 'units' / name} and write "
                                       f"{work / 'labels' / name}: exactly one JSON object per input line, in the same order, with "
                                       'the same id, in the format CLASSIFY.md gives, nothing else. Some lines are control messages '
-                                      'from 8Hats; label them like any other. Use the same worker model and effort that labelled the calibration (the one in LABELLER.txt), set explicitly on each subagent; never the parent model in its place. Assign separate batches and have each subagent write only its own labels file. Then run next.'))
+                                      'from 8Hats; label them like any other. Use the same worker model and effort that labelled the calibration (the one in LABELLER.txt), set explicitly on each subagent. In Claude Code and Kimi Code, never use the parent model in place of the selected worker. If you calibrated with the current Codex model, continue directly with it. Assign separate batches and have each subagent write only its own labels file. Then run next.'))
         if PRACTICE and not state.get('setup_only'):      # no labelling, no practice
             import practice
             if blocks := practice.due(work, lambda *args: cmd(work, out, *args)):

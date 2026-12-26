@@ -522,7 +522,8 @@ def short_figures(pkg, *, example=False):
             'stepped_in': _stepped_in(pkg, ia), 'requests': _requests(ia) if example or _limits(pkg) else None, 'providers': _provider_time(pkg),
             'rework': _rework(pkg), 'unconfirmed_origin': _unconfirmed_origin(pkg), 'task_kinds': _task_kinds(pkg),
             # The check failed or is missing and there was something to classify: only then is it the reason for a missing count.
-            'counts_withheld': not example and _limits(pkg) is None and not _nothing_to_label(pkg)}
+            'counts_withheld': (not example and _limits(pkg) is None and not _nothing_to_label(pkg)
+                                and not pkg.get('scan_reasons'))}
 
 
 def _task_kinds(pkg):
@@ -792,7 +793,8 @@ def _output_note(pkg, data):
         if _whole(a, n, b, m) and n and m and a <= n and b <= m and b * n < a * m:
             detail = f' Agreement fell from {a} of {n} checks in the first half to {b} of {m} in the second.'
         notes.append('Output was not measured because the task labels failed the consistency check.' + detail)
-    elif _get(pkg, 'labelling_check', 'passed') is False and _limits(pkg) is None:
+    elif (_get(pkg, 'labelling_check', 'passed') is False and _limits(pkg) is None
+          and _get(pkg, 'labelling_check', 'labelled') != 0):
         notes.append('Output was not measured because the task labels failed the accuracy check.')
     business = _get(pkg, 'domain_slices', 'business', 'tasks')
     total = _get(pkg, 'domain_slices', 'all', 'tasks')
