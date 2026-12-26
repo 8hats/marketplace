@@ -1766,6 +1766,8 @@ def labeller_problem(line):
         return None                                      # Claude Code on a Kimi Code subscription: the named Kimi worker
     if product == 'codex' and any(i.startswith(('claude-', 'gemini-')) for i in ids):
         return 'names a non-Codex model id alongside Codex; name only the one Codex model that labels'
+    if product == 'codex' and len({i for i in ids if i.startswith(want) and _wire_model(i)}) > 1:
+        return 'names two Codex model ids; name only the one Codex model that labels'
     if want and not any(i.startswith(want) and (product != 'codex' or _wire_model(i)) for i in ids):
         if product == 'codex':
             return 'names no Codex GPT/o-series model (such as gpt-6.2-sol or gpt-6.3-astra)'
@@ -3540,6 +3542,7 @@ def _replace_wait(a, out, st, *, first=False):
         if outcome == 'bound':
             (Path(out) / REPLACE_FILE).unlink(missing_ok=True)
             print(f'allowed: the old computer was replaced and this one is registered. Run {_cmd(a.work, out, "upload")}')
+            _print_next_steps(base)
             _link_result(out, code, state='allowed', route='agent-device')
             return 0
         if outcome != 'replace_required':
@@ -3644,55 +3647,9 @@ def _device_auth_state(out):
     return st
 
 
-def _payload_names_withheld(payload_obj):
-    local_result = payload_obj.get('local_result')
-    if isinstance(local_result, dict):
-        return local_result.get('names_withheld') is True
-    return 'local_result' not in payload_obj and payload_obj.get('names_withheld') is True
-
-
 def _device_metadata(payload_obj):
-    """Build non-sensitive device_label, os, shell, and format metadata for /api/agent/device/start."""
-    sys_name = platform.system().lower()
-    os_val = {'darwin': 'macos', 'linux': 'linux', 'windows': 'windows'}.get(sys_name)
-    claude_env = os.environ.get('CLAUDECODE') == '1'
-    codex_env = any(os.environ.get(k) for k in CODEX_ENV)
-    if os.environ.get('PASEO_AGENT_ID'):
-        shell_val = 'paseo'
-    elif claude_env and codex_env:
-        shell_val = 'claude-codex'
-    elif claude_env:
-        shell_val = 'claude'
-    elif codex_env:
-        shell_val = 'codex'
-    else:
-        raw_agent = payload_obj.get('agent') if isinstance(payload_obj, dict) else None
-        if raw_agent in ('claude', 'codex', 'claude-codex', 'paseo'):
-            shell_val = raw_agent
-        elif raw_agent == 'claude-code':
-            shell_val = 'claude'
-        else:
-            shell_val = None
-    os_disp = {'macos': 'macOS', 'linux': 'Linux', 'windows': 'Windows'}.get(os_val, platform.system() or 'Device')
-    agent_disp = {'claude': 'Claude Code', 'codex': 'Codex', 'claude-codex': 'Claude Code & Codex', 'paseo': 'Paseo'}.get(
-        shell_val, 'AI Assistant'
-    )
-    device_label = f'{os_disp} · {agent_disp}'[:80]
-    fmt = 'agent-diagnostic-share-4' if isinstance(payload_obj, dict) and payload_obj.get('format') == 'agent-diagnostic-share-4' else 'agent-diagnostic-share-2'
-    meta = {
-        'intent': 'diagnostic_push',
-        'scopes': list(DEVICE_SCOPES),
-        'device_label': device_label,
-        'diagnostic_format': fmt,
-        'device_bind': True,                 # Cabinet rule: the token is bind-only until POST device/bind
-    }
-    if os_val:
-        meta['os'] = os_val
-    if shell_val:
-        meta['shell'] = shell_val
-    if fmt == 'agent-diagnostic-share-4':
-        meta['names_withheld'] = _payload_names_withheld(payload_obj)
-    return meta
+    import device_status
+    return device_status.device_metadata(payload_obj, DEVICE_SCOPES, CODEX_ENV)
 
 
 def _device_start(out, base, payload_obj):
@@ -3853,6 +3810,11 @@ def _link_remaining(st):
         return 0
 
 
+def _print_next_steps(base):
+    import device_status
+    print(device_status.next_steps(base))
+
+
 def cmd_link(a):
     """Option 1: initiate Device Flow (falling back to legacy one-time link on 404) or poll approval."""
     out = Path(a.out).resolve()
@@ -3877,6 +3839,7 @@ def cmd_link(a):
             outcome, info = _device_poll(out, base, dst, wait=bool(getattr(a, 'wait', False)))
             if outcome == 'approved':
                 print(f'allowed: the person signed in and approved this device. Run {_cmd(a.work, out, "upload")}')
+                _print_next_steps(base)
                 _link_result(out, dst['user_code'], state='allowed', route='agent-device')
                 return 0
             if outcome == 'pending':
@@ -3957,6 +3920,13 @@ def cmd_link(a):
     _gate(out, 'offer', work=a.work)
     _, obj = _checked_file(out)
     base = _device_base()
+    import device_status
+    done = device_status.before_link(base, _device_token(base), _device_proof, _call, DEVICE_SCOPES, _cmd(a.work, out, 'upload'))
+    if done is not None:
+        if done == 0:      # an earlier code, replace wait, refusal or legacy link must not override the verified device
+            for stale in (DEVICE_AUTH_FILE, LINK_RESULT_FILE, LINK_FILE, REPLACE_FILE):
+                (out / stale).unlink(missing_ok=True)
+        return done
     started = _start_device_link(a, out, obj, base)
     if started != 'unsupported':
         return started
@@ -4150,6 +4120,13 @@ def _upload_by_device(a, out, data, obj):
                       + _cmd(a.work, out, 'upload', '--after-checking'))
                 return 1
             (out / UNCERTAIN_FILE).unlink(missing_ok=True)
+        import device_status
+        me = device_status.check_device(base, token, _device_proof, _call, DEVICE_SCOPES)
+        if device_status.needs_allow(me):
+            if _start_device_link(a, out, obj, base) == 'unsupported':
+                print(f'Run {_cmd(a.work, out, "link")} to sign in via browser.')
+            return 1
+        last_link = _try_json(out / LINK_RESULT_FILE) or {}
         push_key = _read_or_create_push_key(out / DEVICE_PUSH_KEY_FILE, payload_sha256)
         headers = {'Idempotency-Key': push_key}
         offer = _offer_answer(out)
@@ -4181,6 +4158,7 @@ def _upload_by_device(a, out, data, obj):
                 print('Your results were received. Open your 8Hats account → Reports to see the available result: ' + receipt['results_url'])
             else:
                 print('Your results were received, but no verified 8Hats receipt link was returned. Check your 8Hats account → Reports: ' + base + '/dashboard/diagnostics')
+            device_status.after_upload(me, base, lambda: _cmd(a.work, out, 'link'), last_link)
             return 0
         if (status == 401 and err == 'invalid_machine_proof') or (status == 403 and err == 'machine_binding_mismatch') \
                 or (status == 409 and err == 'bind_required'):

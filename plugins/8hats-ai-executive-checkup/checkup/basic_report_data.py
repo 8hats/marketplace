@@ -523,7 +523,7 @@ def short_figures(pkg, *, example=False):
             'rework': _rework(pkg), 'unconfirmed_origin': _unconfirmed_origin(pkg), 'task_kinds': _task_kinds(pkg),
             # The check failed or is missing and there was something to classify: only then is it the reason for a missing count.
             'counts_withheld': (not example and _limits(pkg) is None and not _nothing_to_label(pkg)
-                                and not pkg.get('scan_reasons'))}
+                                and au_report.SCAN_ONLY_REASON not in (pkg.get('scan_reasons') or ()))}
 
 
 def _task_kinds(pkg):
