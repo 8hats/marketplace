@@ -24,6 +24,7 @@ from readers._common import (
 )
 
 HARNESS_ID = 'claude'
+_TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
 
 
 def discover(home, errors=None):
@@ -44,6 +45,8 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
     ev, origin = [], None
     health.origin_ready = False
     seen_responses = set()
+    usage_by_id = {}
+    overrides = health.token_overrides = {}
     activity = getattr(health, 'activity', None)
     if activity is None and Path(path).parent.name == 'subagents':
         activity = agent_activity.Native('claude', path)
@@ -89,7 +92,16 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
             m = d.get('message') or {}
             if d.get('type') == 'assistant':
                 u = m.get('usage') or {}
-                tok = sum(int(u.get(k) or 0) for k in ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'))
+                tok = sum(u.get(k) or 0 for k in _TOKEN_FIELDS)
+                # Charge the first usage row in file order. Keep the original event for
+                # transcript matching and the audit's historical task selection.
+                mid = m.get('id')
+                if mid and u:
+                    first, merged = usage_by_id.setdefault(mid, (len(ev), {}))
+                    merged.update((k, u[k]) for k in _TOKEN_FIELDS if u.get(k) is not None)
+                    if first != len(ev):
+                        overrides[first] = sum(merged.values())
+                        overrides[len(ev)] = 0
                 txt = '\n'.join(b['text'] for b in m.get('content') or []
                                 if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str))
                 blocks = m.get('content') or []

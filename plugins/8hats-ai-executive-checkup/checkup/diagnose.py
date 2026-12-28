@@ -444,8 +444,10 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 if event_window and event_window.incomplete and stats is not None:
                     stats['incomplete_coverage'] = True
                     _warn(stats, 'boundary_sessions')
-                if counter is not None and prov != 'codex':
+                overrides = getattr(health, 'token_overrides', {})
+                if overrides or (counter is not None and prov != 'codex'):
                     order = sorted(range(len(ev)), key=lambda index: ev[index][0])
+                if counter is not None and prov != 'codex':
                     ignored = set(counter.structural_ignored)
                     counter.structural_ignored = [position for position, original in enumerate(order) if original in ignored]
                 if not keep_text:
@@ -457,6 +459,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 # source: the log file, in memory only; it keeps a session's identity across two reads
                 session = {'provider': prov, 'is_sdk': is_sdk, 'events': sorted(ev, key=lambda e: e[0]),
                            'clock_skew': skew, 'source': str(f)}
+                if overrides:
+                    session['token_overrides'] = {i: overrides[j] for i, j in enumerate(order) if j in overrides}
                 if counter is not None:
                     session['setup_counter'] = counter.finish()
                 if au_log is not None:
@@ -676,8 +680,9 @@ def mechanics(sessions):
     for s in sessions:
         ev = s['events']
         last_agent = None
-        for t, role, _, tok in ev:
-            tokens += tok
+        overrides = s.get('token_overrides', {})
+        for i, (t, role, _, tok) in enumerate(ev):
+            tokens += overrides.get(i, tok)
             if role == 'agent':
                 if last_agent and (t - last_agent).total_seconds() <= GAP_ACTIVE * 60:
                     active += (t - last_agent).total_seconds() / 60
@@ -738,8 +743,22 @@ def without_others(sessions, its, labels, *, starts=None):
     """Sessions with the turns the classifier marked as written by an agent or a script removed, so M7 and M8 count check-ins
     with the person only; unlabelled turns stay."""
     drop = {(i['session'], i['event']) for i in its if 'event' in i and labels.get(i['id'], {}).get('author', 'person') != 'person'}
-    return [dict(s, events=[e for ei, e in enumerate(s['events'][start:], start) if (si, ei) not in drop])
-            for si, (s, start) in enumerate(zip(sessions, starts if starts is not None else [0] * len(sessions)))]
+    result = []
+    for si, s in enumerate(sessions):
+        start = starts[si] if starts is not None else 0
+        overrides = s.get('token_overrides', {})
+        events, remapped = [], {}
+        for i in range(start, len(s['events'])):
+            if (si, i) in drop:
+                continue
+            if i in overrides:
+                remapped[len(events)] = overrides[i]
+            events.append(s['events'][i])
+        kept = dict(s, events=events)
+        if overrides:
+            kept['token_overrides'] = remapped
+        result.append(kept)
+    return result
 
 
 def valid_label(o):
