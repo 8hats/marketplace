@@ -39,6 +39,32 @@ def partly_read(a):
     return bool(a.get('partial')) or 'partial' in (v.get('activity_coverage'), v.get('jobs_coverage'), tasks.get('coverage'))
 
 
+def history_missing(a):
+    """Part of the history, the activity, the jobs or the tasks was not read. For the words only: a sample of the messages
+    alone is not missing history (the Cabinet's v2ReadInPart). The choice of the problem stays partly_read."""
+    v, tasks = a.get('agent_activity_v2') or {}, a.get('all_tasks_v1') or {}
+    jobs = v.get('jobs') or {}
+    only_sample = (jobs.get('jobs_sampled') is True and jobs.get('unresolved_business_claims') == 0
+                   and v.get('activity_coverage') != 'partial')
+    return bool(a.get('partial') or v.get('activity_coverage') == 'partial'
+                or v.get('jobs_coverage') == 'partial' and not only_sample
+                or tasks.get('coverage') == 'partial' and (tasks.get('unresolved_claims') or not only_sample))
+
+
+def sample_note(a):
+    """That only a sample of the messages was read, with both counts when the input has them (the Cabinet's words). '' when
+    nothing proves that fewer messages were labelled than exist. jobs_sampled is no proof: rejected labels set it too."""
+    read, eligible = a.get('read'), a.get('eligible')
+    if not a.get('ex') and read is not None and eligible is not None and 0 < read < eligible:
+        return f'A sample of {read:,} of {eligible:,} messages in your chats was read.'
+    return 'A sample of the messages in your chats was read.' if a.get('labelled_in_part') is True else ''
+
+
+def sample_only(a):
+    """The words may call the counts a sample: one was proven and no history is missing."""
+    return bool(sample_note(a)) and not history_missing(a)
+
+
 def problem(kind, n=None, total=None, own=0, tied=False, all_kinds=False):
     return dict(id=kind, reading=None if total is None else dict(n=n, total=total), own=own, tied=tied, all_kinds=all_kinds)
 

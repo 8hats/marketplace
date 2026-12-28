@@ -99,7 +99,7 @@ def local_art(body):
     return with_pictures(body, files), '<style>' + ''.join(styles) + '</style>'
 
 
-def short_page(x, slot='', head='', script='', *, local_profile=False, task_summary=None, **parts):
+def short_page(x, slot='', head='', script='', *, local_profile=False, task_summary=None, labelled_in_part=False, **parts):
     """For a package that embeds the kit: x is the input as a dict. slot, head and script are the package's own trusted HTML.
     parts may hold tool (the assistant's name) and the trusted HTML findings_html, about_html and status_html.
     Returns the page and the parsed figures. Raises data.BadInput. Never pass reader text or names in the slots unescaped."""
@@ -107,6 +107,8 @@ def short_page(x, slot='', head='', script='', *, local_profile=False, task_summ
     if open(LOCK).read() != lock_text():
         raise RuntimeError('the template differs from template.lock')
     a = data.parse(x)
+    if labelled_in_part:
+        a['labelled_in_part'] = True      # only a sample of the messages got labels; the input's schema has no field for it
     import render
     if local_profile and not a.get("ex") and x.get('activity') and a.get('daily') and a.get('peak'):
         from driver import short_driver

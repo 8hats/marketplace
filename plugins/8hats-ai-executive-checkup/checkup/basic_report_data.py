@@ -106,8 +106,19 @@ def _families(profile):
     return found, unknown
 
 
-def providers(pkg):
-    """LLM provider names (makers) from the setup profiles; the families themselves never leave this function."""
+def _unnamed(pkg, makers):
+    """The makers that the valid minutes rule out of these names (provider_minutes.unnamed); nobody without valid minutes."""
+    try:
+        import au_share
+        from provider_minutes import NAMES, unnamed
+    except ImportError:
+        return set()
+    block = au_share.optional_telemetry(pkg).get('provider_minutes_v1')
+    return {NAMES[b] for b in unnamed([b for b in NAMES if NAMES[b] in makers], block['minutes'])} if block else set()
+
+
+def _makers(pkg):
+    """(makers with 3 turns or more, is a model without a known maker there); None when the profiles cannot be read."""
     others = pkg.get('providers') if isinstance(pkg.get('providers'), dict) else {}
     profiles = [pkg.get('setup')] + [_get(p, 'setup') for p in others.values()]
     found, unknown = set(), False
@@ -118,7 +129,7 @@ def providers(pkg):
                 found |= fams
                 unknown |= odd
     except ImportError:
-        return {'names': [], 'complete': False}
+        return None
     makers = set()
     for fam in found:
         maker = next((m for prefix, m in MAKER if fam.startswith(prefix)), None)
@@ -126,7 +137,18 @@ def providers(pkg):
             makers.add(maker)
         else:
             unknown = True
-    names = [p for p in PROVIDERS if p in makers]
+    return makers, unknown
+
+
+def providers(pkg):
+    """LLM provider names (makers) from the setup profiles; the families themselves never leave this function.
+    With valid minutes, a provider they rule out is not named. Without minutes only the rule of 3 turns applies."""
+    found = _makers(pkg)
+    if found is None:
+        return {'names': [], 'complete': False}
+    makers, unknown = found
+    left_out = _unnamed(pkg, makers)
+    names = [p for p in PROVIDERS if p in makers and p not in left_out]
     return {'names': names, 'complete': bool(names) and not unknown and not history_partial(pkg)}
 
 
@@ -216,6 +238,18 @@ def untested(pkg):
         if isinstance(p, dict):
             pairs.append({'harness': p.get('harness') if p.get('harness') in HARNESS_NAMES.values() else 'Unknown',
                           'provider': p.get('provider') if p.get('provider') in PROVIDERS else 'Unknown'})
+    return _notice(flagged, pairs)
+
+
+def shown_notice(pkg):
+    """What a reader sees of it: no pair whose provider the minutes rule out, and no notice when that was every pair."""
+    exact = untested(pkg)
+    left_out = _unnamed(pkg, (_makers(pkg) or ((),))[0]) if exact['pairs'] else ()
+    pairs = [p for p in exact['pairs'] if p['provider'] not in left_out]
+    return _notice(exact['provisional'] and bool(pairs or not exact['pairs']), pairs)
+
+
+def _notice(flagged, pairs):
     return {'provisional': flagged, 'pairs': pairs,
             'draft': 'Please review my setup and let me know when I can get a reliable report.'
                      + ''.join(f'\nHarness: {p["harness"]} · LLM provider: {p["provider"]}' for p in pairs)}
@@ -275,7 +309,7 @@ def build(pkg, *, example=False, brand=None):
         'schema': SCHEMA, 'title': TITLE, 'kind': 'Sample Short Report' if example else 'Your Short Report',
         'example': bool(example),
         'setup': {'harnesses': harnesses(pkg), 'providers': providers(pkg)},
-        'partial_history': ctx['partial'], 'scan': scan(pkg), 'notice': notice,
+        'partial_history': ctx['partial'], 'scan': scan(pkg), 'notice': shown_notice(pkg),
         'readings': r,
         # One real Checkup next to yours (fixed, approved); left out only on the report it was taken from.
         'reference': None if pkg.get('_reference_report') is True else FOUNDER,
@@ -318,6 +352,13 @@ def _on_page(pkg):
     return {**pkg, **own} if isinstance(own, dict) else pkg
 
 
+def _labelled_in_part(pkg):
+    """Fewer messages were given to labelling than exist (the Cabinet's labelledInPart)."""
+    sampling = _get(pkg, 'benchmark_daily', 'sampling') or {}
+    read, eligible = sampling.get('labelled_n'), sampling.get('eligible_n')
+    return _whole(read, eligible) and read < eligible
+
+
 def _limits(pkg):
     """What restricts the counted answer: a part of the history that was not read or only a sample of the messages that got
     labels, labels that missed the check. None when the
@@ -328,10 +369,7 @@ def _limits(pkg):
         return None
     block = _current_activity(pkg).get('agent_activity_v2') or {}
     # «Unavailable» or no block at all means not measured, which is not the same as read in part (the Cabinet's countedInPart).
-    sampling = _get(pkg, 'benchmark_daily', 'sampling') or {}
-    read, eligible = sampling.get('labelled_n'), sampling.get('eligible_n')
-    sampled = _whole(read, eligible) and read < eligible                    # the Cabinet's labelledInPart
-    return {'part': bool(history_partial(pkg) or sampled or 'partial' in (block.get('activity_coverage'), block.get('jobs_coverage'))),
+    return {'part': bool(history_partial(pkg) or _labelled_in_part(pkg) or 'partial' in (block.get('activity_coverage'), block.get('jobs_coverage'))),
             'labels': labels == 'less_certain'}
 
 
@@ -355,24 +393,33 @@ def _current_activity(pkg):
     return {}
 
 
-def _current_task_telemetry(pkg):
+def _current_task_telemetry(pkg, *, example=False):
     """Only the three validated, opaque aggregate blocks reach the report kit.
 
     The local package and Share-4 use versioned keys; the kit inputs use the
     corresponding unversioned keys. Rendering is independent of upload consent.
     """
+    from activity_projection import label_state
     from level1_telemetry import validated_share_blocks
 
     blocks = validated_share_blocks(pkg)
-    return {key[:-3]: blocks[key] for key in (
+    current = {key[:-3]: blocks[key] for key in (
         'au_work_slices_v1', 'au_rework_profile_v1', 'au_task_outcomes_v1',
     ) if key in blocks}
+    outcomes = current.get('au_task_outcomes')
+    if outcomes and not example and label_state(pkg.get('labelling_check'), pkg.get('drift')) == 'unusable':
+        # Keep recorded /bt outcomes. Only these two rates depend on labels.
+        current['au_task_outcomes'] = dict(outcomes, tasks=[
+            dict(row, sent_back={'n': 0, 'd': 0, 'pct': None}, no_proof={'n': 0, 'd': 0, 'pct': None})
+            for row in outcomes['tasks']
+        ])
+    return current
 
 
 def kit_input(pkg, *, example=False):
     """(input dict with every field that could be filled, [(field, reason)] for the rest)."""
     gaps, out = [], {**_setup_changes(pkg), 'format': KIT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
-                     **_current_task_telemetry(pkg)}
+                     **_current_task_telemetry(pkg, example=example)}
     names = [n for n in harnesses(pkg)['names'] if n in HARNESS_NAMES.values()]
     if pkg.get('interface') == 'paseo':
         out['interface'] = 'Paseo'
@@ -493,7 +540,7 @@ def short_input(pkg, *, example=False, brand=None):
     kit_harnesses = {'names': [n for n in h['names'] if n in HARNESS_NAMES.values()], 'complete': h['complete']}
     return {
         **_setup_changes(pkg), 'format': SHORT_FORMAT, 'illustrative': bool(example), **_current_activity(pkg),
-        **_current_task_telemetry(pkg),
+        **_current_task_telemetry(pkg, example=example),
         'interface': 'Paseo' if pkg.get('interface') == 'paseo' else None,
         'harnesses': kit_harnesses, 'providers': providers(pkg),
         'chats': sessions if _whole(sessions) and sessions > 0 else None,
@@ -578,6 +625,8 @@ def page_counts(pkg):
         import data
         import short_view
         doc = data.parse(figures)
+        if _labelled_in_part(_on_page(pkg)) and figures['short_page_v1']['limits'] is not None:
+            doc['labelled_in_part'] = True
         fx = short_view.facts(doc, _upload_doc(pkg))
         rows = short_view.readings(doc)[0]
         limited = short_view.case_of(doc, fx, rows) == 'limited'
@@ -585,10 +634,10 @@ def page_counts(pkg):
     except Exception:          # the page cannot be built from this package, so the chat states no figure from it
         from problem_advice import advice_for
         return {'rework': '', 'own': '', 'proof': None, 'why': '', 'check': '', 'advice': advice_for({}), 'partial': False, 'limits': '', 'readings': []}
-    rework = '' if limited else short_view.rework_line(fx['rework'], fx['partial'])               # a page with too few chats gives no share
+    rework = '' if limited else short_view.rework_line(fx['rework'], fx['where'])               # a page with too few chats gives no share
     own = '' if limited or not doc.get('chats') else short_view.own_line(fx['own'])
     return {'rework': rework, 'own': own, 'warning': short_view.LESS_CERTAIN if fx['limits']['labels'] else '',
-             'check': short_view.check_line(fx['advice'], fx['partial']), 'proof': fx['done_evidence'], 'why': short_view.why_line(fx['advice'], fx['partial']), 'advice': fx['advice'],
+             'check': short_view.check_line(fx['advice'], fx['where']), 'proof': fx['done_evidence'], 'why': short_view.why_line(fx['advice'], fx['where']), 'advice': fx['advice'],
             'partial': fx['partial'], 'limits': '' if limited else short_view.limits_said(fx), 'readings': said}
 
 
@@ -607,7 +656,7 @@ def _said(doc, rows, view):
     lines = [('Power', f'{power["text"]} {power["desc"]}' if power['text'] is not None else view.NOT_MEASURED, power),
              ('Usage', f'{usage["text"]} of AI agent time per day' if usage['text'] is not None else view.NOT_MEASURED, usage),
              ('Output', made, output)]
-    keep = ('Partial', 'Coverage', 'Less certain', 'Based on', 'We could not confirm', 'To fix this')
+    keep = ('Partial', 'Coverage', 'Counted from', 'In the sample', 'Less certain', 'Based on', 'We could not confirm', 'To fix this')
     return [f'{name}: ' + ' '.join([text + '.', *(n for n in row['notes'] if n.startswith(keep))]) for name, text, row in lines]
 
 
@@ -689,7 +738,7 @@ def _provider_time(pkg):
 
 # The kit accepts a plain phrase only; the owner's naming rule is «8Hats Lab», never bare «8Hats».
 KIT_LABELS = {'Open your 8Hats reports': 'Open your 8Hats Lab reports'}
-KIT_DIR = 'checkup-report'          # the vendored kit, unchanged (pinned at KIT_SHA)
+KIT_DIR = 'checkup-report'          # vendored from KIT_SHA, changed here since; template.lock pins its files
 KIT_ENTRY = 'build' + '.py'          # the kit's own script (name split so the file check reads it as code)
 KIT_SHA = '01f55ec48edf315631510c2a24f5edac82cb86dd'
 
@@ -843,6 +892,7 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     local_profile = not example and not pkg.get('scan_reasons') and data['setup']['status'] == 'tested'
     host = pkg.get('_report_host')
     page, _ = kit.short_page(data, slot, head, scripts, local_profile=local_profile, upload=upload,
+                             labelled_in_part=data['short_page_v1']['limits'] is not None and _labelled_in_part(pkg),
                              findings_html=_output_note(pkg, data) + _business_note(pkg, data),
                              tool=host if host in ('Claude Code', 'Codex') else 'AI agent',
                              status_html=status, about_html=about)

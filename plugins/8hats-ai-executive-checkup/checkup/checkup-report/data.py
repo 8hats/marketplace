@@ -19,6 +19,31 @@ EXTRA = ['tool_attempts', 'tool_minutes', 'peak_minutes', 'engineering_done']
 OPTIONAL = {'provider_minutes', 'launches', 'groups_without_category', 'detailed_href', '_note', *EXTRA}
 
 
+def minor_providers(minutes):
+    """Providers with some minutes but under 0.5% of all of them. No page names them (owner 28.12.2026); the total keeps their minutes.
+    Unidentified minutes belong to no provider and always stay. The package has the same rule in provider_minutes.is_minor."""
+    total = sum((minutes or {}).values())
+    return {k for k, n in (minutes or {}).items() if k != 'Unidentified' and 0 < n * 200 < total}
+
+
+def unnamed_providers(names, minutes):
+    """Who is left out of a list of names: the minor providers, and those with no minutes of their own while fewer than 0.5% are
+    unidentified. The second part never empties the list by itself. The package has the same rule in provider_minutes.unnamed."""
+    minor, total = minor_providers(minutes), sum((minutes or {}).values())
+    if (minutes or {}).get('Unidentified', 0) * 200 >= total:          # also without minutes: no proof that a provider did not work
+        return minor
+    absent = {n for n in MAKERS + ['Other'] if not minutes.get(n)}
+    rest = set(names) - minor
+    return minor if rest and rest <= absent else minor | absent
+
+
+def provider_line(v, minutes=None):
+    """The setup line with the provider names, without the ones the minutes rule out."""
+    left_out = unnamed_providers(v['names'], minutes)
+    names = [n for n in v['names'] if n not in left_out]
+    return 'AI providers' + (' include' if names and not v['complete'] else ''), ' · '.join(names) or 'Not available in this Checkup'
+
+
 class BadInput(Exception):
     pass
 
@@ -130,7 +155,16 @@ def engineering_done_block(v):
     return v
 
 
-def load_short(x, named_other=False):
+def shown_pairs(su, names, minutes):
+    """The untested setups the notice lists. None = no notice: a tested setup, or every listed provider is left out of the names."""
+    if su['status'] != 'untested':
+        return None
+    left_out = unnamed_providers(names, minutes)
+    pairs = [p for p in su['pairs'] if p['provider'] not in left_out]
+    return pairs if pairs or not su['pairs'] else None
+
+
+def load_short(x, named_other=False, minutes=None):
     """The short report alone. Any main number may be missing, with a reason code; the page then says Not measured."""
     keys(x, ['format', 'illustrative', 'interface', 'harnesses', 'providers', 'chats', 'setup', 'partial_history', 'activity', 'power', 'usage', 'output', 'detailed', 'driver_allowed', 'show_multiplier'], 'input')
     need(type(x['illustrative']) is bool and type(x['partial_history']) is bool and type(x['show_multiplier']) is bool, 'illustrative, partial_history and show_multiplier: true or false')
@@ -182,10 +216,10 @@ def load_short(x, named_other=False):
     inc = lambda v: '' if v['complete'] else ' include'
     none = 'Not available in this Checkup'
     setup = [('AI interface', 'Paseo')] if x['interface'] else [('AI harnesses' + (inc(x['harnesses']) if x['harnesses']['names'] else ''), ' · '.join(x['harnesses']['names']) or none)]
-    setup.append(('AI providers' + (inc(x['providers']) if x['providers']['names'] else ''), ' · '.join(x['providers']['names']) or none))
+    setup.append(provider_line(x['providers'], minutes))
     return dict(ex=x['illustrative'], setup=setup, chats=x['chats'], peak=got['power'] and w[3], avg=None if t is None else (20 * t + 840) // 1680 / 10, hours=None if t is None else t / 840,
                 daily=None if t is None else per_day(t), claims=o['value'], fallback=o['without_category'], biz=o['business_groups'], read=o['read'], eligible=o['eligible'],
-                why={k: x[k].get('reason') for k in got}, partial=partial, pairs=su['pairs'] if su['status'] == 'untested' else None, untested=su['status'] == 'untested', driver=d,
+                why={k: x[k].get('reason') for k in got}, partial=partial, pairs=shown_pairs(su, x['providers']['names'], minutes), untested=su['status'] == 'untested', driver=d,
                 share=not partial and su['status'] != 'untested' and bool(t) and bool(got['power']), href=href, label=label, only_short=True, mult=x['show_multiplier'], all_read=x['driver_allowed'])
 
 
@@ -193,7 +227,7 @@ SHORT_FIELDS = ['format', 'illustrative', 'interface', 'harnesses', 'providers',
 BLOCKS = ['g10', 'g30', 'g60', 'five_plus_minutes', 'daily_session_minutes', 'runs', 'provider_minutes', 'launches', 'task_groups', 'sent_back', 'no_proof', 'business_flags', 'business_quality', 'message_sampling'] + EXTRA
 
 
-def load_detailed(x):
+def load_detailed(x, minutes_seen=None):
     """Both reports from any run. The first part is the short report input. Each block in "blocks" is a value or a reason code.
     A block that contradicts the rest is dropped and reads Not measured (counts_disagree); it never stops the report."""
     need(set(x) == set(SHORT_FIELDS) | {'blocks'}, f'input: fields must be exactly {sorted(SHORT_FIELDS + ["blocks"])}, got {sorted(x)}')
@@ -313,6 +347,8 @@ def load_detailed(x):
                      ('sent_back', sent), ('no_proof', proof), ('business_flags', flagged), ('business_quality', quality_block), ('message_sampling', sampled),
                      ('tool_attempts', attempts), ('tool_minutes', tool_minutes_block), ('peak_minutes', busiest), ('engineering_done', engineering_done_block)):
         block(k, check)
+    known = got['provider_minutes'] or minutes_seen
+    a['setup'][-1], a['pairs'] = provider_line(x['providers'], known), shown_pairs(x['setup'], x['providers']['names'], known)
     g, r, ms = got['task_groups'], got['runs'], got['message_sampling']
     if g and a['biz'] is None:
         a['biz'] = g['business']
@@ -636,7 +672,7 @@ def parse(x):
         block = fields.pop(key, None)
         if block is not None:
             telemetry[key] = check(block)
-    a = parse_charts(fields)
+    a = parse_charts(fields, page_figures and page_figures['providers'])
     if page_figures is not None:
         a['short_page_v1'] = page_figures
     if valid_quality_changes(changes):
@@ -657,11 +693,11 @@ def parse(x):
     return a
 
 
-def parse_charts(x):
+def parse_charts(x, minutes=None):
     if x.get('format') == 'checkup-short-input-v1':
-        return load_short(x)
+        return load_short(x, minutes=minutes)
     if x.get('format') == 'checkup-detailed-input-v1':
-        return load_detailed(x)
+        return load_detailed(x, minutes)
     need(x.get('format') == 'checkup-report-input-v1', 'format must be "checkup-report-input-v1", "checkup-short-input-v1" or "checkup-detailed-input-v1"')
     need(not REQUIRED - set(x), f'missing fields: {sorted(REQUIRED - set(x))}')
     need(not set(x) - REQUIRED - OPTIONAL, f'unknown fields: {sorted(set(x) - REQUIRED - OPTIONAL)}. Nothing outside the format is accepted')
@@ -711,7 +747,7 @@ def parse_charts(x):
     pm = x.get('provider_minutes')
     if pm is not None:
         need(isinstance(pm, dict) and set(pm) <= set(PROVIDERS) and all(map(is_count, pm.values())) and sum(pm.values()) == t, f'provider_minutes: names from {PROVIDERS}, adding up to session_minutes')
-        need({k for k, v in pm.items() if v and k != 'Unidentified'} <= set(pv), 'provider_minutes names a provider that is not in providers')
+        need({k for k, v in pm.items() if v and k != 'Unidentified'} - minor_providers(pm) <= set(pv), 'provider_minutes names a provider that is not in providers')
     la = x.get('launches')
     if la is not None:
         launches_block(la)
@@ -725,7 +761,7 @@ def parse_charts(x):
 
     dh = x.get('detailed_href', 'detailed.html')
     need(isinstance(dh, str) and re.fullmatch(rf'detailed\.html|/sample-report|/dashboard/diagnostics\?result={UUID}', dh), 'detailed_href: detailed.html, /sample-report or /dashboard/diagnostics?result=UUID')
-    return dict(ex=x['illustrative'], setup=[('AI interface', x['interface']), ('AI providers', ' · '.join(pv))], why={}, partial=False, untested=False, share=True, href=dh, label='Open detailed report', only_short=False, mult=True,
+    return dict(ex=x['illustrative'], setup=[('AI interface', x['interface']), provider_line(dict(names=pv, complete=True), pm)], why={}, partial=False, untested=False, share=True, href=dh, label='Open detailed report', only_short=False, mult=True,
                 chats=x['chats'], peak=p, avg=(20 * t + 840) // 1680 / 10, hours=t / 840, daily=per_day(t), total=t, clock=c, overlap=o,
                 five=five, best=max(days), claims=d['business']['no_proof']['d'], proof=d['business']['no_proof']['n'], biz=bu, eng=en, tasks=al, sb=sb,
                 flags=[fl[k] for k in FLAGS], q=q, fallback=nc, read=ms['read'], eligible=ms['eligible'], unread=ms['unreadable_tasks'], p50=r['p50_seconds'] / 60,

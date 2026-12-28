@@ -1018,7 +1018,7 @@ def detailed_report_teaser(pkg):
         rework, own = rework_said(pkg, counts)
         by_task = ' sent back or taken over' in rework
         if by_task:
-            findings.append(rework.removesuffix(' in the history we could read'))
+            findings.append(rework.removesuffix(' in the history we could read').removesuffix(' in the sample of messages we read'))
         said = f'{rework}.' if rework and not by_task else ''
         limits = ''.join('\n' + x for x in (said, own, counts['limits']) if x)       # each said once, on its own line
         proof = counts['proof']
