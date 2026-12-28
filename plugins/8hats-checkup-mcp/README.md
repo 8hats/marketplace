@@ -1,5 +1,7 @@
 # 8Hats Checkup
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-8hats-marketplace-bf1a24a0/badge.svg)](https://www.tensorblock.co/mcp/servers/github-8hats-marketplace-bf1a24a0)
+
 Review saved Checkup summary counts from your 8Hats account and see whether you participate in the anonymous benchmark. This read-only plugin cannot run a new Checkup.
 
 ## Try it
