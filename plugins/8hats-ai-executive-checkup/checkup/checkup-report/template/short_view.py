@@ -6,8 +6,9 @@ zero stays 0; a partial reading keeps its coverage wording and is never compared
 import html, json, math
 from datetime import date, timedelta
 
+from data import minor_providers
 from driver import per_day
-from main_problem import partly_read, taken_over
+from main_problem import history_missing, partly_read, sample_note, sample_only, taken_over
 from problem_advice import advice_for, last_result
 from render import (ALL_TASKS_ABSENT, ALT, CARD_BUTTON, LOCK, PARTIAL_USAGE, deck_insight, dialogs, f, im, invite, local_card, notice, pl,
                     quality_changes, quality_short, retention, share_preview, task_evidence, top_rework_cause)
@@ -17,6 +18,12 @@ FOUNDER = dict(name='8Hats Lab founder', period='Dec 4–17, 2026', peak=41, hou
 PEAK_PARTIAL = 'Partial history. The measured peak may differ.'
 JOBS_PARTIAL = 'Partial coverage. Additional evidence may change this count.'
 TASKS_PARTIAL = 'Partial coverage. Counted in the part of your history we could read and link.'
+# The history was read in full and only a sample of the messages got labels: the same places, without «history» or «partial».
+IN_PART = ' in the history we could read'
+IN_SAMPLE = ' in the sample of messages we read'
+SAMPLE_COUNTED = 'Counted from a sample of your messages.'
+SAMPLE_NO_TASKS = 'In the sample of messages we read, no task count was confirmed.'
+SAMPLE_NO_JOBS = 'In the sample of messages we read, no job claims were confirmed.'
 # Counts that depend on a missing or failed label check (CHECKUP-ADVICE-02), in the Cabinet's words.
 WITHHELD_COUNTS = 'We could not verify how AI classified the messages.'
 LESS_CERTAIN = 'Less certain than usual: AI sorted some of our test messages differently than expected.'
@@ -99,6 +106,11 @@ def facts(a, upload=None):
     # tools. The choice of the problem stays the Cabinet's.
     out['partial'] = read_in_part(a) or read_in_part(source)
     out['limits'] = dict(part=out['partial'], labels=bool((out.get('limits') or {}).get('labels')))
+    missing = history_missing(a) or history_missing(source)
+    # The words only. Read in part with neither missing history nor a proven sample keeps the words of missing history.
+    out['sample'] = sample_note(source) or sample_note(a)
+    out['missing'] = out['partial'] and (missing or not out['sample'])
+    out['where'] = IN_PART if out['missing'] else IN_SAMPLE if out['partial'] else ''
     out['advice'] = advice_for(advice_figures(source))
     out['withheld'] = bool((source.get('short_page_v1') or {}).get('counts_withheld'))
     if out['withheld']:                   # the check is the reason there is no problem to name, not the amount of history
@@ -113,18 +125,22 @@ def restricted(limits):
     return bool(limits and any(limits.values()))
 
 
-def limits_line(limits):
+def limits_line(limits, sample='', missing=True):
     """What restricts the counted figures, for a business reader. Empty when they are complete and checked."""
     limits = limits or {}
+    part = ''
+    if limits.get('part'):
+        history = 'These counts cover only the part of your history we could read and link.'
+        part = f'{history} {sample}'.strip() if missing else f'{sample} These counts cover only that sample.'
     return ' '.join(x for x in (
-        'These counts cover only the part of your history we could read and link.' if limits.get('part') else '',
+        part,
         LESS_CERTAIN if limits.get('labels') else '') if x)
 
 
 def limits_said(fx):
     """The limits, wherever a figure or a finding from the labels is stated. Nothing to restrict, nothing said."""
     stated = fx['done_evidence'] or fx['rework'] or fx['advice']['id'] != 'unknown'
-    return limits_line(fx['limits']) if stated else ''
+    return limits_line(fx['limits'], fx['sample'], fx['missing']) if stated else ''
 
 
 def readings(a):
@@ -175,19 +191,22 @@ def output_reading(a, v, jobs):
                 if business <= n and (business or v['jobs_coverage'] == 'complete'):
                     out['notes'].append(f'{f(business)} business {pl(business, "task")} included.')
         if tasks['coverage'] == 'partial':
-            out['notes'].append(TASKS_PARTIAL if n else 'Partial coverage. No task count confirmed.')
+            if not sample_only(a):
+                out['notes'].append(TASKS_PARTIAL if n else 'Partial coverage. No task count confirmed.')
+            else:
+                out['notes'].append(SAMPLE_COUNTED if n else SAMPLE_NO_TASKS)
         unconfirmed = (a.get('short_page_v1') or {}).get('unconfirmed_origin')
         if unconfirmed and out['text'] is None:
             out['notes'].append('We could not confirm which chats you started yourself.')
             if unconfirmed.get('paseo_left_out'):
                 out['notes'].append('To fix this, run the Checkup again and include the Paseo folder.')
     elif jobs and not jobs['unique_business_jobs_claimed'] and v['jobs_coverage'] == 'partial':
-        out.update(desc='Partial coverage. No job claims confirmed.')
+        out.update(desc='Partial coverage. No job claims confirmed.' if not sample_only(a) else SAMPLE_NO_JOBS)
     elif jobs:
         n = jobs['unique_business_jobs_claimed']
         out.update(text=f(n), count=n, desc=pl(n, 'Business job') + ' AI reported completing',
                    how='Each top-level job counts once, even if AI reported it several times. A claim alone does not verify delivery.',
-                   notes=[JOBS_PARTIAL] if v['jobs_coverage'] == 'partial' else [])
+                   notes=[SAMPLE_COUNTED if sample_only(a) else JOBS_PARTIAL] if v['jobs_coverage'] == 'partial' else [])
     elif summary:
         business, total, claims, drift = summary
         why = 'Label consistency dropped.' if drift else 'Unique completions could not be counted.'
@@ -334,7 +353,7 @@ def dots(ev):
             + '<i></i>' * (total - amber) + '<i class="g"></i>' * amber + f'</div>{key}{per}</div>')
 
 
-def rework_line(r, partial=False):
+def rework_line(r, where=''):
     """One count and one name for rework, on the page and in the chat."""
     if r and 'messages' in r:            # a fix without its task: messages are counted, a share of tasks would be too low
         n, loose = r['messages'], r['unlinked']
@@ -343,7 +362,7 @@ def rework_line(r, partial=False):
         return f'You sent work back or took it over in {f(n)} {pl(n, "message")}{rest}'
     if not r or not r['sent_back']:
         return ''
-    return f'{f(r["sent_back"])} of {f(r["tasks"])} {pl(r["tasks"], "task")} sent back or taken over' + (' in the history we could read' if partial else '')
+    return f'{f(r["sent_back"])} of {f(r["tasks"])} {pl(r["tasks"], "task")} sent back or taken over' + where
 
 
 def own_rewrites(a, rework, partial):
@@ -385,33 +404,33 @@ def returned(advice):
     return bool(advice['headline']) and advice['id'] not in ('finish', 'stops')
 
 
-def why_line(advice, partial=False):
+def why_line(advice, where=''):
     """Why the advice is for this person, from the count it was chosen by. The same line on the page and in the chat."""
     if not advice['reading']:
         return ''
     n, total = advice['reading']['n'], advice['reading']['total']
     what = f'“done” {pl(total, "message")} had no proof' if advice['id'] == 'proof' else advice['result']
-    return f'Why this is for you: {f(n)} of {f(total)} {what}{" in the history we could read" if partial else ""}.'
+    return f'Why this is for you: {f(n)} of {f(total)} {what}{where}.'
 
 
-def check_line(advice, partial=False):
+def check_line(advice, where=''):
     """The number to watch and where it should go, for every named problem. The same line on the page and in the chat."""
     if not advice['check']:
         return ''
-    check = advice['check'].replace('. The number', ' in the history we could read. The number') if partial else advice['check']
+    check = advice['check'].replace('. The number', f'{where}. The number') if where else advice['check']
     return f'How you’ll know it works: run Checkup again in {REPEAT_DAYS} days. {check}'
 
 
-def evidence_note(ev, partial, withheld=False):
+def evidence_note(ev, where, withheld=False):
     """The reading of «done» messages where the first screen speaks of something else and no question card holds it."""
     if ev is None and withheld:
         return WITHHELD_COUNTS
     if ev is None:
         return 'This time we could not count how many “done” messages had evidence of a check.'
     m = ev['messages']
-    if partial:
+    if where:
         said = f'AI said “done” {"once" if m == 1 else f(m) + " times"}' if m else 'We found no “done” messages on business work'
-        return said + ' in the history we could read.' + ((' That message' if m == 1 else ' Each of them') + ' came with evidence of a check.' if m else '')
+        return said + where + '.' + ((' That message' if m == 1 else ' Each of them') + ' came with evidence of a check.' if m else '')
     if m:
         return headline('clean', ev, None)
     return 'We found no “done” messages on business work, so there was no evidence to check.'
@@ -465,7 +484,7 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html):
         body += '<p class="say">Without completion reports there was no evidence to check.</p>'
     else:
         # A run without a chat of the person says why, right under the headline.
-        body += f'<div class="say" style="font-weight:400">{status_html}</div>' if status_html else f'<p class="say">{evidence_note(ev, fx["partial"], fx["withheld"])}</p>'
+        body += f'<div class="say" style="font-weight:400">{status_html}</div>' if status_html else f'<p class="say">{evidence_note(ev, fx["where"], fx["withheld"])}</p>'
         status_html = ''
     asks = a['href'] == '#detail-prompt'
     compare = f'ave today’s result to compare in {REPEAT_DAYS} days.'
@@ -508,7 +527,7 @@ def comparison(a, case, fx, rs, share):
     power, usage, output = rs
     limited = case == 'limited'          # too little history to compare with anyone
     done = None if limited else business_done(a)
-    rework = '' if limited or returned(fx['advice']) else rework_line(fx.get('rework'), fx['partial'])
+    rework = '' if limited or returned(fx['advice']) else rework_line(fx.get('rework'), fx['where'])
     given = a.get('short_page_v1') is not None          # without that block takeovers are not given, which is not «not measured»
     own = '' if limited or not given or not a.get('chats') or a.get('ex') else own_line(fx['own'])
     back = [f'{rework}.'] * bool(rework)
@@ -554,7 +573,7 @@ def comparison(a, case, fx, rs, share):
     heading = 'How do you compare?' if can else 'What we measured'
     say = f'<p class="big mt8">{" ".join(sentences)}</p>' if sentences else ''
     ev = fx['done_evidence']           # with messages lacking evidence it has its own question card (locks)
-    evidence = f'<p class="mt16" data-evidence>{evidence_note(ev, fx["partial"], fx["withheld"])}</p>' if case == 'problem' and not (ev and ev['without_evidence']) else ''
+    evidence = f'<p class="mt16" data-evidence>{evidence_note(ev, fx["where"], fx["withheld"])}</p>' if case == 'problem' and not (ev and ev['without_evidence']) else ''
     return (f'<section class="sec w" id="compare-you" aria-labelledby="compare-h"><h2 id="compare-h">{heading}</h2>{say}'
             f'<div class="three mt16">{"".join(cards)}</div>{takeover}{evidence}{tail}</section>')
 
@@ -583,7 +602,7 @@ def locks(a, fx):
         add(f(s['stepped']), f'of {f(s["tasks"])}', f'{pl(s["tasks"], "task")} where you stepped in', 'How many were after AI said “done”?')
     if r and r['long']:
         add(f'{r["median_minutes"]:g}', 'min', 'of AI work after a typical request', 'How much active time followed longer requests?')
-    names = [n for n in MAKER_NAMES if (p or {}).get(n)]
+    names = [n for n in MAKER_NAMES if (p or {}).get(n) and n not in minor_providers(p)]
     if len(names) > 1:
         add(str(len(names)), 'AI providers', f'shared your AI’s work: {", ".join(names[:-1])} and {names[-1]}', 'Which one did most of the work?')
     if not cards:
@@ -593,7 +612,7 @@ def locks(a, fx):
             f'<div class="three mt16">{"".join(cards)}</div>{"".join(f"""<p class="mt12">{x}</p>""" for x in rest)}<p class="mt16">{detail_link(a, "btn")}</p></section>')
 
 
-def fix(case, advice, partial=False, uncertain=False):
+def fix(case, advice, where='', uncertain=False):
     """The one action: the prompt for the main problem, why it is for this person, and the number to watch."""
     # «Fix» names a problem, so it is used only when one was found.
     title = ('Not ready for the full report? Fix this one thing.' if advice['named'] else
@@ -601,11 +620,11 @@ def fix(case, advice, partial=False, uncertain=False):
              'Not ready for the full report? Try this one thing.')
     told = advice['headline'] or advice['id'] == 'proof' and advice['reading']['n'] > 1         # the first screen already says it
     say = '' if told else f'<p data-finding>{html.escape(advice["say"], False)}</p>'
-    why = why_line(advice, partial)
+    why = why_line(advice, where)
     why = f'<p class="mt8" data-why><b>{html.escape(why, False)}</b></p>' if why else ''
     if uncertain and why:
         why += f'<p class="nt">{LESS_CERTAIN}</p>'
-    lead, _, know = check_line(advice, partial).partition(':')
+    lead, _, know = check_line(advice, where).partition(':')
     know = know and f'<p class="mt8" data-check><b>{lead}:</b>{html.escape(know, False)}</p>'
     return (f'<section class="sec w" aria-labelledby="fix" data-advice="{advice["id"]}"><h2 id="fix">{title}</h2><div class="paper mt16">{say}'
             f'<h3{" class=mt12" if say else ""}>{html.escape(advice["heading"], False)}</h3>{why}'
@@ -770,5 +789,5 @@ def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI ag
     about = f'<details class="fold" id="upload"><summary>What is uploaded</summary><div class="in">{ABOUT if about_html is None else about_html}</div></details>'
     rest = f'<section class="sec w" aria-label="More">{why}{request}{more(a, case, rs, chat_note, local, findings_html, image)}{about}</section>'
     footer = f'<footer><span>8Hats AI Executive Checkup. Your detailed report stays private.</span>{method("footer")}</footer>'
-    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, fx['advice'], fx['partial'], fx['limits']['labels']) + comeback(case, fx, window) + rest + '</main>' + footer
+    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, fx['advice'], fx['where'], fx['limits']['labels']) + comeback(case, fx, window) + rest + '</main>' + footer
             + result_dialog(share, a['ex']) + (share_preview(image) if image else '') + dialogs(a))

@@ -1,5 +1,7 @@
 import math,html
 import json,os
+from data import minor_providers
+from main_problem import sample_only
 # The approved markup. Do not edit it for a single report: figures come from the input file, fixed copy from copy/.
 C=os.path.dirname(os.path.abspath(__file__))+'/../copy/'
 TIPS,LINES=json.load(open(C+'tips.json',encoding='utf-8')),json.load(open(C+'driver-card-lines.json',encoding='utf-8'))
@@ -21,7 +23,7 @@ WHY=dict(no_activity='No active minutes were recorded.',partial_history='Part of
 # Partial history: the measured number stays, with its limit right under it (owner, 17.12.2026). The partial flag alone never hides Usage.
 PARTIAL_USAGE='Coverage is incomplete — measured usage may be higher or lower than actual usage.'
 def notice(a):
-    if not a['untested']: return ''
+    if not a['untested'] or a['pairs'] is None: return ''
     rows=''.join(f"<li>Harness: {p['harness']} · LLM provider: {p['provider']}</li>" for p in a['pairs'])
     draft='Please review my setup and let me know when I can get a reliable report.'+''.join(f"&#10;Harness: {p['harness']} · LLM provider: {p['provider']}" for p in a['pairs'])
     return f'<section class="prov w" role="note"><div><h2>These results are provisional</h2><p>We haven’t tested this setup yet.</p>{"<ul>"+rows+"</ul>" if rows else ""}<button class="btn" data-feedback="support" data-draft="{draft}">Request support for my setup</button></div></section>'
@@ -118,7 +120,7 @@ wide=lambda v,u:f'<span class="mins">{v}{u}</span>' if '>min<' in u and len(v)>3
 ALL_TASKS_ABSENT = object()
 
 
-def activity_deck(v, insight='', task_summary=None, partial=False, all_tasks=ALL_TASKS_ABSENT):
+def activity_deck(v, insight='', task_summary=None, partial=False, all_tasks=ALL_TASKS_ABSENT, figures=None):
     from driver import per_day
     a, j = v.get('activity'), v.get('jobs')
     nm = '<span class="nm">Not measured</span>'
@@ -132,6 +134,9 @@ def activity_deck(v, insight='', task_summary=None, partial=False, all_tasks=ALL
     chat_note = '<b>User chats with AI activity in the busiest minute</b> ' + chat_text
     rows = []
     limits = ['', '', '']
+    # `figures` is the whole input: only it can prove a sample. Without it the words stay those of missing history.
+    missing = not sample_only(dict(figures or {}, partial=partial, agent_activity_v2=v,
+                                   all_tasks_v1=all_tasks if isinstance(all_tasks, dict) else None))
     if a and a['occupied_minutes']:
         peak, minutes = a['peak_agents'], a['agent_minutes']
         # Limit illustration complexity independently of the measured values.
@@ -167,13 +172,17 @@ def activity_deck(v, insight='', task_summary=None, partial=False, all_tasks=ALL
             if business <= n and (business or v['jobs_coverage'] == 'complete'):
                 notes.append(f'<b>{f(business)} business {pl(business, "task")}</b> included.')
         if all_tasks['coverage'] == 'partial':
-            notes.append('Partial coverage.' if n else 'Partial coverage. No task count confirmed.')
+            if missing:
+                notes.append('Partial coverage.' if n else 'Partial coverage. No task count confirmed.')
+            else:
+                notes.append('Counted from a sample of your messages.' if n else 'In the sample of messages we read, no task count was confirmed.')
         if notes:
             limits[2] = '<p class="cav">' + ' '.join(notes) + '</p>'
         rows.append(('Output · AI reports', value, '', 'Tasks AI reported completing across all types of work',
                      im('output-square', '', 'tile sand'), 'Each top-level task counts once. A claim alone does not verify delivery.'))
     elif j and not j['unique_business_jobs_claimed'] and v['jobs_coverage'] == 'partial':
-        rows.append(('Output · AI reports', nm, '', 'Partial coverage. No job claims confirmed.', blank('sand'), ''))
+        rows.append(('Output · AI reports', nm, '', 'Partial coverage. No job claims confirmed.' if missing else
+                     'In the sample of messages we read, no job claims were confirmed.', blank('sand'), ''))
     elif j:
         jobs = j['unique_business_jobs_claimed']
         art = (flags(jobs).replace('message', 'job').replace('done jobs on business tasks', 'claimed jobs')
@@ -181,7 +190,8 @@ def activity_deck(v, insight='', task_summary=None, partial=False, all_tasks=ALL
         rows.append(('Output · AI reports', f(jobs), '', pl(jobs, 'Business job') + ' AI reported completing', art,
                      'Each top-level job counts once, even if AI reported it several times. A claim alone does not verify delivery.'))
         if v['jobs_coverage'] == 'partial':
-            limits[2] = '<p class="cav">Partial coverage. Additional evidence may change this count.</p>'
+            said = 'Partial coverage. Additional evidence may change this count.' if missing else 'Counted from a sample of your messages.'
+            limits[2] = f'<p class="cav">{said}</p>'
     elif task_summary:
         business, total, claims, drift = task_summary
         why = 'Label consistency dropped.' if drift else 'Unique completions could not be counted.'
@@ -195,7 +205,7 @@ def activity_deck(v, insight='', task_summary=None, partial=False, all_tasks=ALL
     return deck_rows(rows, limits, insight)
 
 
-def activity_evidence(v):
+def activity_evidence(v, figures=None):
     a, j = v.get('activity'), v.get('jobs')
     time = jobs = 'Not measured.'
     if a and not a['occupied_minutes'] and v['activity_coverage'] == 'partial':
@@ -210,7 +220,9 @@ def activity_evidence(v):
     if j:
         labels = ('Label counts unavailable.' if j['eligible_items'] is None else
                   f"We labelled {f(j['labelled_items'])} of {f(j['eligible_items'])} eligible items.")
-        coverage = 'Partial job coverage.' if v['jobs_coverage'] == 'partial' else 'Full job coverage in the reviewed history.'
+        coverage = ('Full job coverage in the reviewed history.' if v['jobs_coverage'] != 'partial' else
+                    'Jobs were counted from a sample of your messages.' if sample_only(dict(figures or {}, agent_activity_v2=v)) else
+                    'Partial job coverage.')
         jobs = (f"{f(j['business_claim_messages'])} completion messages, {f(j['unresolved_business_claims'])} unresolved. "
                 f"{f(j['checked_business_jobs'])} business tasks identified, {f(j['accepted_business_jobs'])} accepted. "
                 f"{labels} {coverage} We did not scale up the counts.")
@@ -227,7 +239,7 @@ def deck(a, insight=''):
         readers = ' and '.join(names[r] for r in v['readers'])
         scope = f'<p class="w nt">Power, Usage and Output cover {readers} and linked AI agent activity.</p>'
     return scope + activity_deck(v or {}, insight, a.get('task_summary'), a.get('partial', False),
-                                 a.get('all_tasks_v1', ALL_TASKS_ABSENT))
+                                 a.get('all_tasks_v1', ALL_TASKS_ABSENT), a)
 
 
 def deck_rows(R, lim, insight=''):
@@ -358,7 +370,7 @@ def task_evidence(a, active, tasks):
     sample = ''
     if j.get('labelled_items') is not None and j.get('eligible_items'):
         sample = f"We classified {f(j['labelled_items'])} of {f(j['eligible_items'])} items. "
-    label = 'Partial coverage' if data['coverage'] == 'partial' else 'How we counted'
+    label = 'How we counted' if data['coverage'] != 'partial' else 'Counted from a sample' if sample_only(a) else 'Partial coverage'
     advice = retention(a, active, tasks)
     if not active:
         advice = ('<h2>Which results did you use?</h2><p>Link a chat to a task with the free /bt skill. Mark the result as used, edited or discarded. Task names stay on this computer.</p>'
@@ -455,8 +467,8 @@ PAGES=9 # printed pages of the complete detailed report; shoot.js checks the sam
 PH=lambda a,n,t=None:f'<div class="ph">8Hats AI Executive Checkup<span>{t or ("Sample · Illustrative data" if a["ex"] else "Detailed report")} · {n+1} / {PAGES}</span></div>'
 def sec(a,id,n,title,sub,pic,alt,h,p,body):
     return f'''<section class="det" id="{id}">{PH(a,n)}{f'<div class="w two side"><div><h2 class="xl">{title}</h2><p class="sub">{sub}</p></div>'+im(pic,alt,'shot')+'</div>' if pic else f'<div class="w hd"><h2 class="xl">{title}</h2><p class="sub">{sub}</p></div>'}<div class="w"><div class="bill"><h3>{h}</h3><p>{p}</p></div>{body}<a class="up" href="#summary">Back to overview ↑</a></div></section>'''
-def strip(labels,vals,den,unit,cls=('c1','c2','c3','c4')):
-    assert sum(vals)==den
+def strip(labels,vals,den,unit,cls=('c1','c2','c3','c4'),unlisted=0):
+    assert sum(vals)+unlisted==den
     return '<div class="strip" aria-hidden="true">'+''.join(f'<i class="{c}" style="flex:{v}"></i>' for v,c in zip(vals,cls) if v)+'</div><ul class="key">'+''.join(f'<li><i class="{c}"></i><span>{l}</span><b>{unit(v)} · {sh(v,den)}</b></li>' for l,v,c in zip(labels,vals,cls))+'</ul>'
 def colu(labels,vals,d):
     assert sum(vals)==d
@@ -571,7 +583,7 @@ def detailed(a,offer=None):
     offer=offer or OFFER
     d=a['driver'];g=a['pause'].get(30);o=''
     o+=H(a['ex'],'Detailed',a['share'])+'<main id="summary">'+lead(a,1)+deck(a)
-    o += activity_evidence(a.get('agent_activity_v2', {}))
+    o += activity_evidence(a.get('agent_activity_v2', {}), a)
     o += '<p class="w nt">The remaining charts use the earlier method. They count chats, messages and task groups and may cover other apps.</p>'
     if d: o+=f'''<section class="drv" id="driver"><div class="w two side"><div><p class="kick">What kind of AI driver are you?</p><h2 class="xl">{d['title']}</h2></div>{im('r-'+d['key'],ALT['r-'+d['key']],'shot')}</div><div class="w"><div class="two top"><p class="big">{d['setup']}</p><p class="big">{d['rhythm']}</p></div><div class="chal"><p><b>Your next challenge</b> · {d['challenge']}</p></div><div class="votes"><button class="ghost" data-vote="matches" aria-pressed="false">Sounds like me</button><button class="ghost" data-vote="misses" aria-pressed="false">Doesn’t sound like me</button><button class="lnk" data-feedback="accuracy">Feedback to 8Hats Lab</button></div><p class="nt votestatus" role="status">Preview only. Your choice stays on this page.</p></div></section>
 '''
@@ -593,8 +605,9 @@ def detailed(a,offer=None):
 <div class="pit" id="subscribe"><div class="w two"><div><p class="kick">Pit Crew by 8Hats Lab</p><h2>Get a second AI to check the work</h2><p>When you ask for a proposal, one AI can draft it while another checks the figures against your source. Pit Crew helps you set up that review so you can reuse it on the next proposal.</p><p>Includes a reviewed setup for Claude Code and up to 150 independent AI reviews per month. Check which AI subscriptions you need before you buy.</p><div class="price">{offer['price']}</div><p class="gu">{offer['guarantee']}</p></div><div class="pp">{im('r-second','One crew member has tightened a wheel; a second one checks it with a magnifying glass')}</div></div></div><div class="w"><a class="up" href="#power">Explore the charts and how we counted →</a></div></section>'''+BACK
     ov,oc,fv=a['overlap'],a['clock'],a['five']
     if a['minutes']:
-        e=sorted(((k,v) for k,v in a['minutes'].items() if v),key=lambda x:-x[1])
-        prov=f'<p class="mu">Estimated share of {hm(a["total"])} of chat activity</p>'+strip([k for k,_ in e],[v for _,v in e],a['total'],lambda x:hm(x) if x>59 else f'{x} min',('c1','c3','c2','c4','c5','c6'))+mini('Each active chat counts once per minute. For two sources, we inferred the provider from all identified models in that source.')
+        few=minor_providers(a['minutes'])
+        e=sorted(((k,v) for k,v in a['minutes'].items() if v and k not in few),key=lambda x:-x[1])
+        prov=f'<p class="mu">Estimated share of {hm(a["total"])} of chat activity</p>'+strip([k for k,_ in e],[v for _,v in e],a['total'],lambda x:hm(x) if x>59 else f'{x} min',('c1','c3','c2','c4','c5','c6'),sum(a['minutes'][k] for k in few))+mini('Each active chat counts once per minute. For two sources, we inferred the provider from all identified models in that source.'+(' Providers under 0.5% are not listed.' if few else ''))
     else: prov=missing(a,'provider_minutes') if 'provider_minutes' in a['why'] else '<p>AI agent time by provider is unavailable in this example.</p>'
     dl=tip(f"Delegation · {f(a['spawns'][0])} launch attempts in {f(a['spawns'][1])} chats",f"One chat accounted for {f(a['spawns'][2])} launch attempts. A launch alone cannot establish which job finished. Ask the coordinating AI agent to collect one result and one verification step from each worker.") if a['spawns'] and a['spawns'][0] else tip('Try separate workstreams','Give independent work to different chats and assign a single editor for the final result.')
     hh=lambda t:hm(t).replace(' 00 min','') if a['ex'] and t%60==0 else hm(t)

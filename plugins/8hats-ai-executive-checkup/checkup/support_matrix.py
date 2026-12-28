@@ -5,6 +5,7 @@ feedback page. Local only: nothing here goes on the wire. In portion 6b the list
 A test pins the list, so a change here is a reviewed change.
 """
 import html
+import json
 try:
     import registry_loader as _reg
 except ImportError:
@@ -101,8 +102,26 @@ def untested(rr):
     return out
 
 
-def notices(rr):
-    return [TEXT.format(harness=h, provider=p) for h, p in untested(rr)]
+def _left_out(pkg, harness, provider):
+    """Do the package's valid provider minutes rule this provider out of the text (provider_minutes)? No minutes of its own say
+    nothing about a program whose history we do not read, so such a setup stays unless its provider is under 0.5%."""
+    try:
+        import au_share
+        from provider_minutes import VENDORS, bucket_of, is_minor, unnamed
+        block = au_share.optional_telemetry(pkg).get('provider_minutes_v1')
+        if not block or provider == 'unknown':
+            return False
+        code = provider if provider in VENDORS else bucket_of(provider)
+        if is_minor(code, block['minutes'][code], block['session_minutes']):
+            return True
+        return harness in DEFAULT_PROVIDER and code in unnamed((), block['minutes'])
+    except Exception:          # no provider minutes in this edition or package: the text stays as it is
+        return False
+
+
+def notices(rr, pkg=None):
+    """The lines a reader sees. The setups themselves (untested) do not depend on the package."""
+    return [TEXT.format(harness=h, provider=p) for h, p in untested(rr) if not (pkg and _left_out(pkg, h, p))]
 
 
 MARK = '<!-- untested-setup -->'
@@ -110,7 +129,11 @@ MARK = '<!-- untested-setup -->'
 
 def mark_report(path, rr):
     """Put the notice at the top of the local report page (only when the setup is outside the confirmed list)."""
-    lines = notices(rr)
+    try:
+        pkg = json.loads((path.parent / 'diagnostic-package.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        pkg = None
+    lines = notices(rr, pkg)
     if not lines:
         return False
     try:

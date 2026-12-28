@@ -595,7 +595,7 @@ def _problem_report(work, out, why, ans, pkg, lang):
     """C1 finish(problem_report): say why the run is not scored, offer the problem report, preview it with its own ID,
     and send it only after an explicit yes for those exact bytes (W4)."""
     said = PROBLEM_SAY[why]
-    untested = support_matrix.notices(run_report.load(work))
+    untested = support_matrix.notices(run_report.load(work), pkg if why == 'share-failed' else None)
     if untested:
         said += '\n\n' + '\n'.join(untested)
     closing = mixed_closing_block(pkg) if why == 'share-failed' else None

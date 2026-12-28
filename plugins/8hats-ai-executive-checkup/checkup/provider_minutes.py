@@ -155,13 +155,32 @@ NAMES = {'openai': 'OpenAI', 'anthropic': 'Anthropic', 'google': 'Google', 'moon
          'other': 'Other providers', 'mixed': 'More than one provider in the same minute', 'unknown': 'Not identified'}
 
 
+def is_minor(bucket, minutes, total):
+    """A provider with some minutes but under 0.5% of the total: no page names it (owner 28.12.2026). The block and the upload
+    keep its exact minutes. Mixed and unknown minutes are no provider. The report kit has the same rule in data.minor_providers."""
+    return bucket in VENDORS and 0 < minutes * 200 < total
+
+
+def unnamed(names, minutes):
+    """The buckets a list of names leaves out: the minor ones, and those with no minutes of their own while mixed and unknown
+    minutes together are under 0.5% of the total. From 0.5% on such a provider may really have worked (Paseo and Kimi record no
+    model). The second part never empties the list by itself. The kit has the same rule in data.unnamed_providers."""
+    total = sum(minutes.values())
+    minor = {b for b in VENDORS if is_minor(b, minutes[b], total)}
+    if (minutes['mixed'] + minutes['unknown']) * 200 >= total:
+        return minor
+    absent = {b for b in VENDORS if not minutes[b]}
+    rest = set(names) - minor
+    return minor if rest and rest <= absent else minor | absent
+
+
 def rows(doc):
-    """[(bucket, name, minutes, percent with one decimal)] for the non-empty buckets, fixed order; None when not shown."""
+    """[(bucket, name, minutes, percent with one decimal)] for the buckets to show, fixed order; None when not shown."""
     if not valid(doc) or doc['status'] == 'unsupported' or not doc['session_minutes']:
         return None
     total = doc['session_minutes']
     return [(b, NAMES[b], doc['minutes'][b], round(doc['minutes'][b] * 100 / total, 1))
-            for b in BUCKETS if doc['minutes'][b]]
+            for b in BUCKETS if doc['minutes'][b] and not is_minor(b, doc['minutes'][b], total)]
 
 
 def section_html(doc):
@@ -176,6 +195,8 @@ def section_html(doc):
     extra = ((' Some minutes have no recorded model.' if doc['minutes']['unknown']
               else ' History coverage in this window was partial.')
              if doc['status'] == 'partial' else '')
+    if any(is_minor(b, n, doc['session_minutes']) for b, n in doc['minutes'].items()):
+        extra += ' Providers under 0.5% are not listed.'
     note = ('Active AI agent minutes, counted once per chat and minute, by the maker of the model the history recorded.'
             + extra)
     return (head + f'<div class="pm-bar" role="img" aria-label="Share of active AI agent minutes by LLM provider">{bar}</div>'
