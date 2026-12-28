@@ -1320,6 +1320,17 @@ def _mark_omitted(staged_sessions, sessions, all_items, its):
                 staged_sessions[item['session']].setdefault('benchmark_omitted', []).append(pos)
 
 
+def _state_events(sessions, tz):
+    # The saved triples feed mechanics. Task selection has its own raw rows in au_evidence.
+    # Materialize before slicing or replacing sessions, keeping old work folders readable.
+    saved = []
+    for session in sessions:
+        overrides = session.get('token_overrides', {})
+        saved.append([[local(t, tz).isoformat(), role, overrides.get(i, tok)]
+                      for i, (t, role, _, tok) in enumerate(session['events'])])
+    return saved
+
+
 def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts, *, scan_index=None, progress=None):
     """The Share-4 counters' own continuous read.
 
@@ -1396,7 +1407,7 @@ def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_start
     if label_starts is not None:
         _mark_omitted(staged, kept, moved_all, moved_its)
     boundary = {'from': start.isoformat(), 'replaces': replaces,
-                'events': [[[local(e[0], tz).isoformat(), e[1], e[3]] for e in s['events']] for s in kept],
+                'events': _state_events(kept, tz),
                 'items': [{'id': i['id'], 'session': i['session'], 'event': i.get('event'), 'person': bool(i['person']),
                            'agent_before': bool(i['agent_before'])} for i in moved_its],
                 'raw_skeleton_v1': staged,
@@ -1532,7 +1543,7 @@ def cmd_prepare(a):
              'sdk_excluded': info['sdk_sessions'] if not a.include_sdk else 0,
              'session_providers': [s['provider'] for s in sessions],
              'setup_profile': profiles[info['agent']].pop('setup'),
-             'events': [[[local(e[0], tz).isoformat(), e[1], e[3]] for e in s['events']] for s in sessions],
+             'events': _state_events(sessions, tz),
              'items': [{'id': i['id'], 'session': i['session'], 'event': i.get('event'), 'person': bool(i['person']),
                         'agent_before': bool(i['agent_before'])} for i in its],
              'batches': names, 'gold': gold_key, 'gold_batch': gold_batch,

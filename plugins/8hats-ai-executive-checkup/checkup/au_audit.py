@@ -72,6 +72,7 @@ def stage(sessions, items=(), *, include_text=False, starts=None):
         provider = _provider(session.get('provider'))
         rows = []
         previous_agent = None
+        overrides = session.get('token_overrides', {})
         start = starts[si] if starts is not None else 0
         for ei, (when, role, text, tokens, *extra) in enumerate(session['events'][start:], start):
             metadata = extra[0] if extra and isinstance(extra[0], dict) else {}
@@ -97,6 +98,8 @@ def stage(sessions, items=(), *, include_text=False, starts=None):
                 continue
             flags.update(event=ei, at=when.timestamp(), minute=when.strftime('%Y-%m-%d %H:%M'),
                          role=role, tokens=_tokens(tokens))
+            if ei in overrides:
+                flags['counted_tokens'] = _tokens(overrides[ei])
             if include_text:
                 flags['text'] = text
             rows.append(flags)
@@ -192,6 +195,8 @@ def _candidate(provider, rows, labels):
     if unverified_done:
         categories.append('unverified_done_no_proof')
 
+    # Raw totals continue to drive the fingerprint, eligibility and episode ranking.
+    rework = rows[anchor + 1:] if anchor is not None else ()
     baseline = dict(provider=provider, start_iso=rows[0]['minute'], duration_s=_active(rows),
                     total_tokens=sum(row['tokens'] for row in rows),
                     agent_turns=sum(row['role'] == 'agent' for row in rows),
@@ -200,7 +205,8 @@ def _candidate(provider, rows, labels):
     return dict(baseline, categories=categories, has_completion=completion is not None,
                 rework_rounds=sum(i > anchor for i in corrections) if anchor is not None else 0,
                 rework_s=_active(rows[anchor:]) if anchor is not None else 0,
-                rework_tokens=sum(row['tokens'] for row in rows[anchor + 1:]) if anchor is not None else 0)
+                raw_rework_tokens=sum(row['tokens'] for row in rework),
+                rework_tokens=sum(row.get('counted_tokens', row['tokens']) for row in rework))
 
 
 def _review_events(rows, labels):
@@ -295,7 +301,7 @@ def audit_staged(staged, labels=None, *, min_eligible_tasks=5, max_local_episode
             continue
         _accumulate(summary, task)
         _accumulate(providers.setdefault(provider, _counts()), task)
-        summary['total_tokens'] += task['total_tokens']
+        summary['total_tokens'] += sum(row.get('counted_tokens', row['tokens']) for row in rows)
         for category in task['categories']:
             summary['by_category'][category] += 1
         if task['rework_rounds']:
@@ -314,7 +320,7 @@ def audit_staged(staged, labels=None, *, min_eligible_tasks=5, max_local_episode
     summary['by_provider'] = dict(sorted(providers.items()))
     summary['cross_validation'] = {}
 
-    episodes.sort(key=lambda t: (-t['rework_tokens'], -t['rework_s'], -t['rework_rounds'],
+    episodes.sort(key=lambda t: (-t['raw_rework_tokens'], -t['rework_s'], -t['rework_rounds'],
                                  t['start_iso'], t['provider'], t['categories']))
     fields = ('provider', 'categories', 'rework_rounds', 'rework_tokens', 'has_cross_vendor')
     audit = dict(summary=summary, local_episodes=[

@@ -12,6 +12,8 @@ Before reading history, the assistant lists the folders it found on this compute
 
 The check reads Claude Code, Codex, Antigravity, and Gemini CLI history, plus Kimi Code history and the structure of other AI agents run in Paseo, from the 14 calendar days before the day of the check (that day itself is not read); days without activity stay in the window. It uses `CLAUDE_CONFIG_DIR` (default `~/.claude`), `CODEX_HOME` (default `~/.codex`), `ANTIGRAVITY_HOME` (default `~/.gemini/antigravity-cli`), and `GEMINI_HOME` (default `~/.gemini`). The preview counts sessions by AI agent. Eligible Agent SDK sessions are included automatically only when this run is in an Agent SDK host, such as Paseo. The report shows totals and a short split. To read just one history, run `prepare --preview --agent claude`, `--agent codex`, `--agent antigravity`, or `--agent gemini` with the same run folders. Counting uses the computer’s time zone. The AI agent shows the preview, then the AI model reads short excerpts for labelling without another question. Say “stop” at any time.
 
+Claude Code sessions that ran in the cloud (claude.ai/code or the mobile app) are included only if you continued them on this computer. Only history saved on this computer is read.
+
 The AI agent estimates the time after counting and reports whether the browser opened. It always gives you the file link and absolute path for `report.html`.
 
 ## Read the report
