@@ -1,6 +1,6 @@
 # 8Hats Marketplace
 
-Free skills for checking your AI work setup, verifying agent work, and adding an Agent Desk to your website.
+Free tools for people who work with AI agents. The 8Hats AI Executive Checkup is a diagnostic for your own sessions in Claude Code, Codex, Antigravity, Gemini CLI, Kimi Code, etc. You can try it in any AI agent that runs commands on your computer. It covers the 14 full days before today. When your history allows it, the report shows how often you send AI work back or take it over, and how often your AI assistant says "done" without proof. You get the report on your computer, without an account. Your own AI agent reads short excerpts under the terms you already have with its provider. The Checkup is source-available. Other skills here verify AI agent work and add an Agent Desk to your website.
 
 | Plugin | Use it to |
 | --- | --- |
