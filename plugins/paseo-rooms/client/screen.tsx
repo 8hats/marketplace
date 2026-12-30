@@ -7,18 +7,36 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { mark, read } from "../shared/page";
 import html from "./page.html.txt";
+import { applyAnswer, askedAgent, isChosen, markChosen, remember } from "./choice.mjs";
 import { isDark, partsOf, viewOf } from "./view.mjs";
 
 /** How often the open page looks again, in ms. Each look asks the room for its newest messages. */
 const EVERY = 30000;
 
-export function RequestsScreen({ theme, params, openScreen }: PluginScreenProps) {
+export function RequestsScreen({ theme, host, params, openScreen }: PluginScreenProps) {
   const frame = useRef<HtmlFrameHandle>(null);
   const [loads, setLoads] = useState(0);
   const callRead = useRpc(read), callMark = useRpc(mark), agent = params?.agent;
+  // The side bar opens the page without saying which room, so the choice is noted for it.
+  useEffect(() => remember(host.id, agent), [host.id, agent]);
+  // Once a list has come for a room the plugin picked, keep asking for it while the page stays open.
+  const scope = useRef({ host: host.id, agent }), picked = useRef<string | undefined>(undefined), loadOlder = useRef(false);
+  if (scope.current.host !== host.id || scope.current.agent !== agent) {
+    scope.current = { host: host.id, agent };
+    picked.current = undefined;
+    loadOlder.current = false;
+  }
   const query = useQuery({
     queryKey: ["paseo-rooms", "requests", agent ?? null],
-    queryFn: async () => JSON.parse((await callRead({ agent })).json),
+    queryFn: async () => {
+      const runScope = scope.current;
+      const target = askedAgent(agent, picked.current);
+      const saveChoice = isChosen(host.id, target);
+      const input = { agent: target, ...(loadOlder.current ? { load_older_unsorted: true } : {}), ...(saveChoice ? { chosen: true } : {}) };
+      const answer = JSON.parse((await callRead(input)).json);
+      if (scope.current === runScope) picked.current = applyAnswer(host.id, agent, picked.current, answer);
+      return answer;
+    },
     refetchInterval: EVERY,
   });
   const dark = isDark(theme.colors.surface0);
@@ -31,22 +49,48 @@ export function RequestsScreen({ theme, params, openScreen }: PluginScreenProps)
   // effect stands below the one for the list.
   const marked = useRef<{ agent: string; row: string; error: string | null }[]>([]), [marks, setMarks] = useState(0);
   useEffect(() => { for (const item of marked.current.splice(0)) frame.current?.postMessage({ type: "marked", ...item }); }, [marks]);
+  const loadedOlder = useRef<{ agent: string; error: string | null }[]>([]), [olderLoads, setOlderLoads] = useState(0);
+  useEffect(() => { for (const item of loadedOlder.current.splice(0)) frame.current?.postMessage({ type: "loaded_older", ...item }); }, [olderLoads]);
 
   const client = useQueryClient();
   const onMessage = useCallback(async (message: unknown) => {
     const said = (message ?? {}) as Record<string, unknown>, text = (key: string) => String(said[key] ?? "");
     if (said.type === "ready") setLoads(count => count + 1);
-    if (said.type === "choose") openScreen({ screenId: "requests", params: { agent: text("agent") } });
+    if (said.type === "choose") {
+      const next = text("agent");
+      markChosen(host.id, next);
+      openScreen({ screenId: "requests", params: { agent: next } });
+    }
+    if (said.type === "load_older") {
+      const targetAgent = text("agent"), runScope = scope.current;
+      let error: string | null = null;
+      try {
+        const answer = JSON.parse((await callRead({ agent: targetAgent, load_older_unsorted: true })).json);
+        if (answer.error) error = answer.error.message ?? "Older messages could not be loaded.";
+        else if (!answer.list) error = "Older messages could not be loaded.";
+        else if (scope.current === runScope) {
+          loadOlder.current = true;
+          picked.current = applyAnswer(host.id, agent, picked.current, answer);
+          await client.cancelQueries({ queryKey: ["paseo-rooms", "requests", agent ?? null] });
+          if (scope.current === runScope) client.setQueryData(["paseo-rooms", "requests", agent ?? null], answer);
+        }
+      } catch {
+        error = "Paseo did not answer, so older messages could not be loaded.";
+      }
+      loadedOlder.current.push({ agent: targetAgent, error });
+      setOlderLoads(count => count + 1);
+      return;
+    }
     if (said.type !== "mark") return;
     // The page names the agent: the person may have chosen another room since.
-    const agent = text("agent"), row = text("row");
+    const targetAgent = text("agent"), row = text("row");
     let error: string | null = null;
-    try { error = JSON.parse((await callMark({ agent, row, state: said.state === "closed" ? "closed" : "open", name: text("name") })).json).error?.message ?? null; }
+    try { error = JSON.parse((await callMark({ agent: targetAgent, row, state: said.state === "closed" ? "closed" : "open", name: text("name") })).json).error?.message ?? null; }
     catch { error = "Paseo did not answer, so it is not known whether this was saved."; }
     await client.invalidateQueries({ queryKey: ["paseo-rooms", "requests"] });
-    marked.current.push({ agent, row, error });
+    marked.current.push({ agent: targetAgent, row, error });
     setMarks(count => count + 1);
-  }, [callMark, client, openScreen]);
+  }, [agent, callMark, callRead, client, host.id, openScreen]);
 
   const style = useMemo(() => ({ flex: 1, backgroundColor: theme.colors.surface0 }), [theme.colors.surface0]);
   return <View style={style}><HtmlFrame ref={frame} html={html} fill onMessage={onMessage} /></View>;

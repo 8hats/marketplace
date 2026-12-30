@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { bind, bindingFile, desktop, indexFile, writeRecord } from '../test-support/cabinet-records.mjs';
+import { createProtect } from '../server/protect.mjs';
+import { bind, bindingFile, desktop, listFile, writeList, writeRecord } from '../test-support/cabinet-records.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
-import { allPoll, configurePaseo, incidents, start } from '../test-support/plugin.mjs';
+import { allPoll, configurePaseo, incidents, shimSettings, start } from '../test-support/plugin.mjs';
 import { saveSeat, scratch } from '../test-support/storage.mjs';
 
 const origin = 'https://app.agentscoworking.com';
@@ -51,14 +52,20 @@ test('Cabinet never claims an unbound ordinary installation, even with saved sea
   const { home, a, room, launch } = fixture(t);
   await saveSeat({ root: a.storage, room, agentId: 'agent-a' });
   room.requests.length = 0;
-  const before = snapshot(home);
-  assert.throws(() => launch(a), error => error.code === 'storage_unbound' &&
-    error.message.includes('Run ~/.8hats-packages/paseo-rooms/bin/paseo-rooms.py activate for this daemon.'));
-  assert.deepEqual(snapshot(home), before);
-  assert.equal(room.requests.length, 0);
-  bind(home, a);
-  launch(a);
+  const untied = launch(a);
   await allPoll(room, ['agent-a']);
+  assert.equal(fs.existsSync(bindingFile(a.storage)), false);
+  assert.equal(fs.existsSync(listFile(home, a.storage)), false);
+  // Guards are off when untied: the shim runs without Cabinet's empty PATH/NODE_OPTIONS env.
+  const untiedShim = await shimSettings(untied, 'agent-a');
+  assert.equal(untiedShim.env.PATH, undefined);
+  await untied.cleanup();
+  bind(home, a);
+  const since = Date.now();
+  const tied = launch(a);
+  await allPoll(room, ['agent-a'], since);
+  const tiedShim = await shimSettings(tied, 'agent-a');
+  assert.equal(tiedShim.env.PATH, '/dev/null');
 });
 
 test('another daemon home cannot reuse the same server ID, and a changed ID cannot reuse the same home', t => {
@@ -79,7 +86,7 @@ test('a copied binding, changed share setting or untrusted record fails closed b
   assert.throws(() => launch(a, { AC_COWORK_SHARE_DIR: home + '/elsewhere' }), { code: 'storage_owner_mismatch' });
   writeRecord(bindingFile(a.storage), { ...a, storage: b.storage });
   assert.throws(() => launch(a), { code: 'storage_owner_mismatch' });
-  for (const file of [bindingFile(a.storage), indexFile(home)]) {
+  for (const file of [bindingFile(a.storage), listFile(home, a.storage)]) {
     bind(home, a, b);
     fs.chmodSync(file, 0o644);
     assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
@@ -98,17 +105,17 @@ test('a copied binding, changed share setting or untrusted record fails closed b
 test('a private binding also needs a readable matching entry in the account index', t => {
   const { home, a, b, launch } = fixture(t);
   bind(home, a);
-  writeRecord(indexFile(home), { version: 1, daemons: [b] });
-  assert.throws(() => launch(a), { code: 'storage_owner_mismatch' });
-  writeRecord(indexFile(home), { version: 1, daemons: [a, { ...b, storage: a.storage }] });
-  assert.throws(() => launch(a), { code: 'storage_owner_mismatch' });
-  writeRecord(indexFile(home), { version: 1, daemons: [a, { ...a, share_folder: b.share_folder }] });
+  writeList(home, b);
+  assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
+  writeList(home, a, { ...b, storage: a.storage });
+  assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
+  writeList(home, a, { ...a, share_folder: b.share_folder });
   assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
   for (const row of [{ ...b, version: 2 }, { ...b, storage: 'relative' }, { ...b, share_folder: null }]) {
-    writeRecord(indexFile(home), { version: 1, daemons: [a, row] });
+    writeList(home, a, row);
     assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
   }
-  fs.unlinkSync(indexFile(home));
+  fs.unlinkSync(listFile(home, a.storage));
   assert.throws(() => launch(a), { code: 'unsafe_daemon_record' });
 });
 
@@ -118,8 +125,7 @@ test('a home folder behind a link is refused first, with the real path that the 
   fs.mkdirSync(below, { recursive: true });
   fs.symlinkSync(home, linked);
   fs.symlinkSync(path.dirname(below), home + '/parent');
-  const { checkActivation } = await import('../server/daemon-storage.mjs');
-  const env = { PASEO_HOME: a.daemon_home, AC_COWORK_SHARE_DIR: a.share_folder };
+  const env = { PASEO_HOME: a.daemon_home, PASEO_ROOMS_HOME: a.storage, AC_COWORK_SHARE_DIR: a.share_folder };
   for (const registered of [false, true]) {
     if (registered) bind(home, a);
     for (const [cabinetHome, real] of [[linked, home], [home + '/parent/owner', below]]) {
@@ -132,7 +138,9 @@ test('a home folder behind a link is refused first, with the real path that the 
         return true;
       };
       assert.throws(() => launch(a, {}, { cabinetHome, log: line => logs.push(line) }), refusal);
-      assert.throws(() => checkActivation(a.storage, env, cabinetHome), refusal);
+      const checked = await createProtect({ root: a.storage, env, cabinetHome, bindings: { list: () => [] }, initialState: 'untied' }).check();
+      assert.equal(checked.can_protect, false);
+      assert.equal(refusal(checked), true);
       assert.deepEqual(logs, []);
       assert.deepEqual(snapshot(a.storage), before);
     }

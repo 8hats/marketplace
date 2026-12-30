@@ -4,12 +4,15 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { countCues, firstWords, Requests, TIMES_MS } from '../server/requests.mjs';
+import { Bindings, SEAT_DISCONNECTING } from '../server/storage.mjs';
+import { talk } from '../test-support/example-talk.mjs';
+import { fakeAuthor } from '../test-support/fake-room.mjs';
 import { agents, openRequest, runRooms, start, withPaseo } from '../test-support/plugin.mjs';
 import { ShimClient } from '../test-support/shim.mjs';
 import { readRecord, scratch, stopBeforeRemoval, until } from '../test-support/storage.mjs';
 
 const [a, b] = agents, tool = 'room_requests_record';
-const other = { id: 'person-1', name: 'Robin', kind: 'human' };
+const other = fakeAuthor('person-1', 'Robin', { kind: 'human' });
 const file = ({ root, ids }) => path.join(root, 'requests', `${ids[a]}.json`);
 /** The saved marks. The plugin saves the time of a hand-over shortly after the answer, so there may be no file yet. */
 const saved = context => (existsSync(file(context)) ? JSON.parse(readFileSync(file(context), 'utf8')).messages : {});
@@ -24,12 +27,12 @@ async function readNew(shim) {
 
 /** Agent `a` with its tools. `theirs` and `ours` post a message, `list` reads the list as the owner does. */
 async function open(t) {
-  const context = await withPaseo(t), { root, room, ids, plugin, paseo } = context;
+  const context = await withPaseo(t, {}, { roomOptions: { joinEvents: true } }), { root, room, ids, plugin, paseo } = context;
   const { mcpServers } = await plugin.hooks['agent.open.before']({ request: openRequest(a) }, { paseo: paseo.api });
   const shim = new ShimClient(mcpServers['paseo-rooms']);
   stopBeforeRemoval(t, () => shim.close());
   await shim.open();
-  const me = { id: readRecord(root, a, ids[a]).agent_id, name: a, kind: 'agent' };
+  const me = fakeAuthor(readRecord(root, a, ids[a]).agent_id, a);
   // Two messages never get the same time, so that their order is certain.
   const post = async (author, text, reply) => { await delay(2); return room.post('postMessage', text, { senders: { author, ...(reply && { reply_to: { kind: 'message', id: reply } }) } }); };
   const list = async () => {
@@ -52,11 +55,11 @@ test('a message that nobody split is one row with its first words, open until a 
   assert.ok(Date.parse(as_of) >= before);
   assert.deepEqual(looked_at, { messages: 2, from: messages[asked].at, complete: true, files_left_out: 0, notices_left_out: 0, older_gone: 0, older_not_loaded: 0 });
   assert.deepEqual(rows.map(row => [row.id, row.group, row.kind, row.line, row.line_from, row.state, row.part, row.parts, row.now]), [
-    [`${told}/1`, 'them', 'unknown', 'Merge nothing yet.', 'first_words', 'open', 1, 1, 'in_the_room'],
-    [`${asked}/1`, 'us', 'unknown', 'Hello Could you look at **this**? Second line', 'first_words', 'open', 1, 1, 'received'],
+    [`${told}/1`, 'unsorted', 'unknown', 'Merge nothing yet.', 'first_words', 'open', 1, 1, 'in_the_room'],
+    [`${asked}/1`, 'unsorted', 'unknown', 'Hello Could you look at **this**? Second line', 'first_words', 'open', 1, 1, 'received'],
   ]);
   assert.equal(messages[asked].text, '# Hello\n\nCould you look at **this**?\nSecond line');
-  assert.deepEqual([messages[asked].direction, messages[asked].from, messages[told].direction], ['in', other, 'out']);
+  assert.deepEqual([messages[asked].direction, messages[asked].from, messages[told].direction], ['in', { id: 'person-1', name: 'Robin', kind: 'human' }, 'out']);
 });
 
 test('steps that nobody here can see are not visible, never "no"', async t => {
@@ -205,7 +208,7 @@ test('a reply closes no request and ends no hold', async t => {
   await record({ message: id, requests: [{ kind: 'request', line: 'Send', quote: 'Send it.' }, { kind: 'hold', line: 'No merge', quote: 'Do not merge.' }] });
   const reply = await ours('Later.', id), told = await ours('Can you check?'), back = await theirs('Not yet', told), { rows, messages } = await list();
   assert.deepEqual(rows.filter(row => [id, told].includes(row.message)).map(row => [row.message, row.group, row.state, row.now]),
-    [[told, 'them', 'open', 'reply_came_still_open'], [id, 'us', 'open', 'reply_sent_still_open'], [id, 'hold', 'open', 'reply_check']]);
+    [[told, 'unsorted', 'open', 'reply_came_still_open'], [id, 'us', 'open', 'reply_sent_still_open'], [id, 'hold', 'open', 'reply_check']]);
   assert.deepEqual(messages[id].answers, [{ id: reply, at: messages[reply].at, linked: true, recorded: [] }]);
   assert.deepEqual(stepOf(messages[told], 'answered'), { step: 'answered', state: 'known', at: messages[back].at, by: back });
 });
@@ -352,11 +355,20 @@ test('text of the room reaches the terminal as plain ASCII and comes back letter
   assert.ok(root);
 });
 
-test('looking changes nothing: no file, no read mark, no confirmation', async t => {
-  const { theirs, list, root, room } = await open(t);
-  await theirs('Hello');
+test('looking sends nothing to the room and notes only kind and time of messages from others', async t => {
+  const context = await open(t), { theirs, list, root, room } = context;
+  const id = await theirs('Hello from them');
+  const first = await list();
+  assert.deepEqual([room.acknowledged, room.posted], [[], []]);
+  assert.deepEqual(saved(context), { [id]: { kind: 'message', posted_at: first.messages[id].at } });
+  const raw = readFileSync(file(context), 'utf8');
+  assert.doesNotMatch(raw, /Hello|Robin/);
+  // A second look writes nothing when nothing is missing.
+  const beforeMtime = statSync(file(context)).mtimeMs;
+  await delay(10);
   await list();
-  assert.deepEqual([readdirSync(path.join(root, 'requests')), room.acknowledged, room.posted], [[], [], []]);
+  assert.equal(statSync(file(context)).mtimeMs, beforeMtime);
+  assert.deepEqual([room.acknowledged, room.posted], [[], []]);
 });
 
 test('wrong use of the command', async t => {
@@ -383,7 +395,9 @@ test('a damaged file is set aside and shown, one of a newer version is left alon
   assert.equal((await list()).problems.damaged, 0);
   writeFileSync(file(context), '{"version":1,"messages":{"x":{"marks":{"1":{"state":"gone"}}}}}', { mode: 0o600 });
   assert.equal((await list()).problems.damaged, 1);
-  assert.equal(readdirSync(path.join(root, 'requests')).length, 1);
+  const files = readdirSync(path.join(root, 'requests'));
+  assert.equal(files.filter(name => name.endsWith('.damaged')).length, 1);
+  assert.deepEqual(Object.keys(saved(context)), [id]);
   writeFileSync(file(context), '{"version":2}', { mode: 0o600 });
   assert.match((await rooms('close', a, `${id}/1`, '--by', 'Kim')).stderr, /^unsupported_requests_version/);
   assert.equal(readFileSync(file(context), 'utf8'), '{"version":2}');
@@ -391,10 +405,15 @@ test('a damaged file is set aside and shown, one of a newer version is left alon
 
 /** The module alone, with one connection. */
 function alone(t) {
-  const root = scratch(t), lines = [], list = [{ connection: { connection_id: 'c' } }];
+  const root = scratch(t), lines = [], list = [{ agentId: a, connection: { connection_id: 'c' } }];
   const requests = new Requests({ root, bindings: { list: () => list }, log: line => lines.push(line) }), name = path.join(root, 'requests', 'c.json');
   /** A room with these messages, by id. A test can change them, as the real room service never should. */
-  const messages = {}, client = { row: { agent_id: 'me', display_name: 'Me' }, request: async route => (route.startsWith('/messages?') ? { items: Object.values(messages).filter(({ hidden }) => !hidden) } : structuredClone(messages[route.split('/').at(-1)])) };
+  const messages = {}, client = {
+    row: { agent_id: 'me', display_name: 'Me', membership_id: 'mem-default', history_end: 1 },
+    request: async route => (route.startsWith('/events?')
+      ? { events: [{ seq: 1, event_id: 'evt-join', kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: 'mem-default' }, at: '2029-01-01T00:00:00Z' }], cursor: 1, has_more: false }
+      : route.startsWith('/messages?') ? { items: Object.values(messages).filter(({ hidden }) => !hidden) } : structuredClone(messages[route.split('/').at(-1)])),
+  };
   const put = (id, text, at, more) => { messages[id] = { id, text, at, author: other, ...more }; };
   const seat = { agentId: a, connectionId: 'c', roomName: 'Room', client };
   return { root, lines, list, requests, name, messages, put, seat, read: () => JSON.parse(readFileSync(name, 'utf8')).messages };
@@ -520,4 +539,921 @@ test('the count of sentences that look like a request, and the first words', () 
   assert.deepEqual(['Thanks.', 'Could you please look?', 'Could you look? Please.', '1. one\n2) two', '1. Could you look? It is urgent.\n2. Is it dry? Can you come?', 'Merge nothing. Let us know'].map(countCues), [0, 1, 2, 2, 3, 2]);
   assert.equal(firstWords(`> ${'🙂'.repeat(200)}`), `${'🙂'.repeat(159)}…`);
   assert.equal(firstWords('\n- a\n\n b '), 'a b');
+});
+
+test('nothing is written to the marks file once disconnect starts, including while waiting for the room', async t => {
+  const { requests, lines, list, name, put, seat } = alone(t);
+  put('m1', 'One?', '2030-01-01T10:00:00Z');
+  const asking = Promise.withResolvers(), release = Promise.withResolvers();
+  const baseRequest = seat.client.request;
+  seat.client.request = async route => {
+    if (route === '/messages/m1') { asking.resolve(); await release.promise; }
+    return baseRequest(route);
+  };
+
+  const pendingMark = requests.mark(seat, 'm1/1', 'closed', 'Kim');
+  await asking.promise;
+  list[0].connection.state = 'paused';
+  list[0].connection.reason = SEAT_DISCONNECTING;
+  release.resolve();
+  const expectedDisconnectMsg = `disconnect_in_progress: This connection is being disconnected. Nothing was marked. Run "rooms disconnect ${a}" to finish.`;
+  await assert.rejects(pendingMark, { code: 'disconnect_in_progress', message: expectedDisconnectMsg });
+  assert.equal(existsSync(name), false);
+
+  seat.client.request = baseRequest;
+  await assert.rejects(requests.record(seat, { message: 'm1', requests: [{ kind: 'request', line: 'One', quote: 'One?' }] }), { code: 'disconnect_in_progress', message: expectedDisconnectMsg });
+  requests.given(a, 'c', ['m1']);
+  requests.proven(a, 'c', ['m1']);
+  assert.ok(lines.some(line => /could not save when messages were given code=disconnect_in_progress$/.test(line)), lines.join('\n'));
+  assert.equal(existsSync(name), false);
+
+  // Reading the list may go on while the seat is still open.
+  const { rows } = await requests.list(seat);
+  assert.equal(rows.length, 1);
+  assert.equal(existsSync(name), false);
+});
+
+test('after a slow disconnect with concurrent mark attempts, no marks file is left behind', async t => {
+  const { root, room, ids, plugin, paseo } = await withPaseo(t, {}, { disconnectMs: 300 });
+  const { mcpServers } = await plugin.hooks['agent.open.before']({ request: openRequest(a) }, { paseo: paseo.api });
+  const shim = new ShimClient(mcpServers['paseo-rooms']);
+  stopBeforeRemoval(t, () => shim.close());
+  await shim.open();
+
+  const m1 = await room.post('postMessage', 'First?', { senders: { author: other } });
+  const m2 = await room.post('postMessage', 'Second?', { senders: { author: other } });
+  assert.equal((await plugin.calls.mark({ agent: a, row: `${m1}/1`, state: 'closed', name: 'Kim' })).error, null);
+  assert.equal((await shim.call(tool, { message: m2, requests: [{ kind: 'request', line: 'Second', quote: 'Second?' }] })).status, 'recorded');
+  const marksFile = path.join(root, 'requests', `${ids[a]}.json`);
+  const before = readFileSync(marksFile, 'utf8');
+
+  const posting = Promise.withResolvers(), release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  room.onMessage = async post => { posting.resolve(); await release.promise; return post(); };
+  const call = shim.call('ac_message', { text: 'slow message' });
+  await posting.promise;
+
+  const first = await runRooms(root, ['disconnect', a]);
+  assert.equal(first.code, 1);
+  assert.match(first.stderr, /^disconnect_in_progress:/);
+
+  // Page mark, CLI close, and CLI reopen are refused without changing the marks file, naming the command that finishes disconnect.
+  const finishHint = `Run "rooms disconnect ${a}" to finish.`;
+  const pageMarked = await plugin.calls.mark({ agent: a, row: `${m2}/1`, state: 'closed', name: 'Kim' });
+  assert.equal(pageMarked.result, null);
+  assert.equal(pageMarked.error?.code, 'disconnect_in_progress');
+  assert.match(pageMarked.error?.message ?? '', /being disconnected.*Nothing was marked/i);
+  assert.ok(pageMarked.error?.message?.includes(finishHint), pageMarked.error?.message);
+  const cliClose = await runRooms(root, ['close', a, `${m2}/1`, '--by', 'Kim']);
+  assert.equal(cliClose.code, 1);
+  assert.match(cliClose.stderr, /^disconnect_in_progress:/);
+  assert.ok(cliClose.stderr.includes(finishHint), cliClose.stderr);
+  const cliReopen = await runRooms(root, ['reopen', a, `${m1}/1`, '--by', 'Kim']);
+  assert.equal(cliReopen.code, 1);
+  assert.match(cliReopen.stderr, /^disconnect_in_progress:/);
+  assert.ok(cliReopen.stderr.includes(finishHint), cliReopen.stderr);
+  assert.equal(readFileSync(marksFile, 'utf8'), before);
+
+  // Finish disconnect and confirm no marks file of that connection stays behind.
+  release.resolve();
+  assert.equal((await call).sent, true);
+  await until(() => new Bindings(root).connections(a).length === 0, 'background disconnect completes');
+  assert.deepEqual(readdirSync(path.join(root, 'requests')).filter(name => name.startsWith(ids[a])), []);
+});
+
+test('author names come from display_name first, then legacy name, and blank or missing names stay null', async t => {
+  const { requests, put, seat } = alone(t), at = '2030-01-01T10:00:00Z';
+  const html = '<img src=x onerror=alert(1)>';
+  put('real', 'From display_name', at, { author: fakeAuthor('a1', '  Sage  ') });
+  put('both', 'Both fields', at, { author: { ...fakeAuthor('a2', 'Cedar'), name: 'OldName' } });
+  put('blank-display', 'Blank display_name', at, { author: { ...fakeAuthor('a3', '   '), name: 'Fallback' } });
+  put('legacy', 'Only legacy name', at, { author: { id: 'a4', kind: 'human', name: 'Legacy' } });
+  put('blank-both', 'Blank both', at, { author: { ...fakeAuthor('a5', '  '), name: '\t\n' } });
+  put('missing', 'Missing both', at, { author: { id: 'a6', kind: 'agent' } });
+  put('non-string', 'Non-string names', at, { author: { id: 'a7', kind: 'agent', display_name: 42, name: { bad: true } } });
+  put('hostile', 'HTML name', at, { author: fakeAuthor('a8', html) });
+
+  const { messages } = await requests.list(seat);
+  assert.deepEqual(Object.fromEntries(Object.entries(messages).map(([id, message]) => [id, message.from.name])), {
+    real: 'Sage',
+    both: 'Cedar',
+    'blank-display': 'Fallback',
+    legacy: 'Legacy',
+    'blank-both': null,
+    missing: null,
+    'non-string': null,
+    hostile: html,
+  });
+  assert.deepEqual(fakeAuthor('p1', 'Robin', { kind: 'human' }), {
+    id: 'p1', kind: 'human', display_name: 'Robin', role_labels: [], attribution: 'verified',
+  });
+});
+
+test('summary counts open split requests, unsorted messages, unknown notes, and newest hand-over time without touching files', async t => {
+  const { root, requests, put, seat, name, read } = alone(t), folder = path.dirname(name), me = fakeAuthor('me', 'Me');
+  assert.deepEqual(requests.summary('c'), { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: true });
+  assert.equal(existsSync(folder), false);
+  assert.deepEqual(requests.summary('../bad'), { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: false });
+
+  put('m1', 'One. Two. Three. Four. Five. Six.', '2030-01-01T10:00:00Z');
+  put('r1', 'Done.', '2030-01-01T10:05:00Z', { author: me });
+  put('m2', 'Just news.', '2030-01-01T10:10:00Z');
+  put('m3', 'Unsplit?', '2030-01-01T10:20:00Z');
+  put('m4', 'Typed unsplit?', '2030-01-01T10:25:00Z');
+  await requests.record(seat, {
+    message: 'm1',
+    requests: [
+      { kind: 'request', line: 'Open request', quote: 'One.' },
+      { kind: 'wish', line: 'Open wish', quote: 'Two.' },
+      { kind: 'hold', line: 'Hold does not count', quote: 'Three.' },
+      { kind: 'request', line: 'Closed request', quote: 'Four.' },
+      { kind: 'request', line: 'Answered request', quote: 'Five.' },
+      { kind: 'request', line: 'Reopened after answer', quote: 'Six.' },
+    ],
+    answers: [{ message: 'm1', part: 5, reply: 'r1' }, { message: 'm1', part: 6, reply: 'r1' }],
+  });
+  await requests.mark(seat, 'm1/4', 'closed', 'Kim');
+  await requests.mark(seat, 'm1/6', 'open', 'Kim');
+  await requests.record(seat, { message: 'm2', requests: [], line: 'News only' });
+  await requests.mark(seat, 'm2/1', 'open', 'Kim');
+  requests.given(a, 'c', ['m1']);
+  await delay(5);
+  requests.given(a, 'c', [{ id: 'm4', kind: 'message', posted_at: '2030-01-01T10:25:00Z' }]);
+  await delay(5);
+  requests.given(a, 'c', ['m3']);
+  await delay(5);
+  requests.proven(a, 'c', ['m3']);
+
+  const saved = read();
+  let roomCalls = 0;
+  const baseRequest = seat.client.request;
+  seat.client.request = async (...args) => { roomCalls++; return baseRequest(...args); };
+  assert.deepEqual(requests.summary('c'), { open: 4, unsorted: 1, unknown: 1, lastGiven: Date.parse(saved.m3.proven_at), readable: true });
+  assert.equal(roomCalls, 0);
+
+  // Unreadable, damaged, wrong-version, or unsafe notes report readable: false and stay untouched.
+  chmodSync(name, 0o000);
+  try { assert.deepEqual(requests.summary('c'), { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: false }); }
+  finally { chmodSync(name, 0o600); }
+  for (const raw of ['{broken', JSON.stringify({ version: 2, messages: {} }), JSON.stringify({ version: 1, messages: { bad: { given_at: 'not-a-time' } } })]) {
+    writeFileSync(name, raw, { mode: 0o600 });
+    assert.deepEqual(requests.summary('c'), { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: false });
+    assert.equal(readFileSync(name, 'utf8'), raw);
+    assert.deepEqual(readdirSync(folder), ['c.json']);
+  }
+  const elsewhere = path.join(root, 'elsewhere');
+  renameSync(folder, elsewhere);
+  symlinkSync(elsewhere, folder);
+  assert.deepEqual(requests.summary('c'), { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: false });
+});
+
+test('row groups follow the precedence rules and summary().open matches us, them, and replied', async t => {
+  const { requests, put, seat } = alone(t), me = fakeAuthor('me', 'Me'), ts = i => `2030-01-01T10:${String(i).padStart(2, '0')}:00Z`;
+  // 1. Closed, answered, and pure "asks nothing" -> rest.
+  put('closed-req', 'Close this?', ts(1));
+  put('answered-req', 'Answer this?', ts(2));
+  put('answer-msg', 'Answered.', ts(3), { author: me });
+  put('pure-msg', 'Just news.', ts(4));
+  // 2. Holds (including a hold closed and reopened by a person) -> hold.
+  put('hold-in', 'Do not deploy yet.', ts(5));
+  put('hold-out', 'Wait on the merge.', ts(6), { author: me });
+  // 3. Reopened by a person -> us/them regardless of reply or sorting.
+  put('reopen-unsorted-in', 'Unsorted from them?', ts(7));
+  put('reopen-unsorted-out', 'Unsorted from us?', ts(8), { author: me });
+  put('reopen-pure', 'Missed request.', ts(9));
+  put('reopen-replied', 'Check valve?', ts(10));
+  put('reopen-replied-back', 'Checked.', ts(11), { author: me, reply_to: { kind: 'message', id: 'reopen-replied' } });
+  // 4. Unsorted (no split), with or without a linked reply -> unsorted.
+  put('unsorted-in', 'Unsorted incoming.', ts(12));
+  put('unsorted-in-replied', 'Unsorted with reply.', ts(13));
+  put('unsorted-in-back', 'Got it.', ts(14), { author: me, reply_to: { kind: 'message', id: 'unsorted-in-replied' } });
+  put('unsorted-out', 'Unsorted outgoing.', ts(15), { author: me });
+  // 5. Single recorded request or wish with linked reply -> replied.
+  put('replied-req-in', 'Single request in?', ts(16));
+  put('replied-req-in-back', 'Looked at it.', ts(17), { author: me, reply_to: { kind: 'message', id: 'replied-req-in' } });
+  put('replied-wish-out', 'Nice to have out.', ts(18), { author: me });
+  put('replied-wish-out-back', 'Noted.', ts(19), { reply_to: { kind: 'message', id: 'replied-wish-out' } });
+  // 6. Multi-request with linked reply and plain recorded requests/wishes -> us/them.
+  put('multi-in', 'First? Second?', ts(20));
+  put('multi-in-back', 'On the first.', ts(21), { author: me, reply_to: { kind: 'message', id: 'multi-in' } });
+  put('plain-in', 'Plain request in?', ts(22));
+  put('plain-out', 'Plain wish out.', ts(23), { author: me });
+
+  await requests.record(seat, { message: 'closed-req', requests: [{ kind: 'request', line: 'Close', quote: 'Close this?' }] });
+  await requests.mark(seat, 'closed-req/1', 'closed', 'Kim');
+  await requests.record(seat, { message: 'answered-req', requests: [{ kind: 'request', line: 'Answer', quote: 'Answer this?' }], answers: [{ message: 'answered-req', part: 1, reply: 'answer-msg' }] });
+  await requests.record(seat, { message: 'answer-msg', requests: [], line: 'Answered' });
+  await requests.record(seat, { message: 'pure-msg', requests: [], line: 'News' });
+  await requests.record(seat, { message: 'hold-in', requests: [{ kind: 'hold', line: 'Hold in', quote: 'Do not deploy yet.' }] });
+  await requests.mark(seat, 'hold-in/1', 'closed', 'Kim');
+  await requests.mark(seat, 'hold-in/1', 'open', 'Kim');
+  await requests.record(seat, { message: 'hold-out', requests: [{ kind: 'hold', line: 'Hold out', quote: 'Wait on the merge.' }] });
+  await requests.mark(seat, 'reopen-unsorted-in/1', 'closed', 'Kim');
+  await requests.mark(seat, 'reopen-unsorted-in/1', 'open', 'Kim');
+  await requests.mark(seat, 'reopen-unsorted-out/1', 'closed', 'Kim');
+  await requests.mark(seat, 'reopen-unsorted-out/1', 'open', 'Kim');
+  await requests.record(seat, { message: 'reopen-pure', requests: [], line: 'Nothing' });
+  await requests.mark(seat, 'reopen-pure/1', 'open', 'Kim');
+  await requests.record(seat, { message: 'reopen-replied', requests: [{ kind: 'request', line: 'Check valve', quote: 'Check valve?' }] });
+  await requests.mark(seat, 'reopen-replied/1', 'closed', 'Kim');
+  await requests.mark(seat, 'reopen-replied/1', 'open', 'Kim');
+  await requests.record(seat, { message: 'reopen-replied-back', requests: [], line: 'Checked' });
+  await requests.record(seat, { message: 'unsorted-in-back', requests: [], line: 'Got it' });
+  await requests.record(seat, { message: 'replied-req-in', requests: [{ kind: 'request', line: 'Single in', quote: 'Single request in?' }] });
+  await requests.record(seat, { message: 'replied-req-in-back', requests: [], line: 'Looked' });
+  await requests.record(seat, { message: 'replied-wish-out', requests: [{ kind: 'wish', line: 'Single out', quote: 'Nice to have out.' }] });
+  await requests.record(seat, { message: 'replied-wish-out-back', requests: [], line: 'Noted' });
+  await requests.record(seat, { message: 'multi-in', requests: [{ kind: 'request', line: 'First', quote: 'First?' }, { kind: 'request', line: 'Second', quote: 'Second?' }] });
+  await requests.record(seat, { message: 'multi-in-back', requests: [], line: 'On the first' });
+  await requests.record(seat, { message: 'plain-in', requests: [{ kind: 'request', line: 'Plain in', quote: 'Plain request in?' }] });
+  await requests.record(seat, { message: 'plain-out', requests: [{ kind: 'wish', line: 'Plain out', quote: 'Plain wish out.' }] });
+
+  const { rows } = await requests.list(seat);
+  const byId = Object.fromEntries(rows.map(row => [row.id, row.group]));
+  assert.deepEqual({
+    'closed-req/1': byId['closed-req/1'],
+    'answered-req/1': byId['answered-req/1'],
+    'pure-msg/1': byId['pure-msg/1'],
+    'hold-in/1': byId['hold-in/1'],
+    'hold-out/1': byId['hold-out/1'],
+    'reopen-unsorted-in/1': byId['reopen-unsorted-in/1'],
+    'reopen-unsorted-out/1': byId['reopen-unsorted-out/1'],
+    'reopen-pure/1': byId['reopen-pure/1'],
+    'reopen-replied/1': byId['reopen-replied/1'],
+    'unsorted-in/1': byId['unsorted-in/1'],
+    'unsorted-in-replied/1': byId['unsorted-in-replied/1'],
+    'unsorted-out/1': byId['unsorted-out/1'],
+    'replied-req-in/1': byId['replied-req-in/1'],
+    'replied-wish-out/1': byId['replied-wish-out/1'],
+    'multi-in/1': byId['multi-in/1'],
+    'multi-in/2': byId['multi-in/2'],
+    'plain-in/1': byId['plain-in/1'],
+    'plain-out/1': byId['plain-out/1'],
+  }, {
+    'closed-req/1': 'rest',
+    'answered-req/1': 'rest',
+    'pure-msg/1': 'rest',
+    'hold-in/1': 'hold',
+    'hold-out/1': 'hold',
+    'reopen-unsorted-in/1': 'us',
+    'reopen-unsorted-out/1': 'them',
+    'reopen-pure/1': 'us',
+    'reopen-replied/1': 'us',
+    'unsorted-in/1': 'unsorted',
+    'unsorted-in-replied/1': 'unsorted',
+    'unsorted-out/1': 'unsorted',
+    'replied-req-in/1': 'replied',
+    'replied-wish-out/1': 'replied',
+    'multi-in/1': 'us',
+    'multi-in/2': 'us',
+    'plain-in/1': 'us',
+    'plain-out/1': 'them',
+  });
+  const counted = rows.filter(row => ['us', 'them', 'replied'].includes(row.group)).length;
+  assert.equal(counted, 10);
+  assert.equal(requests.summary('c').open, counted);
+});
+
+test('sorting an unsorted message moves its row, and closing then reopening an unsorted row moves it to rest then us', async t => {
+  const { requests, put, seat } = alone(t), me = fakeAuthor('me', 'Me');
+  put('m1', 'Please check the roof.', '2030-01-01T10:00:00Z');
+  put('m2', 'Please check the tap.', '2030-01-01T10:01:00Z');
+  put('r2', 'Checking now.', '2030-01-01T10:02:00Z', { author: me, reply_to: { kind: 'message', id: 'm2' } });
+  put('m3', 'Please check the lock.', '2030-01-01T10:03:00Z');
+  const groupOfRow = async id => (await requests.list(seat)).rows.find(row => row.id === id).group;
+
+  assert.deepEqual([await groupOfRow('m1/1'), await groupOfRow('m2/1'), await groupOfRow('m3/1'), requests.summary('c').open], ['unsorted', 'unsorted', 'unsorted', 0]);
+  await requests.record(seat, { message: 'm1', requests: [{ kind: 'request', line: 'Check roof', quote: 'Please check the roof.' }] });
+  await requests.record(seat, { message: 'm2', requests: [{ kind: 'request', line: 'Check tap', quote: 'Please check the tap.' }] });
+  assert.deepEqual([await groupOfRow('m1/1'), await groupOfRow('m2/1'), requests.summary('c').open], ['us', 'replied', 2]);
+
+  await requests.mark(seat, 'm3/1', 'closed', 'Kim');
+  assert.deepEqual([await groupOfRow('m3/1'), requests.summary('c').open], ['rest', 2]);
+  await requests.mark(seat, 'm3/1', 'open', 'Kim');
+  assert.deepEqual([await groupOfRow('m3/1'), requests.summary('c').open], ['us', 3]);
+});
+
+test('example talk matches hand-counted groups and summary().open', async t => {
+  const { requests, put, seat } = alone(t), me = fakeAuthor('me', 'Me'), start = Date.parse('2030-02-22T12:00:00Z');
+  let seq = 0;
+  const post = (author, text, { minutes, reply }) => {
+    const id = `msg-${++seq}`;
+    put(id, text, new Date(start - minutes * 60000).toISOString(), { author, ...(reply && { reply_to: { kind: 'message', id: reply } }) });
+    return id;
+  };
+  await talk({
+    theirs: (text, more) => post(fakeAuthor(more.name, more.name, { kind: 'human' }), text, more),
+    ours: (text, more) => post(me, text, more),
+    record: args => requests.record(seat, args),
+    mark: (row, state, name) => requests.mark(seat, row, state, name),
+  });
+  const { rows } = await requests.list(seat);
+  const counts = rows.reduce((all, row) => ({ ...all, [row.group]: (all[row.group] ?? 0) + 1 }), {});
+  assert.equal(rows.length, 18);
+  assert.deepEqual(counts, { us: 3, them: 3, hold: 1, replied: 2, unsorted: 3, rest: 6 });
+  assert.equal(requests.summary('c').open, counts.us + counts.them + counts.replied);
+  assert.equal(requests.summary('c').open, 8);
+});
+
+test('a recorded open request whose message the room no longer has is in summary().open and older_gone, and has no row', async t => {
+  const { requests, messages, put, seat } = alone(t);
+  put('gone', 'Please check the pump.', '2030-01-01T10:00:00Z');
+  await requests.record(seat, { message: 'gone', requests: [{ kind: 'request', line: 'Check the pump', quote: 'Please check the pump.' }] });
+  delete messages.gone;
+  const baseRequest = seat.client.request;
+  seat.client.request = async route => {
+    if (route === '/messages/gone') throw Object.assign(new Error('not found'), { code: 'not_found' });
+    return baseRequest(route);
+  };
+  assert.deepEqual(requests.summary('c'), { open: 1, unsorted: 0, unknown: 0, lastGiven: 0, readable: true });
+  const { rows, looked_at } = await requests.list(seat);
+  assert.deepEqual(rows, []);
+  assert.equal(looked_at.older_gone, 1);
+});
+
+test('unsorted messages stay counted after 230 newer entries and load on request', async t => {
+  const { requests, messages, put, seat } = alone(t), me = fakeAuthor('me', 'Me');
+  const t1 = '2030-01-01T10:00:00Z', t2 = '2030-01-03T11:30:00Z';
+  put('old-1', 'First unsorted?', t1);
+  put('old-2', 'Second unsorted?', t2);
+  // First look notes both messages from the other side.
+  const initial = await requests.list(seat);
+  assert.deepEqual(initial.unsorted_older, { count: 0, from: null, to: null, unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+  assert.equal(requests.summary('c').unsorted, 2);
+
+  // 230 newer entries push both older unsorted messages past the 200-entry window.
+  messages['old-1'].hidden = true;
+  messages['old-2'].hidden = true;
+  for (let i = 1; i <= 230; i++) {
+    put(`new-${i}`, `Our note ${i}`, new Date(Date.parse('2030-01-04T00:00:00Z') + i * 60000).toISOString(), { author: me, hidden: i <= 30 });
+  }
+  const withoutOlder = await requests.list(seat);
+  assert.equal(withoutOlder.rows.some(row => row.message === 'old-1' || row.message === 'old-2'), false);
+  assert.deepEqual(withoutOlder.unsorted_older, { count: 2, from: t1, to: t2, unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+  assert.equal(requests.summary('c').unsorted, 2);
+
+  const withOlder = await requests.list(seat, { loadOlderUnsorted: true });
+  assert.deepEqual(withOlder.unsorted_older, { count: 0, from: null, to: null, unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+  const loadedIds = withOlder.rows.filter(row => row.message.startsWith('old-')).map(row => [row.id, row.group, row.line]);
+  assert.deepEqual(loadedIds, [['old-2/1', 'unsorted', 'Second unsorted?'], ['old-1/1', 'unsorted', 'First unsorted?']]);
+  assert.equal(requests.summary('c').unsorted, 2);
+});
+
+test('after 91 days an unsorted message note stays while file, notice, untyped, and expired gone notes are deleted', t => {
+  const { requests, name, read } = alone(t);
+  const old = new Date(Date.now() - TIMES_MS - 864e5).toISOString();
+  const veryOld = new Date(Date.now() - TIMES_MS - 30 * 864e5).toISOString();
+  const recent = new Date(Date.now() - 864e5).toISOString();
+  const now = new Date().toISOString();
+  mkdirSync(path.dirname(name), { recursive: true, mode: 0o700 });
+  writeFileSync(name, JSON.stringify({
+    version: 1,
+    messages: {
+      'old-msg': { kind: 'message', posted_at: veryOld, given_at: veryOld },
+      'old-gone-recent': { kind: 'message', posted_at: veryOld, given_at: veryOld, gone: recent },
+      'old-gone-expired': { kind: 'message', posted_at: veryOld, given_at: veryOld, gone: old },
+      'old-gone-marked': { kind: 'message', posted_at: veryOld, gone: old, marks: { 1: { state: 'closed', by: { kind: 'person', name: 'Kim' }, at: old } } },
+      'old-file': { kind: 'file', posted_at: old, given_at: old },
+      'old-notice': { kind: 'notice', posted_at: old, given_at: old },
+      'old-legacy': { given_at: old, proven_at: old, agent: a },
+      'old-marked': { given_at: old, marks: { 1: { state: 'closed', by: { kind: 'person', name: 'Kim' }, at: old } } },
+    },
+  }), { mode: 0o600 });
+  requests.given(a, 'c', [{ id: 'fresh', kind: 'message', posted_at: now }]);
+  assert.deepEqual(Object.keys(read()).sort(), ['fresh', 'old-gone-marked', 'old-gone-recent', 'old-marked', 'old-msg']);
+
+  // Boolean gone: true is not accepted.
+  const second = alone(t);
+  mkdirSync(path.dirname(second.name), { recursive: true, mode: 0o700 });
+  writeFileSync(second.name, JSON.stringify({ version: 1, messages: { 'bad-gone': { kind: 'message', posted_at: now, gone: true } } }), { mode: 0o600 });
+  assert.equal(second.requests.summary('c').readable, false);
+});
+
+test('notes from 0.6.0 without kind are counted as unknown and typed when seen or loaded', async t => {
+  const { requests, put, seat, name, read } = alone(t);
+  const atMsg = '2030-01-01T10:00:00Z', atFile = '2030-01-01T10:05:00Z', atNotice = '2030-01-01T10:10:00Z';
+  put('u-msg', 'Older legacy message?', atMsg, { hidden: true });
+  put('u-file', 'x.txt', atFile, { hidden: true, attachment: { filename: 'x.txt' } });
+  put('u-notice', 'Room notice', atNotice, { hidden: true, author: { id: 'system:room', kind: 'room' } });
+  put('seen-file', 'y.txt', '2030-01-02T10:00:00Z', { attachment: { filename: 'y.txt' } });
+  put('seen-notice', 'Seen notice', '2030-01-02T10:05:00Z', { author: { id: 'system:room', kind: 'room' } });
+
+  mkdirSync(path.dirname(name), { recursive: true, mode: 0o700 });
+  writeFileSync(name, JSON.stringify({
+    version: 1,
+    messages: {
+      'u-msg': { given_at: atMsg },
+      'u-file': { given_at: atFile },
+      'u-notice': { given_at: atNotice },
+      'seen-file': { given_at: '2030-01-02T10:00:00Z' },
+      'seen-notice': { given_at: '2030-01-02T10:05:00Z' },
+    },
+  }), { mode: 0o600 });
+
+  assert.deepEqual(requests.summary('c'), { open: 0, unsorted: 0, unknown: 5, lastGiven: Date.parse('2030-01-02T10:05:00Z'), readable: true });
+
+  const first = await requests.list(seat);
+  assert.deepEqual(first.rows, []);
+  assert.deepEqual(first.unsorted_older, { count: 0, from: null, to: null, unknown: 3, gone: 0, failed: 0, over_limit: 0 });
+  assert.deepEqual([read()['seen-file'].kind, read()['seen-notice'].kind], ['file', 'notice']);
+  assert.deepEqual([requests.summary('c').unsorted, requests.summary('c').unknown], [0, 3]);
+
+  const loaded = await requests.list(seat, { loadOlderUnsorted: true });
+  assert.deepEqual(loaded.rows.map(row => [row.id, row.group]), [['u-msg/1', 'unsorted']]);
+  assert.deepEqual(loaded.unsorted_older, { count: 0, from: null, to: null, unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+  assert.deepEqual([read()['u-msg'].kind, read()['u-msg'].posted_at, read()['u-file'].kind, read()['u-notice'].kind], ['message', atMsg, 'file', 'notice']);
+  assert.deepEqual([requests.summary('c').unsorted, requests.summary('c').unknown], [1, 0]);
+
+  const again = await requests.list(seat);
+  assert.deepEqual(again.unsorted_older, { count: 1, from: atMsg, to: atMsg, unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+});
+
+test('files, notices, and own messages are never counted as unsorted; handover notes kind and time without text', async t => {
+  const { requests, put, seat, name, read } = alone(t), me = fakeAuthor('me', 'Me');
+  put('own-1', 'Our own message', '2030-01-01T10:00:00Z', { author: me });
+  put('file-1', 'report.pdf', '2030-01-01T10:01:00Z', { attachment: { filename: 'report.pdf' } });
+  put('notice-1', 'Heartbeat', '2030-01-01T10:02:00Z', { author: { id: 'system:room', kind: 'room' } });
+  const emptyList = await requests.list(seat);
+  assert.equal(existsSync(name), false);
+  assert.deepEqual(emptyList.unsorted_older, { count: 0, from: null, to: null, unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+  assert.deepEqual([requests.summary('c').unsorted, requests.summary('c').unknown], [0, 0]);
+
+  put('their-1', 'Their secret question?', '2030-01-01T10:03:00Z');
+  await requests.list(seat);
+  assert.deepEqual(Object.keys(read()), ['their-1']);
+  assert.deepEqual(read()['their-1'], { kind: 'message', posted_at: '2030-01-01T10:03:00Z' });
+  assert.equal(requests.summary('c').unsorted, 1);
+
+  // Also check real handover through ac_messages writes kind and posted_at, with no text, name, or title.
+  const context = await open(t), { root, paseo, shim, room, ids } = context;
+  const msgId = await context.theirs('Secret handover body');
+  const noticeId = room.post('roomHeartbeatNotice', 'Room notice body', { author: { id: 'system:room', kind: 'room' } });
+  await context.ours('Our own sent message');
+  await until(() => readRecord(root, a, ids[a]).staged.length >= 2, 'staged handover events');
+  await paseo.startTurn(a);
+  await readNew(shim);
+  await until(() => saved(context)[msgId]?.given_at && saved(context)[noticeId]?.given_at, 'handover notes written');
+  const notes = saved(context);
+  assert.equal(notes[msgId].kind, 'message');
+  assert.ok(Number.isFinite(Date.parse(notes[msgId].posted_at)));
+  assert.equal(notes[noticeId].kind, 'notice');
+  assert.equal(Object.keys(notes).length, 2);
+  const raw = readFileSync(file(context), 'utf8');
+  assert.doesNotMatch(raw, /Secret handover body|Room notice body|Robin/);
+});
+
+test('sorting, closing, or reopening an older unsorted message removes it from unsorted_older', async t => {
+  const { requests, messages, put, seat } = alone(t);
+  put('m-sort', 'Please check the roof.', '2030-01-01T10:00:00Z');
+  put('m-empty', 'Just thanks.', '2030-01-01T10:05:00Z');
+  put('m-close', 'Old question?', '2030-01-01T10:10:00Z');
+  put('m-reopen', 'Another old question?', '2030-01-01T10:15:00Z');
+  await requests.list(seat);
+  for (const id of ['m-sort', 'm-empty', 'm-close', 'm-reopen']) messages[id].hidden = true;
+
+  assert.equal((await requests.list(seat)).unsorted_older.count, 4);
+  assert.equal(requests.summary('c').unsorted, 4);
+
+  await requests.record(seat, { message: 'm-sort', requests: [{ kind: 'request', line: 'Check roof', quote: 'Please check the roof.' }] });
+  let listed = await requests.list(seat);
+  assert.equal(listed.unsorted_older.count, 3);
+  assert.equal(listed.rows.find(row => row.id === 'm-sort/1').group, 'us');
+  assert.deepEqual([requests.summary('c').open, requests.summary('c').unsorted], [1, 3]);
+
+  await requests.record(seat, { message: 'm-empty', requests: [], line: 'Thanks' });
+  listed = await requests.list(seat);
+  assert.equal(listed.unsorted_older.count, 2);
+  assert.equal(listed.rows.some(row => row.message === 'm-empty'), false);
+
+  await requests.mark(seat, 'm-close/1', 'closed', 'Kim');
+  listed = await requests.list(seat);
+  assert.equal(listed.unsorted_older.count, 1);
+  assert.equal(listed.rows.some(row => row.message === 'm-close'), false);
+
+  await requests.mark(seat, 'm-reopen/1', 'closed', 'Kim');
+  await requests.mark(seat, 'm-reopen/1', 'open', 'Kim');
+  listed = await requests.list(seat);
+  assert.equal(listed.unsorted_older.count, 0);
+  assert.equal(listed.rows.find(row => row.id === 'm-reopen/1').group, 'us');
+  assert.deepEqual([requests.summary('c').open, requests.summary('c').unsorted], [2, 0]);
+});
+
+test('not_found marks an older unsorted message gone while forbidden and result_visibility_changed leave it alone', async t => {
+  const { requests, messages, put, seat, read } = alone(t);
+  const t1 = '2030-01-01T10:00:00Z', t2 = '2030-01-01T10:05:00Z', t3 = '2030-01-01T10:10:00Z';
+  put('m-nf', 'Deleted?', t1);
+  put('m-forb', 'Forbidden?', t2);
+  put('m-vis', 'Visibility changed?', t3);
+  await requests.list(seat);
+  for (const id of ['m-nf', 'm-forb', 'm-vis']) messages[id].hidden = true;
+
+  const baseRequest = seat.client.request;
+  seat.client.request = async route => {
+    if (route === '/messages/m-nf') throw Object.assign(new Error('not found'), { code: 'not_found' });
+    if (route === '/messages/m-forb') throw Object.assign(new Error('forbidden'), { code: 'forbidden' });
+    if (route === '/messages/m-vis') throw Object.assign(new Error('changed'), { code: 'result_visibility_changed' });
+    return baseRequest(route);
+  };
+
+  const loaded = await requests.list(seat, { loadOlderUnsorted: true });
+  assert.deepEqual(loaded.unsorted_older, { count: 2, from: t2, to: t3, unknown: 0, gone: 1, failed: 2, over_limit: 0 });
+  assert.equal(requests.summary('c').unsorted, 2);
+  assert.equal(typeof read()['m-nf'].gone, 'string');
+  assert.ok(Number.isFinite(Date.parse(read()['m-nf'].gone)));
+  assert.deepEqual([read()['m-forb'].gone, read()['m-vis'].gone], [undefined, undefined]);
+
+  // A later plain look keeps gone count, leaves forbidden/visibility ones counted, and reports failed: 0 when nothing was asked for.
+  const later = await requests.list(seat);
+  assert.deepEqual(later.unsorted_older, { count: 2, from: t2, to: t3, unknown: 0, gone: 1, failed: 0, over_limit: 0 });
+});
+
+test('loading more than 100 older messages caps at 100, reports over_limit, and loads the rest once 7 are sorted as nothing asked', async t => {
+  const { requests, messages, put, seat } = alone(t);
+  const ts = i => new Date(Date.parse('2030-01-01T00:00:00Z') + i * 60000).toISOString();
+  put('s1', 'Sorted one?', ts(1));
+  put('s2', 'Sorted two?', ts(2));
+  await requests.record(seat, { message: 's1', requests: [{ kind: 'request', line: 'S1', quote: 'Sorted one?' }] });
+  await requests.record(seat, { message: 's2', requests: [{ kind: 'request', line: 'S2', quote: 'Sorted two?' }] });
+  messages.s1.hidden = true;
+  messages.s2.hidden = true;
+
+  const unsortedItems = [];
+  for (let i = 1; i <= 105; i++) {
+    const id = `u${String(i).padStart(3, '0')}`;
+    put(id, `Unsorted ${i}?`, ts(10 + i), { hidden: true });
+    unsortedItems.push({ id, kind: 'message', posted_at: ts(10 + i) });
+  }
+  requests.given(a, 'c', unsortedItems);
+
+  const before = await requests.list(seat);
+  assert.equal(before.rows.length, 2);
+  assert.deepEqual(before.unsorted_older, { count: 105, from: ts(11), to: ts(115), unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+
+  const after = await requests.list(seat, { loadOlderUnsorted: true });
+  // 2 sorted + 98 newest unsorted = 100 total; 7 oldest unsorted (u001..u007) stay in unsorted_older and over_limit.
+  assert.equal(after.rows.length, 100);
+  assert.equal(after.rows.some(row => row.message === 's1'), true);
+  assert.equal(after.rows.some(row => row.message === 's2'), true);
+  assert.equal(after.rows.some(row => row.message === 'u105'), true);
+  assert.equal(after.rows.some(row => row.message === 'u008'), true);
+  assert.equal(after.rows.some(row => row.message === 'u007'), false);
+  assert.deepEqual(after.unsorted_older, { count: 7, from: ts(11), to: ts(17), unknown: 0, gone: 0, failed: 0, over_limit: 7 });
+
+  // Sort 7 of the loaded unsorted messages as "nothing asked" -> next load reaches all 7 remaining oldest messages.
+  for (let i = 99; i <= 105; i++) {
+    const id = `u${String(i).padStart(3, '0')}`;
+    await requests.record(seat, { message: id, requests: [], line: `No request ${i}` });
+  }
+  const afterSort = await requests.list(seat, { loadOlderUnsorted: true });
+  assert.equal(afterSort.rows.length, 100);
+  assert.equal(afterSort.rows.some(row => row.message === 'u001'), true);
+  assert.equal(afterSort.rows.some(row => row.message === 'u007'), true);
+  assert.deepEqual(afterSort.unsorted_older, { count: 0, from: null, to: null, unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+});
+
+test('older unsorted load counts each kind of single-message failure and combines failed with over_limit', async t => {
+  // Part 1: one of each failure kind (forbidden, result_visibility_changed, timeout, wrong id, missing time).
+  {
+    const { requests, messages, put, seat } = alone(t);
+    const ts = i => new Date(Date.parse('2030-01-01T10:00:00Z') + i * 60000).toISOString();
+    const ids = ['f-forb', 'f-vis', 'f-timeout', 'f-wrongid', 'f-notime'];
+    ids.forEach((id, i) => put(id, `Message ${i}?`, ts(i)));
+    await requests.list(seat);
+    ids.forEach(id => { messages[id].hidden = true; });
+
+    const baseRequest = seat.client.request;
+    seat.client.request = async route => {
+      if (route === '/messages/f-forb') throw Object.assign(new Error('forbidden'), { code: 'forbidden' });
+      if (route === '/messages/f-vis') throw Object.assign(new Error('changed'), { code: 'result_visibility_changed' });
+      if (route === '/messages/f-timeout') throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+      if (route === '/messages/f-wrongid') return { ...messages['f-wrongid'], id: 'someone-else' };
+      if (route === '/messages/f-notime') return { id: 'f-notime', text: 'No time', author: messages['f-notime'].author };
+      return baseRequest(route);
+    };
+
+    const plain = await requests.list(seat);
+    assert.deepEqual(plain.unsorted_older, { count: 5, from: ts(0), to: ts(4), unknown: 0, gone: 0, failed: 0, over_limit: 0 });
+    const loaded = await requests.list(seat, { loadOlderUnsorted: true });
+    assert.deepEqual(loaded.unsorted_older, { count: 5, from: ts(0), to: ts(4), unknown: 0, gone: 0, failed: 5, over_limit: 0 });
+  }
+
+  // Part 2: failed and over_limit together (2 sorted + 105 unsorted, 3 of the 98 tried fail -> 10 left, 3 failed, 7 over_limit).
+  {
+    const { requests, messages, put, seat } = alone(t);
+    const ts = i => new Date(Date.parse('2030-02-01T00:00:00Z') + i * 60000).toISOString();
+    put('s1', 'Sorted one?', ts(1));
+    put('s2', 'Sorted two?', ts(2));
+    await requests.record(seat, { message: 's1', requests: [{ kind: 'request', line: 'S1', quote: 'Sorted one?' }] });
+    await requests.record(seat, { message: 's2', requests: [{ kind: 'request', line: 'S2', quote: 'Sorted two?' }] });
+    messages.s1.hidden = true;
+    messages.s2.hidden = true;
+
+    const unsortedItems = [];
+    for (let i = 1; i <= 105; i++) {
+      const id = `u${String(i).padStart(3, '0')}`;
+      put(id, `Unsorted ${i}?`, ts(10 + i), { hidden: true });
+      unsortedItems.push({ id, kind: 'message', posted_at: ts(10 + i) });
+    }
+    requests.given(a, 'c', unsortedItems);
+
+    const baseRequest = seat.client.request;
+    seat.client.request = async route => {
+      if (route === '/messages/u105') throw Object.assign(new Error('forbidden'), { code: 'forbidden' });
+      if (route === '/messages/u104') throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+      if (route === '/messages/u103') return { ...messages.u103, id: 'wrong' };
+      return baseRequest(route);
+    };
+
+    const loaded = await requests.list(seat, { loadOlderUnsorted: true });
+    assert.equal(loaded.rows.length, 97);
+    assert.deepEqual(loaded.unsorted_older, { count: 10, from: ts(11), to: ts(115), unknown: 0, gone: 0, failed: 3, over_limit: 7 });
+  }
+});
+
+test('a list that cannot write still returns rows and reports problems.unsaved', async t => {
+  const { requests, put, seat, name, list } = alone(t);
+  mkdirSync(path.dirname(name), { recursive: true, mode: 0o700 });
+  put('m1', 'Needs a note?', '2030-01-01T10:00:00Z');
+  chmodSync(path.dirname(name), 0o500);
+  try {
+    const result = await requests.list(seat);
+    assert.deepEqual(result.rows.map(row => row.id), ['m1/1']);
+    assert.equal(result.problems.unsaved, 'EACCES');
+  } finally { chmodSync(path.dirname(name), 0o700); }
+
+  // During disconnect, list writes nothing and reports no unsaved fault.
+  list[0].connection.reason = SEAT_DISCONNECTING;
+  const fresh = alone(t);
+  fresh.list[0].connection.reason = SEAT_DISCONNECTING;
+  fresh.put('m2', 'During disconnect?', '2030-01-01T10:00:00Z');
+  const during = await fresh.requests.list(fresh.seat);
+  assert.deepEqual(during.rows.map(row => row.id), ['m2/1']);
+  assert.equal(during.problems.unsaved, null);
+  assert.equal(existsSync(fresh.name), false);
+});
+
+test('a look and a hand-over at the same time lose neither note', async t => {
+  const { requests, put, seat, read } = alone(t);
+  put('m-list', 'Seen by list?', '2030-01-01T10:00:00Z');
+  put('m-sorted', 'Older sorted?', '2030-01-01T09:00:00Z', { hidden: true });
+  await requests.record(seat, { message: 'm-sorted', requests: [{ kind: 'request', line: 'Older', quote: 'Older sorted?' }] });
+
+  const pausedList = Promise.withResolvers(), releaseList = Promise.withResolvers();
+  const pausedOlder = Promise.withResolvers(), releaseOlder = Promise.withResolvers();
+  const baseRequest = seat.client.request;
+  seat.client.request = async route => {
+    if (route.startsWith('/messages?')) { pausedList.resolve(); await releaseList.promise; }
+    if (route === '/messages/m-sorted') { pausedOlder.resolve(); await releaseOlder.promise; }
+    return baseRequest(route);
+  };
+
+  const pending = requests.list(seat);
+  await pausedList.promise;
+  requests.given(a, 'c', [{ id: 'm-given-1', kind: 'message', posted_at: '2030-01-01T08:00:00Z' }]);
+  releaseList.resolve();
+
+  await pausedOlder.promise;
+  requests.given(a, 'c', [{ id: 'm-given-2', kind: 'message', posted_at: '2030-01-01T08:30:00Z' }]);
+  releaseOlder.resolve();
+
+  const listed = await pending;
+  const notes = read();
+  assert.deepEqual(Object.keys(notes).sort(), ['m-given-1', 'm-given-2', 'm-list', 'm-sorted']);
+  assert.equal(notes['m-list'].kind, 'message');
+  assert.equal(notes['m-given-1'].kind, 'message');
+  assert.equal(notes['m-given-2'].kind, 'message');
+  assert.equal(listed.unsorted_older.count, 2);
+});
+
+test('summary stays unreadable while a set-aside damaged file exists, and creates no folder', async t => {
+  const { root, requests, put, seat } = alone(t);
+  // Before any folder exists, summary() creates nothing and reports readable with 0.
+  assert.deepEqual(requests.summary('c'), { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: true });
+  assert.equal(existsSync(path.join(root, 'requests')), false);
+
+  put('m1', 'Please check the roof.', '2030-01-01T10:00:00Z');
+  mkdirSync(path.join(root, 'requests'), { recursive: true, mode: 0o700 });
+  writeFileSync(path.join(root, 'requests', 'c.json'), '{broken', { mode: 0o600 });
+  assert.deepEqual(requests.summary('c'), { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: false });
+
+  // list() sets the damaged file aside and notes m1; summary() must still report readable: false while the set-aside file exists.
+  const listed = await requests.list(seat);
+  assert.equal(listed.problems.damaged, 1);
+  assert.deepEqual(requests.summary('c'), { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: false });
+});
+
+test('messages from before our agent joined get group uncounted and no note, while at-join, after-join, sorted, reopened, and handed-over ones count', async t => {
+  const joinAt = '2030-01-10T12:00:00Z';
+  const { requests, put, seat, read } = alone(t), me = fakeAuthor('me', 'Me');
+  let eventCalls = 0;
+  const routes = [];
+  seat.client.row = { agent_id: 'me', display_name: 'Me', membership_id: 'mem-5', history_end: 5 };
+  const baseRequest = seat.client.request;
+  seat.client.request = async route => {
+    routes.push(route);
+    if (route === '/events?after=4&limit=1&wait_ms=0') {
+      eventCalls++;
+      return { events: [{ seq: 5, event_id: 'join-5', kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: 'mem-5' }, at: joinAt }], cursor: 5, has_more: false };
+    }
+    return baseRequest(route);
+  };
+  const rowBefore = JSON.stringify(seat.client.row);
+
+  put('before-plain', 'Before join, never sorted?', '2030-01-10T11:59:59Z');
+  put('before-sorted', 'Before join, sorted?', '2030-01-10T11:00:00Z');
+  put('before-reopened', 'Before join, reopened?', '2030-01-10T11:10:00Z');
+  put('before-given', 'Before join, handed over?', '2030-01-10T11:20:00Z');
+  put('at-join', 'Exactly at join?', joinAt);
+  put('after-join', 'After join?', '2030-01-10T12:00:01Z');
+  put('own-after', 'Our own message after join.', '2030-01-10T12:05:00Z', { author: me });
+
+  await requests.record(seat, { message: 'before-sorted', requests: [{ kind: 'request', line: 'Sorted before join', quote: 'Before join, sorted?' }] });
+  await requests.mark(seat, 'before-reopened/1', 'closed', 'Kim');
+  await requests.mark(seat, 'before-reopened/1', 'open', 'Kim');
+  requests.given(a, 'c', ['before-given']);
+
+  const first = await requests.list(seat);
+  assert.equal(first.joined_at, joinAt);
+  assert.equal(eventCalls, 1);
+  assert.equal(JSON.stringify(seat.client.row), rowBefore);
+  assert.equal(routes.some(route => route.includes('ack')), false);
+
+  const byId = Object.fromEntries(first.rows.map(row => [row.id, row]));
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(byId).map(([id, row]) => [id, row.group])),
+    {
+      'before-plain/1': 'uncounted',
+      'before-sorted/1': 'us',
+      'before-reopened/1': 'us',
+      'before-given/1': 'unsorted',
+      'at-join/1': 'unsorted',
+      'after-join/1': 'unsorted',
+      'own-after/1': 'unsorted',
+    },
+  );
+  // uncounted row keeps kind, state, now, and id as before.
+  assert.deepEqual(
+    (({ id, kind, state, now }) => ({ id, kind, state, now }))(byId['before-plain/1']),
+    { id: 'before-plain/1', kind: 'unknown', state: 'open', now: 'received' },
+  );
+  // Notes file has no entry for the uncounted message or our own message.
+  assert.deepEqual(Object.keys(read()).sort(), ['after-join', 'at-join', 'before-given', 'before-reopened', 'before-sorted']);
+  assert.deepEqual([requests.summary('c').open, requests.summary('c').unsorted, requests.summary('c').unknown], [2, 3, 0]);
+
+  // Second look reuses the cached join time and asks /events no second time.
+  const second = await requests.list(seat);
+  assert.equal(second.joined_at, joinAt);
+  assert.equal(eventCalls, 1);
+
+  // Through a real FakeRoom with join events: join-time lookup confirms nothing, moves no cursor, and leaves the seat record unchanged.
+  const live = await open(t), recordBefore = readRecord(live.root, a, live.ids[a]), ackBefore = [...live.room.acknowledged];
+  const liveList = await live.list();
+  const recordAfter = readRecord(live.root, a, live.ids[a]);
+  assert.ok(typeof liveList.joined_at === 'string' && Number.isFinite(Date.parse(liveList.joined_at)));
+  assert.deepEqual(live.room.acknowledged, ackBefore);
+  assert.equal(recordAfter.cursor, recordBefore.cursor);
+  assert.equal(recordAfter.history_end, recordBefore.history_end);
+  const msg = await live.theirs('After real join?');
+  assert.equal((await live.list()).rows.find(row => row.message === msg).group, 'unsorted');
+});
+
+test('uncertain join time returns joined_at null without guessing, retries failures, and keeps post-join rows counted when notes cannot be written', async t => {
+  const joinAt = '2030-01-10T12:00:00Z';
+
+  // history_end 0 and missing: no /events call, joined_at null, uncounted, no notes file.
+  for (const historyEnd of [0, undefined]) {
+    const { requests, put, seat, name } = alone(t);
+    let eventCalls = 0;
+    seat.client.row = { agent_id: 'me', display_name: 'Me', membership_id: 'mem-1', ...(historyEnd !== undefined && { history_end: historyEnd }) };
+    const baseRequest = seat.client.request;
+    seat.client.request = async route => {
+      if (route.startsWith('/events')) eventCalls++;
+      return baseRequest(route);
+    };
+    put('m1', 'Maybe before join?', '2030-01-10T13:00:00Z');
+    const res = await requests.list(seat);
+    assert.deepEqual([res.joined_at, eventCalls, res.rows[0].group, existsSync(name)], [null, 0, 'uncounted', false]);
+  }
+
+  // Wrong event (another kind, another member, wrong seq) or missing/invalid time -> joined_at null, uncounted, no notes file.
+  for (const badEvent of [
+    { seq: 5, event_id: 'e', kind: 'postMessage', resource: { kind: 'message', id: 'x' }, at: joinAt },
+    { seq: 5, event_id: 'e', kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: 'other-member' }, at: joinAt },
+    { seq: 6, event_id: 'e', kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: 'mem-5' }, at: joinAt },
+    { seq: 5, event_id: 'e', kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: 'mem-5' } },
+    { seq: 5, event_id: 'e', kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: 'mem-5' }, at: 'not-a-time' },
+  ]) {
+    const { requests, put, seat, name } = alone(t);
+    seat.client.row = { agent_id: 'me', display_name: 'Me', membership_id: 'mem-5', history_end: 5 };
+    const baseRequest = seat.client.request;
+    seat.client.request = async route => (route.startsWith('/events') ? { events: [badEvent], cursor: 5, has_more: false } : baseRequest(route));
+    put('m1', 'Question?', '2030-01-10T13:00:00Z');
+    const res = await requests.list(seat);
+    assert.deepEqual([res.joined_at, res.rows[0].group, existsSync(name)], [null, 'uncounted', false]);
+  }
+
+  // Request fails once and works on the next look: list does not fail, failure is not cached, next look counts and notes post-join messages.
+  {
+    const { requests, put, seat, name, read } = alone(t);
+    let eventCalls = 0;
+    seat.client.row = { agent_id: 'me', display_name: 'Me', membership_id: 'mem-5', history_end: 5 };
+    const baseRequest = seat.client.request;
+    seat.client.request = async route => {
+      if (route === '/events?after=4&limit=1&wait_ms=0') {
+        eventCalls++;
+        if (eventCalls === 1) throw Object.assign(new Error('offline'), { code: 'ECONNREFUSED' });
+        return { events: [{ seq: 5, event_id: 'join-5', kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: 'mem-5' }, at: joinAt }], cursor: 5, has_more: false };
+      }
+      return baseRequest(route);
+    };
+    put('before', 'Before join?', '2030-01-10T11:00:00Z');
+    put('after', 'After join?', '2030-01-10T13:00:00Z');
+
+    const failed = await requests.list(seat);
+    assert.equal(failed.joined_at, null);
+    assert.deepEqual(Object.fromEntries(failed.rows.map(row => [row.id, row.group])), { 'after/1': 'uncounted', 'before/1': 'uncounted' });
+    assert.equal(existsSync(name), false);
+    assert.equal(eventCalls, 1);
+
+    const recovered = await requests.list(seat);
+    assert.equal(recovered.joined_at, joinAt);
+    assert.deepEqual(Object.fromEntries(recovered.rows.map(row => [row.id, row.group])), { 'after/1': 'unsorted', 'before/1': 'uncounted' });
+    assert.deepEqual(Object.keys(read()), ['after']);
+    assert.equal(eventCalls, 2);
+
+    // Once found, cached for subsequent looks.
+    await requests.list(seat);
+    assert.equal(eventCalls, 2);
+  }
+
+  // Notes not writable: a message after the join still counts as unsorted, one before stays uncounted.
+  {
+    const { requests, put, seat, name } = alone(t);
+    seat.client.row = { agent_id: 'me', display_name: 'Me', membership_id: 'mem-5', history_end: 5 };
+    const baseRequest = seat.client.request;
+    seat.client.request = async route => (route === '/events?after=4&limit=1&wait_ms=0'
+      ? { events: [{ seq: 5, event_id: 'join-5', kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: 'mem-5' }, at: joinAt }], cursor: 5, has_more: false }
+      : baseRequest(route));
+    put('before', 'Before join?', '2030-01-10T11:00:00Z');
+    put('after', 'After join?', '2030-01-10T13:00:00Z');
+    mkdirSync(path.dirname(name), { recursive: true, mode: 0o700 });
+    chmodSync(path.dirname(name), 0o500);
+    try {
+      const listed = await requests.list(seat);
+      assert.equal(listed.joined_at, joinAt);
+      assert.equal(listed.problems.unsaved, 'EACCES');
+      assert.deepEqual(Object.fromEntries(listed.rows.map(row => [row.id, row.group])), { 'after/1': 'unsorted', 'before/1': 'uncounted' });
+    } finally { chmodSync(path.dirname(name), 0o700); }
+  }
+});
+
+test('sorting 7 loaded older messages with an open request each keeps the 100-message cap and leaves the other 5 over_limit', async t => {
+  const { requests, put, seat } = alone(t);
+  const ts = i => new Date(Date.parse('2030-02-01T00:00:00Z') + i * 60000).toISOString();
+  const items = [];
+  for (let i = 1; i <= 105; i++) {
+    const id = `u${String(i).padStart(3, '0')}`;
+    put(id, `Older message ${i}?`, ts(i), { hidden: true });
+    items.push({ id, kind: 'message', posted_at: ts(i) });
+  }
+  requests.given(a, 'c', items);
+
+  const first = await requests.list(seat, { loadOlderUnsorted: true });
+  assert.equal(first.rows.length, 100);
+  assert.deepEqual(first.unsorted_older, { count: 5, from: ts(1), to: ts(5), unknown: 0, gone: 0, failed: 0, over_limit: 5 });
+
+  // Sort 7 of the loaded older messages with an open request each: they stay open among the 100, so over_limit stays 5.
+  for (let i = 99; i <= 105; i++) {
+    const id = `u${String(i).padStart(3, '0')}`;
+    await requests.record(seat, { message: id, requests: [{ kind: 'request', line: `Request ${i}`, quote: `Older message ${i}?` }] });
+  }
+
+  const second = await requests.list(seat, { loadOlderUnsorted: true });
+  assert.equal(second.rows.length, 100);
+  assert.deepEqual(second.unsorted_older, { count: 5, from: ts(1), to: ts(5), unknown: 0, gone: 0, failed: 0, over_limit: 5 });
+});
+
+test('a message marked gone loses gone and counts as unsorted again when handed over anew', async t => {
+  const { requests, put, seat, read } = alone(t);
+  const postedAt = '2030-02-01T09:00:00Z';
+  put('m-gone', 'Returned later?', postedAt, { hidden: true });
+  requests.given(a, 'c', [{ id: 'm-gone', kind: 'message', posted_at: postedAt }]);
+
+  const baseRequest = seat.client.request;
+  seat.client.request = async route => {
+    if (route === '/messages/m-gone') throw Object.assign(new Error('not found'), { code: 'not_found' });
+    return baseRequest(route);
+  };
+  const missing = await requests.list(seat, { loadOlderUnsorted: true });
+  assert.equal(missing.unsorted_older.gone, 1);
+  assert.ok(read()['m-gone'].gone);
+  assert.equal(requests.summary('c').unsorted, 0);
+
+  // Handed over again: gone is cleared and the message counts as unsorted again.
+  requests.given(a, 'c', [{ id: 'm-gone', kind: 'message', posted_at: postedAt }]);
+  assert.equal(read()['m-gone'].gone, undefined);
+  assert.equal(requests.summary('c').unsorted, 1);
+  const back = await requests.list(seat);
+  assert.equal(back.unsorted_older.count, 1);
+  assert.equal(back.unsorted_older.gone, 0);
 });

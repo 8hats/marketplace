@@ -4,12 +4,13 @@
 // Steps belong to a message, open or closed belongs to a request. Closing a request changes no step, and a reply closes
 // no request. A step that nobody can see is `not_visible`, which does not mean that it did not happen.
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
-import { isFromAnother } from './marks.mjs';
-import { checkAgentDirectory } from './storage.mjs';
+import { isJoin } from './history.mjs';
+import { authorName, isFromAnother } from './marks.mjs';
+import { checkAgentDirectory, SEAT_DISCONNECTING } from './storage.mjs';
 
 /** The room service gives at most 100 entries at once. */
 const PAGE = 100, MAX_PAGES = 2;
@@ -19,6 +20,7 @@ const MAX_REQUESTS = 20, MAX_LINE = 200, MAX_UNTIL = 120, MAX_NAME = 64, FIRST_W
 /** How long the times of a message are kept that has no other mark. */
 export const TIMES_MS = 90 * 864e5;
 const KINDS = ['request', 'wish', 'hold'];
+const NOTE_KINDS = ['message', 'file', 'notice'];
 const GONE = ['not_found', 'forbidden', 'result_visibility_changed'];
 
 const hash = text => createHash('sha256').update(text).digest('hex');
@@ -36,7 +38,8 @@ const isSplit = value => isObject(value) && isActor(value.by) && isTime(value.at
 const isMark = value => isObject(value) && ['open', 'closed'].includes(value.state) && isActor(value.by) && isTime(value.at);
 const isAnswer = value => isObject(value) && isId(value.message) && isTime(value.message_at) && isActor(value.by) && isTime(value.at) && [undefined, true].includes(value.rejected);
 const ofParts = (value, check) => value === undefined || (isObject(value) && Object.entries(value).every(([part, item]) => /^[1-9]\d?$/.test(part) && check(item)));
-const isEntry = value => isObject(value) && [value.given_at, value.proven_at].every(at => at === undefined || isTime(at)) && (value.agent === undefined || isId(value.agent))
+const isEntry = value => isObject(value) && [value.given_at, value.proven_at, value.posted_at, value.gone].every(at => at === undefined || isTime(at)) && (value.agent === undefined || isId(value.agent))
+  && (value.kind === undefined || NOTE_KINDS.includes(value.kind))
   && (value.split === undefined || isSplit(value.split)) && ofParts(value.marks, isMark) && ofParts(value.answers, isAnswer);
 
 const words = (description, maxLength) => ({ type: 'string', ...(maxLength && { maxLength }), description });
@@ -110,6 +113,25 @@ const isClosed = (entry, part) => entry?.marks?.[part]?.state === 'closed';
 /** The agent found no request in the message, and no person has decided about it. What a person did counts for good. */
 const isPure = entry => partsOf(entry).length === 0 && !entry.marks?.[1];
 const isOpen = (entry, part) => !isClosed(entry, part) && !answerOf(entry, part) && !isPure(entry);
+/**
+ * Which group a row belongs to. `summary()` calls this without the room's messages (so `isOwn` and `hasLinkedReply`
+ * stay false); whether the group counts as an open request (`us`, `them`, or `replied`) does not depend on them.
+ */
+function groupOf(entry, part, { isOwn = false, hasLinkedReply = false, uncounted = false } = {}) {
+  if (!isOpen(entry, part)) return 'rest';
+  const request = partsOf(entry)[part - 1];
+  if (request?.kind === 'hold') return 'hold';
+  const side = isOwn ? 'them' : 'us';
+  if (entry?.marks?.[part]?.state === 'open') return side;
+  if (!entry?.split) return uncounted ? 'uncounted' : 'unsorted';
+  if (partsOf(entry).length === 1 && hasLinkedReply) return 'replied';
+  return side;
+}
+const isCountedOpen = group => group === 'us' || group === 'them' || group === 'replied';
+const isUnsortedNote = entry => entry?.kind === 'message' && !entry.gone && groupOf(entry, 1) === 'unsorted';
+const isUnknownNote = entry => entry?.kind === undefined && !entry.gone && !entry.split && !entry.marks && !entry.answers;
+const isGoneUnsortedNote = entry => Boolean(entry?.gone) && !entry.split && !entry.marks && !entry.answers;
+const noteTimeOf = entry => entry?.posted_at ?? entry?.given_at ?? entry?.proven_at ?? null;
 /** How many rows a message has. One that asks nothing has one too. */
 const rowCount = entry => Math.max(1, partsOf(entry).length);
 const hasOpen = entry => Array.from({ length: rowCount(entry) }, (_none, index) => index + 1).some(part => isOpen(entry, part));
@@ -119,6 +141,8 @@ const isSame = (one, other) => ['kind', 'line', 'start', 'end', 'until'].every(n
 export class Requests {
   /** By connection: why its marks could not be saved the last time. */
   #unsaved = new Map();
+  /** By connection: when our agent joined the room, cached in memory once found. */
+  #joinedAt = new Map();
   #stopped = false;
 
   constructor({ root, bindings, log = () => {} }) { Object.assign(this, { root, bindings, log }); }
@@ -126,17 +150,30 @@ export class Requests {
   // The two times of the hand-over. Neither may keep a message from the agent, so they report errors and do not throw.
 
   /** An answer with these messages reached the agent's program. The last time before the proof is the one that counts. */
-  given(agentId, connectionId, ids) {
-    this.#time(agentId, connectionId, ids, entry => { if (!entry.proven_at) entry.given_at = new Date().toISOString(); });
+  given(agentId, connectionId, items) {
+    this.#time(agentId, connectionId, items, (entry, item) => {
+      if (!entry.proven_at) entry.given_at = new Date().toISOString();
+      if (isObject(item)) {
+        if (NOTE_KINDS.includes(item.kind) && entry.kind === undefined) entry.kind = item.kind;
+        if (isTime(item.posted_at) && entry.posted_at === undefined) entry.posted_at = item.posted_at;
+        if (entry.gone) delete entry.gone;
+      }
+    });
   }
   /** A completed turn shows that the agent has exactly these messages. */
   proven(agentId, connectionId, ids) {
     this.#time(agentId, connectionId, ids, entry => { if (!entry.proven_at) Object.assign(entry, { proven_at: new Date().toISOString(), agent: agentId }); });
   }
-  #time(agentId, connectionId, ids, set) {
-    if (ids.length === 0 || this.#stopped) return;
-    try { this.#change(connectionId, entries => { for (const id of ids) if (isId(id)) set(entries.get(id) ?? entries.set(id, {}).get(id)); }); }
-    catch (error) { this.log(`agent=${agentId} connection=${connectionId} could not save when messages were given code=${codeOf(error)}`); }
+  #time(agentId, connectionId, items, set) {
+    if (items.length === 0 || this.#stopped) return;
+    try {
+      this.#change(connectionId, entries => {
+        for (const item of items) {
+          const id = typeof item === 'string' ? item : item?.id;
+          if (isId(id)) set(entries.get(id) ?? entries.set(id, {}).get(id), item);
+        }
+      });
+    } catch (error) { this.log(`agent=${agentId} connection=${connectionId} could not save when messages were given code=${codeOf(error)}`); }
   }
 
   /** Closes or reopens one row for a person. `row` is its id in the list. Nothing is sent to the room. */
@@ -206,11 +243,37 @@ export class Requests {
     });
   }
 
-  /** Everything that is known of the room's newest messages, and of older ones with an open row. Changes nothing. */
-  async list({ agentId, connectionId, roomName, client }) {
-    const { row } = client, found = new Map(), left = { files: 0, notices: 0 }, take = item => {
-      if (isFile(item)) left.files++;
-      else if (isNotice(item)) left.notices++;
+  /** Counts open recorded requests, unsorted messages, unknown earlier notes, and the newest hand-over time from this connection's own notes. Asks the room for nothing and changes nothing. */
+  summary(connectionId) {
+    const unreadable = { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: false };
+    if (!isId(connectionId)) return unreadable;
+    try {
+      const directory = path.join(this.root, 'requests');
+      checkAgentDirectory(directory);
+      if (existsSync(directory) && readdirSync(directory).some(name => name.startsWith(`${connectionId}.json`) && name.endsWith('.damaged'))) return unreadable;
+      const bytes = readRegularFile(path.join(directory, `${connectionId}.json`));
+      if (bytes === null) return { open: 0, unsorted: 0, unknown: 0, lastGiven: 0, readable: true };
+      const value = JSON.parse(bytes.toString('utf8'));
+      if (!(isObject(value) && value.version === 1 && isObject(value.messages) && Object.entries(value.messages).every(([id, entry]) => isId(id) && isEntry(entry)))) return unreadable;
+      let open = 0, unsorted = 0, unknown = 0, lastGiven = 0;
+      for (const entry of Object.values(value.messages)) {
+        for (const time of [entry.given_at, entry.proven_at]) if (time) lastGiven = Math.max(lastGiven, Date.parse(time));
+        for (let part = 1; part <= rowCount(entry); part++) if (isCountedOpen(groupOf(entry, part))) open++;
+        if (isUnsortedNote(entry)) unsorted++;
+        else if (isUnknownNote(entry)) unknown++;
+      }
+      return { open, unsorted, unknown, lastGiven, readable: true };
+    } catch { return unreadable; }
+  }
+
+  /**
+   * Everything that is known of the room's newest messages, and of older ones with an open row.
+   * Notes kind and posted_at for messages from the other side (and kind for already-noted files or notices) when missing.
+   */
+  async list({ agentId, connectionId, roomName, client }, { loadOlderUnsorted = false } = {}) {
+    const { row } = client, found = new Map(), seenFiles = new Map(), seenNotices = new Map(), left = { files: 0, notices: 0 }, take = item => {
+      if (isFile(item)) { left.files++; if (isId(item?.id)) seenFiles.set(item.id, item); }
+      else if (isNotice(item)) { left.notices++; if (isId(item?.id)) seenNotices.set(item.id, item); }
       else if (isId(item.id) && isTime(item.at)) found.set(item.id, item);
       else throw failure('invalid_central_response', 'The room answered with a message that has no id or time.');
     };
@@ -223,33 +286,140 @@ export class Requests {
     }
     const from = [...found.values()].map(item => item.at).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
     // Read after the requests: the owner or the agent may have marked something meanwhile.
-    const isWanted = ([id, entry]) => !found.has(id) && (entry.split || entry.marks) && hasOpen(entry);
-    const older = [...this.#load(connectionId)].filter(isWanted).map(([id]) => id), wanted = older.slice(-MAX_OLDER);
-    const missing = { gone: 0, failed: older.length - wanted.length };
-    for (let index = 0; index < wanted.length; index += AT_ONCE) {
-      await Promise.all(wanted.slice(index, index + AT_ONCE).map(async id => {
+    const loaded = this.#load(connectionId);
+    const isWantedSorted = ([id, entry]) => !found.has(id) && (entry.split || entry.marks) && hasOpen(entry);
+    const olderSorted = [...loaded].filter(isWantedSorted).map(([id]) => id), wantedSorted = olderSorted.slice(-MAX_OLDER), wantedSortedSet = new Set(wantedSorted);
+    const missing = { gone: 0, failed: olderSorted.length - wantedSorted.length };
+    const roomLeft = Math.max(0, MAX_OLDER - wantedSorted.length);
+    const eligibleUnsorted = loadOlderUnsorted
+      ? [...loaded]
+        .filter(([id, entry]) => !found.has(id) && !seenFiles.has(id) && !seenNotices.has(id) && !wantedSortedSet.has(id) && (isUnsortedNote(entry) || isUnknownNote(entry)))
+        .sort(([, one], [, other]) => (Date.parse(noteTimeOf(other) ?? '') || 0) - (Date.parse(noteTimeOf(one) ?? '') || 0))
+        .map(([id]) => id)
+      : [];
+    const wantedUnsorted = eligibleUnsorted.slice(0, roomLeft);
+    const olderOverLimit = Math.max(0, eligibleUnsorted.length - wantedUnsorted.length);
+    for (let index = 0; index < wantedSorted.length; index += AT_ONCE) {
+      await Promise.all(wantedSorted.slice(index, index + AT_ONCE).map(async id => {
         try { take(await this.#message(client, id)); } catch (error) { missing[GONE.includes(error.code) || error.code === 'no_such_message' ? 'gone' : 'failed']++; }
       }));
+    }
+    let olderFailed = 0;
+    const loadedUpdates = new Map();
+    for (let index = 0; index < wantedUnsorted.length; index += AT_ONCE) {
+      await Promise.all(wantedUnsorted.slice(index, index + AT_ONCE).map(async id => {
+        try {
+          const message = await client.request(`/messages/${encodeURIComponent(id)}`);
+          if (message?.id !== id) { olderFailed++; return; }
+          if (isFile(message)) loadedUpdates.set(id, { kind: 'file', ...(isTime(message.at) && { posted_at: message.at }), onlyIfExists: true });
+          else if (isNotice(message)) loadedUpdates.set(id, { kind: 'notice', ...(isTime(message.at) && { posted_at: message.at }), onlyIfExists: true });
+          else if (isTime(message.at)) {
+            found.set(message.id, message);
+            if (isFromAnother(message, row.agent_id)) loadedUpdates.set(id, { kind: 'message', posted_at: message.at, clearGone: true });
+          } else {
+            olderFailed++;
+          }
+        } catch (error) {
+          if (error.code === 'not_found') loadedUpdates.set(id, { gone: new Date().toISOString(), onlyIfExists: true });
+          else olderFailed++;
+        }
+      }));
+    }
+    const joinedAt = await this.#joinTime(connectionId, client);
+    const joinedMs = joinedAt !== null ? Date.parse(joinedAt) : null;
+    const countsIncoming = (id, at, noteMap) => noteMap.has(id) || (joinedMs !== null && Date.parse(at) >= joinedMs);
+    const updates = new Map(loadedUpdates);
+    for (const item of found.values()) {
+      if (isFromAnother(item, row.agent_id) && countsIncoming(item.id, item.at, loaded)) {
+        updates.set(item.id, { kind: 'message', posted_at: item.at, clearGone: true });
+      }
+    }
+    for (const item of seenFiles.values()) updates.set(item.id, { kind: 'file', ...(isTime(item.at) && { posted_at: item.at }), onlyIfExists: true });
+    for (const item of seenNotices.values()) updates.set(item.id, { kind: 'notice', ...(isTime(item.at) && { posted_at: item.at }), onlyIfExists: true });
+    const needsWrite = [...updates].some(([id, update]) => {
+      const existing = loaded.get(id);
+      if (update.onlyIfExists && !existing) return false;
+      if (!existing) return true;
+      return Boolean((update.kind && existing.kind === undefined) || (update.posted_at && existing.posted_at === undefined) || (update.gone && !existing.gone) || (update.clearGone && existing.gone));
+    });
+    if (needsWrite && !this.#stopped) {
+      try {
+        this.#change(connectionId, entries => {
+          for (const [id, update] of updates) {
+            const existing = entries.get(id);
+            if (update.onlyIfExists && !existing) continue;
+            const entry = existing ? { ...existing } : {};
+            let changed = !existing;
+            if (update.kind && entry.kind === undefined) { entry.kind = update.kind; changed = true; }
+            if (update.posted_at && entry.posted_at === undefined) { entry.posted_at = update.posted_at; changed = true; }
+            if (update.gone && !entry.gone) { entry.gone = update.gone; changed = true; }
+            if (update.clearGone && entry.gone) { delete entry.gone; changed = true; }
+            if (changed) entries.set(id, entry);
+          }
+        });
+      } catch (error) {
+        if (!['disconnect_in_progress', 'not_connected', 'stopping'].includes(error.code)) {
+          this.#unsaved.set(connectionId, codeOf(error));
+          this.log(`agent=${agentId} connection=${connectionId} could not save noted messages code=${codeOf(error)}`);
+        }
+      }
     }
     const entries = this.#load(connectionId), all = [...found.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? -1 : 1));
     const isOwn = item => !isFromAnother(item, row.agent_id);
     const messages = all.map(item => describe(item, entries.get(item.id), isOwn(item), all.filter(reply => replyTo(reply) === item.id && isOwn(reply) !== isOwn(item))));
+    let olderCount = 0, olderUnknown = 0, olderGone = 0, olderFrom = null, olderTo = null;
+    for (const [id, entry] of entries) {
+      if (found.has(id)) continue;
+      if (isUnsortedNote(entry)) {
+        olderCount++;
+        const time = noteTimeOf(entry);
+        if (time) {
+          if (!olderFrom || Date.parse(time) < Date.parse(olderFrom)) olderFrom = time;
+          if (!olderTo || Date.parse(time) > Date.parse(olderTo)) olderTo = time;
+        }
+      } else if (!seenFiles.has(id) && !seenNotices.has(id) && isUnknownNote(entry)) {
+        olderUnknown++;
+      } else if (isGoneUnsortedNote(entry)) {
+        olderGone++;
+      }
+    }
     return {
       version: 1, as_of: new Date().toISOString(), agent_id: agentId, room: { name: roomName }, me: { id: row.agent_id, name: row.display_name },
+      joined_at: joinedAt,
       looked_at: { messages: messages.length, from, complete: !cursor, files_left_out: left.files, notices_left_out: left.notices, older_gone: missing.gone, older_not_loaded: missing.failed },
+      unsorted_older: { count: olderCount, from: olderFrom, to: olderTo, unknown: olderUnknown, gone: olderGone, failed: olderFailed, over_limit: olderOverLimit },
       problems: { damaged: this.#names(connectionId).filter(name => name.endsWith('.damaged')).length, unsaved: this.#unsaved.get(connectionId) ?? null },
       messages: Object.fromEntries(messages.map(message => [message.id, message])),
-      rows: messages.flatMap(message => rowsOf(message, entries.get(message.id))),
+      rows: messages.flatMap(message => rowsOf(message, entries.get(message.id), {
+        uncounted: message.direction === 'in' && !countsIncoming(message.id, message.at, entries),
+      })),
     };
   }
 
   /** The connection was removed, and with it the way to read its messages. */
   forget(connectionId) {
     this.#unsaved.delete(connectionId);
+    this.#joinedAt.delete(connectionId);
     for (const name of this.#names(connectionId)) rmSync(path.join(this.#directory(), name), { force: true });
   }
   /** From now on the files belong to the next plugin process. */
   close() { this.#stopped = true; }
+
+  /** Finds when our agent joined this room from its join event, once per connection. Confirms nothing and moves no cursor. */
+  async #joinTime(connectionId, client) {
+    if (this.#joinedAt.has(connectionId)) return this.#joinedAt.get(connectionId);
+    const seq = client?.row?.history_end;
+    if (!Number.isSafeInteger(seq) || seq <= 0) return null;
+    try {
+      const page = await client.request(`/events?after=${seq - 1}&limit=1&wait_ms=0`);
+      const event = Array.isArray(page?.events) ? page.events[0] : null;
+      if (event && event.seq === seq && isJoin(event, client.row) && isTime(event.at)) {
+        this.#joinedAt.set(connectionId, event.at);
+        return event.at;
+      }
+    } catch { /* Not certain: try again on the next look, do not fail the list. */ }
+    return null;
+  }
 
   async #message(client, id) {
     let message;
@@ -265,13 +435,21 @@ export class Requests {
   /** Changes the marks as they are now, in one step. Whatever `change` throws leaves them as they were. */
   #change(connectionId, change) {
     if (this.#stopped) throw failure('stopping', 'The plugin is stopping. Nothing was marked.');
-    // The connection may have ended while the room was asked. Then its file is gone and must stay so.
-    if (!this.bindings.list().some(({ connection }) => connection.connection_id === connectionId)) throw failure('not_connected', 'This connection has ended. Nothing was marked.');
+    // The connection may have ended or started disconnecting while the room was asked. Then its file is gone or about to go and must stay untouched.
+    const saved = this.bindings.list().find(({ connection }) => connection.connection_id === connectionId);
+    if (!saved) throw failure('not_connected', 'This connection has ended. Nothing was marked.');
+    if (saved.connection.reason === SEAT_DISCONNECTING) {
+      const command = saved.agentId ? `rooms disconnect ${saved.agentId}` : 'rooms disconnect';
+      throw failure('disconnect_in_progress', `This connection is being disconnected. Nothing was marked. Run "${command}" to finish.`);
+    }
     const entries = this.#load(connectionId), before = JSON.stringify([...entries]), result = change(entries);
     if (JSON.stringify([...entries]) === before) return result;
     // `#load` would set the whole file aside, with every mark of a person in it.
     if (![...entries].every(([id, entry]) => isId(id) && isEntry(entry))) throw failure('invalid_marks', 'What should be marked is not valid. Nothing was marked.');
-    const isOld = ({ given_at, proven_at, split, marks, answers }) => !split && !marks && !answers && Date.now() - Date.parse(proven_at ?? given_at) > TIMES_MS;
+    const isOld = ({ kind, gone, given_at, proven_at, posted_at, split, marks, answers }) => !split && !marks && !answers && (
+      gone ? Date.now() - Date.parse(gone) > TIMES_MS
+        : kind !== 'message' && Date.now() - Date.parse(proven_at ?? given_at ?? posted_at) > TIMES_MS
+    );
     for (const [id, entry] of entries) if (isOld(entry)) entries.delete(id);
     try { writeFileAtomically(this.#file(connectionId), `${JSON.stringify({ version: 1, messages: Object.fromEntries(entries) })}\n`); }
     catch (error) { this.#unsaved.set(connectionId, codeOf(error)); throw error; }
@@ -331,7 +509,7 @@ function describe({ id, author, text, at, reply_to }, entry, isOwn, replies) {
     ? [known('in_the_room', at), hidden('picked_up_by_their_program', 'needs_room_service'), hidden('with_their_agent', 'needs_room_service'), hidden('being_worked_on', 'needs_room_service'), answered]
     : [known('received', at, { at_is: 'posted' }), pickedUp, withAgent, hidden('being_worked_on', 'not_built'), answered];
   return {
-    id, direction: isOwn ? 'out' : 'in', from: { id: author?.id ?? null, name: author?.name ?? null, kind: author?.kind ?? null }, at, text, reply_to: reply_to?.id ?? null,
+    id, direction: isOwn ? 'out' : 'in', from: { id: author?.id ?? null, name: authorName(author), kind: author?.kind ?? null }, at, text, reply_to: reply_to?.id ?? null,
     split: split ? { by: split.by, at: split.at, requests: split.requests.length } : null, cues: countCues(text), steps, answers,
   };
 }
@@ -340,16 +518,16 @@ function describe({ id, author, text, at, reply_to }, entry, isOwn, replies) {
  * The rows of a message: one for each request, or one for a message that asks nothing or that nobody split. A message
  * that asks nothing for the agent, but that a person reopened or closed, is shown as if nobody had split it.
  */
-function rowsOf(message, entry) {
+function rowsOf(message, entry, { uncounted = false } = {}) {
   const isOwn = message.direction === 'out', split = entry?.split, count = rowCount(entry), asksNothing = isPure(entry);
-  const hasLink = message.answers.length > 0, step = message.steps.findLast(({ state }) => state === 'known').step;
+  const hasLink = message.answers.length > 0, hasLinkedReply = message.answers.some(item => item.linked), step = message.steps.findLast(({ state }) => state === 'known').step;
   return Array.from({ length: count }, (_none, index) => {
     const part = index + 1, request = partsOf(entry)[index], mark = entry?.marks?.[part], answer = answerOf(entry, part), kind = asksNothing ? 'none' : request?.kind ?? 'unknown';
     const line = request?.line ?? (asksNothing ? split.line : undefined);
     // The words are marked only in the text that was split.
     const quote = request && split.sha256 === hash(message.text) ? { start: request.start, end: request.end } : null;
     return {
-      id: `${message.id}/${part}`, message: message.id, part, parts: asksNothing ? 0 : count, group: !isOpen(entry, part) ? 'rest' : kind === 'hold' ? 'hold' : isOwn ? 'them' : 'us',
+      id: `${message.id}/${part}`, message: message.id, part, parts: asksNothing ? 0 : count, group: groupOf(entry, part, { isOwn, hasLinkedReply, uncounted }),
       kind, line: line ?? firstWords(message.text), line_from: line ? 'agent' : 'first_words', quote, until: request?.until ?? null,
       state: isClosed(entry, part) ? 'closed' : 'open', by: mark?.by ?? null, at: mark?.at ?? null,
       answered: answer ? { id: answer.message, by: answer.by, at: answer.at } : null,

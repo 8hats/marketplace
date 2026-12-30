@@ -33,7 +33,7 @@ export function createConnect(bindings, inTurn = createTurns()) {
           error.message += ' In this version an agent can be in one room at a time. Your invitation link was not used.'
             + ` To switch, run rooms disconnect ${agentId} and connect again.`;
         }
-        if (error.code === 'move_in_progress') error.message += ' Your invitation link was not used.';
+        if (error.code === 'move_in_progress' || error.code === 'disconnect_in_progress') error.message += ' Your invitation link was not used.';
         throw error;
       }
 

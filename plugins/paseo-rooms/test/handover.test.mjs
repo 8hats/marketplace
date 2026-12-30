@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Handover, MAX_AGE_MS } from '../server/handover.mjs';
 import { Bindings, prepareStorage } from '../server/storage.mjs';
+import { fakeAuthor } from '../test-support/fake-room.mjs';
 import { openRequest, runRooms, start, withPaseo } from '../test-support/plugin.mjs';
 import { loseAnswer, ShimClient } from '../test-support/shim.mjs';
 import { readRecord, scratch, stopBeforeRemoval, until } from '../test-support/storage.mjs';
@@ -114,7 +115,7 @@ for (const [what, finish] of [
     await arrive(context, 'two');
     const answer = await read(context);
     assert.deepEqual(seen(answer), ['two', 'repeat: one']);
-    assert.deepEqual([answer.messages[1].wire_id, answer.messages[1].body, answer.messages[1].from], [id, 'one', { id: 'person-1', name: 'Person' }]);
+    assert.deepEqual([answer.messages[1].wire_id, answer.messages[1].body, answer.messages[1].from], [id, 'one', fakeAuthor('person-1', 'Person')]);
     paseo.record(a, answer);
     await paseo.endTurn(a);
     await handedOver(context);
@@ -488,4 +489,159 @@ test('damaged lists older than seven days are deleted while fresh ones stay coun
   assert.ok(!existsSync(expired), 'expired damaged list is deleted');
   assert.ok(existsSync(fresh), 'fresh damaged list is kept');
   assert.deepEqual(handover.lost(connectionId).map(item => item.id), ['fresh-1']);
+});
+
+// What the plugin can tell the room that the agent is working on: messages from others that it has, and that the room has as confirmed.
+
+/** As `inTurn`. `told` gets what has arrived, `turn` is the running one. */
+async function toldInTurn(t, onArrived = () => {}) {
+  const told = [], options = { callOptions: { onArrived: (seat, turn, ids) => { told.push({ agent: seat.agentId, connection: seat.connectionId, turn, ids }); return onArrived(); } } };
+  const context = await inTurn(t, options);
+  return Object.assign(context, { told, options, turn: () => context.paseo.agent(a).turn });
+}
+
+test('a message has arrived once the room has its confirmation, and it counts for the turn that got it', async t => {
+  const context = await toldInTurn(t), { room, paseo, shim, told, ids } = context, [id] = await arrive(context, 'one'), turn = context.turn(), asked = Promise.withResolvers(), held = Promise.withResolvers();
+  room.onAcknowledge = async agent => { if (agent === a) { asked.resolve(); await held.promise; } };
+  assert.deepEqual(seen(await shim.call('ac_messages')), ['one']);
+  await asked.promise;
+  assert.deepEqual(told, []);
+  // The turn ends and the next one starts before the room has answered.
+  await paseo.endTurn(a);
+  await paseo.startTurn(a);
+  held.resolve();
+  await until(() => told.length > 0, 'the message');
+  assert.deepEqual(told, [{ agent: a, connection: ids[a], turn, ids: [id] }]);
+  assert.notEqual(turn, context.turn());
+});
+
+test('a turn does not name what the turn before it got', async t => {
+  const context = await toldInTurn(t), { paseo, told } = context, [one] = await arrive(context, 'one');
+  // The history shows the message, so the next turn does not get it again.
+  paseo.record(a, await read(context));
+  await until(() => told.length === 1, 'the first message');
+  await paseo.endTurn(a);
+  await handedOver(context);
+  await paseo.startTurn(a);
+  const [two] = await arrive(context, 'two');
+  assert.deepEqual(seen(await read(context)), ['two']);
+  await until(() => told.length === 2, 'the second message');
+  assert.deepEqual(told.map(item => item.ids), [[one], [two]]);
+});
+
+test('a message whose confirmation fails has arrived with the next call that confirms it', async t => {
+  const context = await toldInTurn(t), { room, shim, settings, told } = context, [one] = await arrive(context, 'one');
+  room.failAcknowledge = 1;
+  assert.deepEqual(seen(await shim.call('ac_messages')), ['one']);
+  await arrive(context, 'two');
+  // This answer is lost, but the call has confirmed the message before.
+  await loseAnswer(settings, { name: 'ac_messages' });
+  await until(() => told.length > 0, 'the first message');
+  assert.deepEqual(told.map(item => item.ids), [[one]], 'not the one that the agent did not get');
+  const two = room.events.at(-1).resource.id;
+  assert.deepEqual(seen(await shim.call('ac_messages')), ['repeat: two']);
+  await until(() => told.length > 1, 'the second message');
+  assert.deepEqual(told[1].ids, [one, two]);
+});
+
+test('neither an answer nor the next call waits for whoever is told, and a fault there harms none', async t => {
+  for (const [name, onArrived, faults] of [['it never answers', () => new Promise(() => {}), 0], ['it fails', () => { throw Object.assign(new Error('secret detail'), { code: 'some_fault' }); }, 2]]) await t.test(name, async t => {
+    const context = await toldInTurn(t, onArrived), { shim, told, plugin } = context;
+    for (const text of ['one', 'two']) {
+      await arrive(context, text);
+      assert.deepEqual(seen(await read(context)), [text]);
+    }
+    assert.equal((await shim.call('get_room_status')).isError, undefined);
+    assert.deepEqual(told.map(item => item.ids.length), [1, 2]);
+    const lines = plugin.lines.filter(line => line.includes('some_fault'));
+    assert.equal(lines.length, faults);
+    assert.ok(!lines.join().includes('secret detail') && !told[1].ids.some(id => lines.join().includes(id)));
+  });
+});
+
+test('only messages from others with a text have arrived', async t => {
+  const context = await toldInTurn(t), { root, room, ids, shim, told } = context, author = { id: readRecord(root, a, ids[a]).agent_id, name: a };
+  room.post('postMessage', 'mine', { author });
+  room.post('shareFile', 'a file', { resource: 'attachment' });
+  const [deleted, one] = await arrive(context, 'deleted', 'one');
+  // Its result comes as an event, because it is not there at once.
+  room.commandsPending = true;
+  assert.equal((await shim.call('ac_read', { kind: 'history' })).status, 'pending');
+  await polled(context);
+  room.gone.add(deleted);
+  // The file is only in `ac_files`, and results come when no news is left.
+  assert.deepEqual(seen(await shim.call('ac_messages')), ['mine', 'not_found', 'one']);
+  await until(() => told.length === 1, 'the message');
+  const { messages, command_results: results } = await shim.call('ac_messages');
+  assert.deepEqual([messages.length, results.length], [0, 1]);
+  await until(() => told.length === 2, 'the messages of the turn once more');
+  assert.deepEqual(told.map(item => item.ids), [[one], [one]]);
+  await shim.call('ac_message', { text: 'an answer' });
+  await shim.call('ac_files');
+  await shim.call('get_room_status');
+  assert.equal(told.length, 2, 'other tools give no messages');
+});
+
+test('a notice of the room itself is not told, also when it is given again', async t => {
+  const context = await toldInTurn(t), { room, paseo, told } = context;
+  room.post('roomStatusNotice', 'The room is paused.');
+  const [one] = await arrive(context, 'one');
+  assert.deepEqual(seen(await read(context)), ['The room is paused.', 'one']);
+  await until(() => told.length === 1, 'the message');
+  await paseo.endTurn(a, 'idle', { outcome: { kind: 'canceled', reason: 'user' } });
+  await paseo.startTurn(a);
+  assert.deepEqual(seen(await read(context)), ['repeat: The room is paused.', 'repeat: one']);
+  await until(() => told.length === 2, 'the repeat');
+  assert.deepEqual(told.map(item => item.ids), [[one], [one]]);
+});
+
+test('a call without messages tells nothing', async t => {
+  const context = await toldInTurn(t), { shim, told } = context;
+  await shim.call('ac_messages');
+  await shim.call('ac_messages');
+  assert.deepEqual(told, []);
+});
+
+test('a message that is repeated has arrived in the turn that gets it again, also after a restart of the plugin', async t => {
+  const context = await toldInTurn(t), { paseo, told, options } = context, [id] = await arrive(context, 'one');
+  await read(context);
+  await until(() => told.length === 1, 'the message');
+  await paseo.endTurn(a, 'idle', { outcome: { kind: 'canceled', reason: 'user' } });
+  await paseo.startTurn(a);
+  assert.deepEqual(seen(await read(context)), ['repeat: one']);
+  await until(() => told.length === 2, 'the repeat');
+  assert.deepEqual([told[1].turn, told[1].ids], [context.turn(), [id]]);
+  await restart(t, context, options);
+  // The new process does not know the turn that runs.
+  assert.deepEqual(seen(await read(context)), ['repeat: one']);
+  await paseo.endTurn(a, 'idle', { outcome: { kind: 'canceled', reason: 'user' } });
+  await paseo.startTurn(a);
+  assert.deepEqual(seen(await read(context)), ['repeat: one']);
+  await until(() => told.at(-1).turn === context.turn(), 'the repeat after the restart');
+  assert.deepEqual(told.at(-1).ids, [id]);
+});
+
+test('what has arrived is told in the order of the room, also when a repeat comes after the news', async t => {
+  const context = await toldInTurn(t), { paseo, told } = context, [one, two] = await arrive(context, 'one', 'two');
+  await read(context);
+  await until(() => told.length === 1, 'the first messages');
+  await paseo.endTurn(a, 'idle', { outcome: { kind: 'canceled', reason: 'user' } });
+  await paseo.startTurn(a);
+  const [three] = await arrive(context, 'three');
+  assert.deepEqual(seen(await read(context)).toSorted(), ['repeat: one', 'repeat: two', 'three']);
+  await until(() => told.length === 2, 'the messages');
+  assert.deepEqual(told[1].ids, [one, two, three]);
+});
+
+test('after a disconnect nothing arrives any more, also not from a call that was under way', async t => {
+  const context = await toldInTurn(t), { root, room, shim, told } = context, asked = Promise.withResolvers(), held = Promise.withResolvers();
+  await arrive(context, 'one');
+  room.onAcknowledge = async agent => { if (agent === a) { asked.resolve(); await held.promise; } };
+  assert.deepEqual(seen(await shim.call('ac_messages')), ['one']);
+  await asked.promise;
+  const disconnected = runRooms(root, ['disconnect', a]);
+  await until(() => new Bindings(root).connections(a)[0]?.reason === 'disconnecting', 'the start of the disconnect');
+  held.resolve();
+  assert.equal((await disconnected).code, 0);
+  assert.deepEqual(told, []);
 });

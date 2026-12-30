@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import net from 'node:net';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
 const usage = `Usage:
@@ -16,6 +17,7 @@ const usage = `Usage:
   rooms requests <agent>                              what is open in its room, as JSON; changes nothing
   rooms close <agent> <row> --by <your name>          takes one row off the list; <row> is its id there
   rooms reopen <agent> <row> --by <your name>
+  rooms protect                                       switches guards on for an untied storage
 
 "rooms close" and "rooms reopen" are saved on this computer only. Nothing is sent to the room.
 
@@ -31,9 +33,9 @@ const tools = {
   turn_end: 'It is working now and is not interrupted. It gets its room tools when the turn ends.',
   awaiting_permission: 'It waits for a permission and is not interrupted. It gets its room tools after its next turn without one.',
   initializing: 'It is starting; it gets its room tools after its first turn.',
-  background_work: 'It has work running in the background, which is not interrupted. It gets its room tools after its first turn without such work.',
+  background_work: 'It has work running in the background, which is not interrupted. It gets its room tools after its first turn without such work, or when that work has ended and a room message waits for it.',
   next_open: 'It gets its room tools when Paseo next opens it, or at the latest after its next turn.',
-  reopen_failed: 'Paseo could not reopen it. It is tried again when its next turn ends. To get its room tools now, run "paseo agent reload" for it.',
+  reopen_failed: 'Paseo could not reopen it. It is tried again when its next turn ends. To get its room tools now, run "paseo agent reload <agent>".',
   launcher_unavailable: 'Its room tools cannot start now, so opening it again does not help. First repair what "rooms status" names in its last line. The agent then gets them when Paseo next opens it, or at the latest after its next turn.',
   agent_gone: 'Paseo no longer has this agent. To end the connection, run "rooms disconnect" for it.',
   disconnected: 'It was disconnected again meanwhile.',
@@ -46,6 +48,8 @@ const states = {
 };
 /** A connection on its way to another agent. */
 const moving = ({ to, error }) => `paused, because it is being moved to agent ${to}${error ? ` (last attempt: ${error})` : ''}; neither agent receives messages until this ends`;
+/** A connection that is being ended and has not finished yet. */
+const disconnecting = agent => `disconnecting${agent.disconnect_error ? ` (${agent.disconnect_error})` : ''}; run "rooms disconnect ${agent.agent_id}" to finish`;
 /** What the agent does, if that is why a message waits. It is not a problem. */
 const activities = { busy: 'the agent is working', awaiting_permission: 'the agent waits for a permission' };
 /** Problems of the connection. Those of single messages are in `handover`. */
@@ -56,6 +60,7 @@ const faults = {
 };
 // Names come from other people, so they must not control the terminal.
 const plain = text => String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+const toolText = (code, agentId) => { const text = tools[code]; return text && agentId ? text.replace('<agent>', () => plain(agentId)) : text; };
 
 /** What keeps messages from reaching the agent. */
 const handover = ({ unread, unconfirmed, unavailable, damaged, unsaved }) => [
@@ -68,6 +73,154 @@ const handover = ({ unread, unconfirmed, unavailable, damaged, unsaved }) => [
 
 class Problem extends Error {}
 
+const plainLines = text => String(text).split('\n').map(plain).join('\n');
+
+/**
+ * Discards buffered terminal input through `process.stdin` events (never a synchronous `readSync`,
+ * which blocks when fd 0 cannot be reopened as non-blocking, e.g. after `su`/`sudo -u`).
+ * Returns `true` to show the question, or `false` if Ctrl-C, EOF, or an error ended input.
+ */
+function drainTerminalInput({ quietMs = 40, maxMs = 250 } = {}) {
+  if (!process.stdin.isTTY) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const wasRaw = Boolean(process.stdin.isRaw);
+    let settled = false;
+    let quietTimer = null;
+    let maxTimer = null;
+
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(quietTimer);
+      clearTimeout(maxTimer);
+      process.stdin.off('data', onData);
+      process.stdin.off('end', onEnd);
+      process.stdin.off('close', onEnd);
+      process.stdin.off('error', onError);
+      process.stdin.pause();
+      process.stdin.unref?.();
+      try {
+        if (typeof process.stdin.setRawMode === 'function') process.stdin.setRawMode(wasRaw);
+      } catch {
+        // Best-effort restore if the terminal disappeared.
+      }
+      resolve(ok);
+    };
+
+    const armQuiet = () => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => finish(true), quietMs);
+    };
+
+    const onData = chunk => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      if (buf.includes(0x03)) {
+        process.stdout.write('\n');
+        finish(false);
+        return;
+      }
+      if (buf.includes(0x04)) {
+        finish(false);
+        return;
+      }
+      armQuiet();
+    };
+    const onEnd = () => finish(false);
+    const onError = () => finish(false);
+
+    try {
+      process.stdin.pause();
+      while (process.stdin.read() !== null) {}
+      if (typeof process.stdin.setRawMode === 'function') process.stdin.setRawMode(true);
+    } catch {
+      finish(false);
+      return;
+    }
+
+    process.stdin.ref?.();
+    process.stdin.on('data', onData);
+    process.stdin.on('end', onEnd);
+    process.stdin.on('close', onEnd);
+    process.stdin.on('error', onError);
+    maxTimer = setTimeout(() => finish(true), maxMs);
+    armQuiet();
+    process.stdin.resume();
+  });
+}
+
+async function askYes(question) {
+  if (!await drainTerminalInput()) return null;
+  return new Promise(resolve => {
+    process.stdin.ref?.();
+    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    let settled = false;
+    const finish = answer => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      process.stdin.pause();
+      process.stdin.unref?.();
+      resolve(answer);
+    };
+    rl.on('SIGINT', () => {
+      process.stdout.write('\n');
+      finish(null);
+    });
+    rl.on('close', () => finish(null));
+    rl.question(question, answer => finish(answer));
+  });
+}
+
+const extraCommands = {
+  async protect({ agent, rest, values, ask, Problem, plain }) {
+    if (agent !== undefined || rest.length > 0 || values.name !== undefined || values.by !== undefined) {
+      throw new Problem(usage);
+    }
+    const initial = await ask({ command: 'protect', action: 'check' });
+    if (initial.error) throw new Problem(`${initial.error.code}: ${plainLines(initial.error.message)}`);
+    let current = initial.result;
+    while (true) {
+      if (current.state === 'tied' || current.state === 'unsupported' || current.state === 'pending_reload') {
+        console.log(plainLines(current.message));
+        return;
+      }
+      if (current.state === 'wrong_tie') {
+        throw new Problem(`${current.code}: ${plainLines(current.message)}`);
+      }
+      if (current.state === 'refused') {
+        if (current.report?.text) console.log(plainLines(current.report.text));
+        const lines = Array.isArray(current.refusals) && current.refusals.length > 0
+          ? current.refusals.map(item => `${item.code}: ${plainLines(item.message)}`).join('\n\n')
+          : `${current.code}: ${plainLines(current.message)}`;
+        throw new Problem(lines);
+      }
+      if (current.report?.text) console.log(plainLines(current.report.text));
+      if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        throw new Problem('rooms protect needs a terminal for input and output. Nothing was changed.');
+      }
+      const answer = await askYes(`Switch guards on for storage ${plain(current.report.storage)}? Type "yes" to continue: `);
+      if (answer !== 'yes') {
+        throw new Problem('Nothing was changed.');
+      }
+      const applied = await ask({ command: 'protect', action: 'apply', sha256: current.sha256 });
+      if (applied.error) {
+        throw new Problem(`${applied.error.code}: ${plainLines(applied.error.message)}`);
+      }
+      const next = applied.result;
+      if (next.state === 'applied') {
+        console.log(plainLines(next.message));
+        return;
+      }
+      if (next.state === 'changed') {
+        console.log('The settings or state changed since the report was shown. Review the updated report:');
+        current = next;
+        continue;
+      }
+      current = next;
+    }
+  },
+};
+
 /** The first line of standard input. */
 async function readLink() {
   if (process.stdin.isTTY) process.stderr.write('Paste the invitation link: ');
@@ -76,44 +229,92 @@ async function readLink() {
   throw new Problem('No invitation link was given on standard input.');
 }
 
-/** Sends the request once. It is never repeated: a link works only once. */
-function ask(request) {
-  let owner;
-  try { owner = JSON.parse(readFileSync(new URL('owner.json', import.meta.url), 'utf8')); } catch { throw new Problem('The Paseo Rooms plugin has not started here yet.'); }
+const WAIT_MS = 5000, RETRY_MS = 100;
+const NOT_RUNNING = 'The Paseo Rooms plugin is not running. Nothing was done. Check "paseo plugin ls".';
+
+function readOwner() {
+  try {
+    const owner = JSON.parse(readFileSync(new URL('owner.json', import.meta.url), 'utf8'));
+    return owner && typeof owner === 'object' && !Array.isArray(owner) ? owner : null;
+  } catch { return null; }
+}
+
+/** True only when Paseo's config.json can be read and shows the plugin is disabled or removed. Never prints its content. */
+function pluginStopped(configPath) {
+  if (typeof configPath !== 'string' || !configPath) return false;
+  let config;
+  try { config = JSON.parse(readFileSync(configPath, 'utf8')); } catch { return false; }
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) return false;
+  const entry = config.plugins?.['paseo-rooms'];
+  return config.pluginsEnabled !== true || !entry || typeof entry !== 'object' || Array.isArray(entry) || entry.enabled === false;
+}
+
+function sendOnce(owner, request) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    let connected = false;
+    let connected = false, errorCode = null;
     const socket = net.connect(owner.socket, () => {
       connected = true;
       socket.write(`${JSON.stringify({ op: 'rooms', token: owner.token, ...request })}\n`);
     });
-    socket.on('data', chunk => chunks.push(chunk)).on('error', () => {}).on('close', () => {
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch {
-        reject(new Problem(connected
-          ? `The plugin stopped before it answered.${['status', 'requests'].includes(request.command) ? '' : ['close', 'reopen'].includes(request.command) ? ' Look at "rooms requests" before you try again.' : ' Check "rooms status" before you try again.'}${request.command === 'connect' ? ' If the agent is not listed there, the link may still be used up.' : ''}`
-          : 'The Paseo Rooms plugin is not running. Nothing was done. Check "paseo plugin ls".'));
-      }
-    });
+    socket.on('data', chunk => chunks.push(chunk))
+      .on('error', error => { if (!connected && !errorCode) errorCode = error?.code ?? null; })
+      .on('close', () => {
+        if (connected) {
+          try { resolve({ answer: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); } catch {
+            reject(new Problem(`The plugin stopped before it answered.${['status', 'requests'].includes(request.command) ? '' : ['close', 'reopen'].includes(request.command) ? ' Look at "rooms requests" before you try again.' : ' Check "rooms status" before you try again.'}${request.command === 'connect' ? ' If the agent is not listed there, the link may still be used up.' : ''}`));
+          }
+          return;
+        }
+        resolve({ retryCode: errorCode });
+      });
   });
+}
+
+/**
+ * Sends the request once. While no connection can be made (refused or missing socket), it retries
+ * connecting for up to five seconds and re-reads owner.json before each attempt so a starting or
+ * reloading plugin can open its socket with a new token. Once connected, nothing is ever repeated:
+ * an invitation link is read once and sent at most once.
+ */
+async function ask(request) {
+  let owner = readOwner();
+  if (!owner) throw new Problem('The Paseo Rooms plugin has not started here yet.');
+  const deadline = performance.now() + WAIT_MS;
+  for (;;) {
+    const { answer, retryCode } = await sendOnce(owner, request);
+    if (answer !== undefined) return answer;
+    if ((retryCode !== 'ECONNREFUSED' && retryCode !== 'ENOENT') || pluginStopped(owner.config)) {
+      throw new Problem(NOT_RUNNING);
+    }
+    const left = deadline - performance.now();
+    if (left <= 0) throw new Problem(NOT_RUNNING);
+    await delay(Math.min(RETRY_MS, Math.ceil(left)));
+    owner = readOwner() ?? owner;
+  }
 }
 
 const marked = ({ row, state, by, at, changed }) => `${row} is ${state}${changed ? '' : ' already'}${by ? `, by ${plain(by.name)} at ${at}` : ''}. Nothing was sent to the room.`;
 
 function print(command, result) {
   const lines = {
-    connect: () => [`Agent ${result.agent_id} is connected to the room "${plain(result.room_name)}" as "${plain(result.name)}".`, tools[result.tools]],
+    connect: () => [`Agent ${result.agent_id} is connected to the room "${plain(result.room_name)}" as "${plain(result.name)}".`, toolText(result.tools, result.agent_id)],
     disconnect: () => [`Agent ${result.agent_id} is disconnected from the room "${plain(result.room_name)}". The room still lists it as a member; remove it there if needed.`],
-    move: () => [`Agent ${result.to} now has the connection of agent ${result.agent_id} to the room "${plain(result.room_name)}", with everything unread. The old agent has no access any more.`, tools[result.tools]],
+    move: () => result.tools === 'disconnected'
+      ? [`The connection of agent ${result.agent_id} to the room "${plain(result.room_name)}" was moved to agent ${result.to}, and then disconnected meanwhile. Neither agent has that connection now.`]
+      : [`Agent ${result.to} now has the connection of agent ${result.agent_id} to the room "${plain(result.room_name)}", with everything unread. The old agent has no access any more.`, toolText(result.tools, result.to)],
     // As ASCII: room text may hold characters that control a terminal, and every JSON reader restores them.
     requests: () => [JSON.stringify(result, null, 2).replace(/[\u007f-\uffff]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)],
     close: () => [marked(result)],
     reopen: () => [marked(result)],
     status: () => (result.agents.length === 0 ? ['No agent is connected to a room.'] : result.agents.flatMap(agent => [
-      `${agent.agent_id}  "${plain(agent.room_name)}"  ${agent.move ? moving(agent.move) : states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
-      ...(agent.tools ? [`  ${tools[agent.tools]}`] : []),
+      `${agent.agent_id}  "${plain(agent.room_name)}"  ${agent.state === 'disconnecting' ? disconnecting(agent) : agent.move ? moving(agent.move) : states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
+      ...(agent.tools ? [`  ${toolText(agent.tools, agent.agent_id)}`] : []),
     ])),
   }[command]();
-  if (command === 'status' && result.launcher_error) lines.push(plain(result.launcher_error));
+  if ((command === 'status' || command === 'connect') && result.launcher_error) lines.push(plain(result.launcher_error));
+  if (command === 'status' && result.protect_notice) lines.push(plain(result.protect_notice));
+  if ((command === 'status' || command === 'connect') && result.guard_notice) lines.push(plain(result.guard_notice));
   console.log(lines.join('\n'));
 }
 
@@ -123,7 +324,9 @@ try {
   try { parsed = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, by: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }); } catch { throw new Problem(usage); }
   const { values, positionals: [command, agent, ...rest] } = parsed;
   if (values.help) console.log(usage);
-  else {
+  else if (Object.hasOwn(extraCommands, command ?? '')) {
+    await extraCommands[command]({ agent, rest, values, ask, Problem, plain });
+  } else {
     const complete = { connect: agent !== undefined, status: true, move: rest.length === 1, disconnect: agent !== undefined, requests: agent !== undefined, close: rest.length === 1, reopen: rest.length === 1 }, isMark = ['close', 'reopen'].includes(command);
     if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > (command === 'move' || isMark ? 1 : 0) || (values.name !== undefined && command !== 'connect') || (values.by !== undefined) !== isMark) throw new Problem(usage);
     const { result, error } = await ask({ command, agent, ...(command === 'move' ? { to: rest[0] } : {}), ...(isMark ? { row: rest[0], name: values.by } : {}), ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });

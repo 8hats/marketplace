@@ -114,6 +114,7 @@
     border: 1px solid var(--border);
     padding: 2px 9px;
     border-radius: 999px;
+    min-width: 0;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -156,6 +157,7 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .fault-badge {
@@ -171,6 +173,48 @@
   .fault-bar.healthy .fault-badge {
     background: var(--green);
     color: var(--surface);
+  }
+
+  .notice-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    margin-bottom: 16px;
+    border-radius: 8px;
+    background: var(--amber-bg);
+    border: 1px solid var(--amber-border);
+    border-left: 4px solid var(--amber);
+    color: var(--amber);
+    font-size: 13px;
+  }
+
+  .notice-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .notice-badge {
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--amber);
+    color: var(--surface);
+    padding: 2px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  .uncounted-note {
+    margin: 0 0 16px;
+    font-size: 13px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
   }
 
   .btn-subtle {
@@ -225,16 +269,18 @@
   .group-them .group-head { color: var(--amber); }
   .group-hold .group-head { color: var(--hold); }
 
-  /* Collapsible answered or closed section (closed at first) */
+  /* Collapsible sections (closed at first) */
   .group-toggle {
     list-style: none;
     cursor: pointer;
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 6px 8px;
     padding: 4px 6px 4px 2px;
     border-radius: 6px;
     margin-bottom: 0;
+    max-width: 100%;
     user-select: none;
   }
 
@@ -245,7 +291,7 @@
     color: var(--text);
   }
 
-  .group-rest[open] .group-toggle {
+  .group-folded[open] .group-toggle {
     margin-bottom: 7px;
   }
 
@@ -257,13 +303,62 @@
     transition: transform 0.12s ease;
   }
 
-  .group-rest[open] .group-arrow {
+  .group-folded[open] .group-arrow {
     transform: rotate(90deg);
   }
 
-  .group-rest:not([open]) > .group-list,
+  .group-folded:not([open]) > .older-bar,
+  .group-folded:not([open]) > .group-list,
   .about-box:not([open]) > .about-content {
     display: none;
+  }
+
+  .older-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 8px 12px;
+    margin-bottom: 6px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+    color: var(--text);
+    font-size: 13px;
+  }
+
+  .older-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .older-lines p { margin: 0; }
+
+  .older-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .older-error {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--red);
+    overflow-wrap: anywhere;
+  }
+
+  .group-note {
+    font-size: 12px;
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: normal;
+    color: var(--text-muted);
   }
 
   .group-count {
@@ -326,6 +421,10 @@
   .msg-card.is-hold {
     background: var(--hold-bg);
     border-color: var(--hold-border);
+  }
+
+  .msg-card.is-unsorted {
+    border-style: dashed;
   }
 
   .msg-card.is-closed {
@@ -455,19 +554,12 @@
     display: none;
   }
 
-  /* Inline step indicator on collapsed row */
+  /* Inline state on collapsed row */
   .steps-inline {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
     white-space: nowrap;
-  }
-
-  .step-dots {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
   }
 
   .step-dot {
@@ -952,6 +1044,14 @@
   <section class="fault-bar" id="fault" aria-live="polite" hidden>
     <div class="fault-main"><span class="fault-badge" id="fault-badge"></span><span id="fault-text"></span></div>
   </section>
+  <section class="notice-bar" id="unsorted-bar" aria-live="polite" hidden>
+    <div class="notice-main"><span class="notice-badge" id="unsorted-badge"></span><span id="unsorted-text"></span></div>
+    <button type="button" class="btn-subtle" id="unsorted-show">Show them</button>
+  </section>
+  <p class="uncounted-note" id="uncounted-note" hidden></p>
+  <section class="notice-bar" id="guard-notice" aria-live="polite" hidden>
+    <div class="notice-main"><span class="notice-badge" id="guard-notice-badge">Notice</span><span id="guard-notice-text"></span></div>
+  </section>
   <div class="ask-bar" id="ask" hidden>
     <label>Who closes and reopens requests here? <input class="actor-select" id="ask-name" maxlength="64" placeholder="Your name" autocomplete="off"></label>
     <button type="button" class="btn-subtle" id="ask-ok">Go on</button>
@@ -962,9 +1062,10 @@
   <details class="about-box" id="about" hidden>
     <summary>About this list</summary>
     <div class="about-content">
-      <p><strong>Where the rows come from:</strong> our agent notes on this computer what a message asks for, one row for each request. A message that it has not split is one row with its first words. Click a row to read the original, word for word.</p>
-      <p><strong>Steps and open/closed stay apart:</strong> the small bar of steps belongs to the <em>message</em>, so two rows of one message share it. <strong>Close</strong>, <strong>No longer applies</strong> and <strong>Reopen</strong> act on one <em>request</em>, are kept on this computer only and send nothing to the room. A grey step means <em>not visible yet</em>. It never means “failed” or “not read”.</p>
-      <p><strong>What the list covers:</strong> <span id="coverage"></span></p>
+      <p><strong>What counts as waiting:</strong> only a request or wish that our agent has recorded, or a row that a person reopened, waits for us or for them. A message that nobody has sorted yet is never counted as a request and may hold several. Click a row to read the original, word for word.</p>
+      <p><strong>Replies and sorting:</strong> a reply is not taken for the answer until our agent notes it or a person closes the row. A single recorded request with a linked reply stands under <em>Replied, not noted as the answer</em>. A message with several requests stays in the main list so a reply to one does not hide the others. The open-request number in the room selector counts <em>Waiting for us</em>, <em>Waiting for them</em> and <em>Replied, not noted as the answer</em>.</p>
+      <p><strong>Steps and open/closed stay apart:</strong> the five steps inside an opened row belong to the <em>message</em>, so two rows of one message share them. <strong>Close</strong>, <strong>No longer applies</strong> and <strong>Reopen</strong> act on one <em>request</em>, are kept on this computer only and send nothing to the room. A grey step means <em>not visible yet</em>. It never means “failed” or “not read”.</p>
+      <p><strong>What the list covers:</strong> <span id="coverage"></span> Older unsorted messages from the other side from after our agent joined (or already given to it) stay counted and can be loaded; our own older unsorted messages are not in the notes and are not counted.</p>
       <div class="about-controls">
         <label>Close and reopen as: <input class="actor-select" id="name" maxlength="64" placeholder="Your name" autocomplete="off"></label>
         <button type="button" class="btn-subtle" id="expand-all">Open all originals</button>
@@ -988,11 +1089,12 @@
   }
 
   // The cards by row, so that a new list leaves an opened original, its scroll position and the focus alone.
-  var cards = new Map(), groups = new Map(), parts = [], view = null, person = '', isNamed = false, waiting = null;
+  var cards = new Map(), groups = new Map(), openedGroups = new Set(), parts = [], view = null, choicesKey = '', person = '', isNamed = false, waiting = null;
   // The presses without an answer yet, and what went wrong with a row. Two rooms can have rows with the same id.
   var busy = new Set(), errors = new Map(), keyOf = function (id) { return JSON.stringify([view.agent, id]); };
+  var olderBusy = new Set(), olderErrors = new Map();
 
-  function dot(tone, title) { return make('span', 'step-dot is-' + tone, [], title ? { title: title } : {}); }
+  function dot(tone) { return make('span', 'step-dot is-' + tone, []); }
   function stepTone(row, step) { return step.tone === 'lit' && row.tone === 'partial' && step.name === 'Answered' ? 'partial' : step.tone; }
 
   function press(row, action) {
@@ -1083,18 +1185,17 @@
   }
 
   function build(row, message) {
-    var summary = make('summary', 'msg-summary', [make('span', 'arrow', '▸', { 'aria-hidden': 'true' }), make('span', 'sender ' + (row.isIn ? 'sender-in' : 'sender-out'), row.sender, { title: row.sender }),
+    var summary = make('summary', 'msg-summary', [make('span', 'arrow', '▸', { 'aria-hidden': 'true' }), row.sender ? make('span', 'sender ' + (row.isIn ? 'sender-in' : 'sender-out'), row.sender, { title: row.sender }) : null,
       make('span', 'row-time', row.time, { title: row.exactTime }), make('span', 'row-age'), row.part ? make('span', 'part-tag', row.part) : null, make('span', 'line-text', row.line, { title: row.line }),
       row.closed ? make('span', 'closed-tag', ['Closed · ', make('span', 'closed-by', row.closed.by), ' ' + row.closed.at], { title: 'Closed by ' + row.closed.by }) : null,
-      make('span', 'steps-inline', [make('span', 'step-dots', message.steps.map(function (step) { return dot(stepTone(row, step), step.name + ' — ' + step.when); }), { 'aria-hidden': 'true' }),
-        make('span', 'step-current' + (row.tone ? ' is-' + row.tone : ''), row.current)], { 'aria-label': 'Message steps: ' + row.current })], { 'data-key': 'summary' });
+      row.current ? make('span', 'steps-inline', make('span', 'step-current' + (row.tone ? ' is-' + row.tone : ''), row.current), { 'aria-label': row.current }) : null], { 'data-key': 'summary' });
     var details = make('details', 'msg-details', summary);
     // The original is built when it is opened, so a long list stays light.
     details.addEventListener('toggle', function () {
       if (details.open && details.children.length === 1) { details.append(body(row, message)); setBusy(row.id, busy.has(keyOf(row.id))); }
       if (details.open) requestAnimationFrame(function () { showQuote(details); });
     });
-    var card = make('article', 'msg-card' + (row.isHold ? ' is-hold' : '') + (row.isClosed ? ' is-closed' : '') + (row.hasRowAction ? ' has-action' : ''), details, { 'data-row': row.id });
+    var card = make('article', 'msg-card' + (row.isHold ? ' is-hold' : '') + (row.isUnsorted ? ' is-unsorted' : '') + (row.isClosed ? ' is-closed' : '') + (row.hasRowAction ? ' has-action' : ''), details, { 'data-row': row.id });
     if (row.hasRowAction) card.append(make('div', 'row-action', button(row, row.actions[0], 'close-btn')));
     return card;
   }
@@ -1120,32 +1221,68 @@
       showError(row.id);
       return element;
     });
-    if (wanted.length === 0) wanted = [make('p', 'empty-hint', empty)];
+    if (wanted.length === 0 && empty) wanted = [make('p', 'empty-hint', empty)];
     // Only what is out of place is moved: moving an element loses its scroll position and focus.
     Array.from(list.children).forEach(function (element) { if (!wanted.includes(element)) element.remove(); });
     wanted.forEach(function (element, index) { if (list.children[index] !== element) list.insertBefore(element, list.children[index] || null); });
   }
 
+  function renderOlder(bar, older) {
+    if (!bar) return;
+    if (!older) { bar.hidden = true; bar.dataset.key = ''; bar.replaceChildren(); return; }
+    var isLoading = olderBusy.has(view.agent), error = olderErrors.get(view.agent) || '';
+    var nextKey = JSON.stringify([view.agent, older, isLoading, error]);
+    if (bar.dataset.key === nextKey && !bar.hidden) return;
+    bar.hidden = false;
+    bar.dataset.key = nextKey;
+    var lines = make('div', 'older-lines', older.lines.map(function (line) { return make('p', '', line); }));
+    var controls = [];
+    if (older.canLoad) {
+      var loadBtn = make('button', 'btn-subtle', isLoading ? 'Loading…' : older.action, { type: 'button', id: 'load-older' });
+      loadBtn.disabled = isLoading;
+      loadBtn.addEventListener('click', function () {
+        if (olderBusy.has(view.agent)) return;
+        olderBusy.add(view.agent);
+        olderErrors.delete(view.agent);
+        renderOlder(bar, older);
+        tell({ type: 'load_older', agent: view.agent });
+      });
+      controls.push(loadBtn);
+    }
+    if (error) controls.push(make('p', 'older-error', error, { role: 'alert' }));
+    bar.replaceChildren.apply(bar, controls.length > 0 ? [lines, make('div', 'older-actions', controls)] : [lines]);
+  }
+
   function group(item) {
-    var isRest = item.id === 'rest', number = make('span', 'group-count'), list = make('div', 'group-list');
-    var head = isRest ? make('summary', 'group-head group-toggle', [make('span', 'group-arrow', '▸', { 'aria-hidden': 'true' }), item.title, number]) : make('h2', 'group-head', [item.title + ' ', number]);
-    var element = make(isRest ? 'details' : 'section', 'group group-' + item.id, [head, list], { 'aria-label': item.title });
-    byId('groups').append(element);
-    groups.set(item.id, { number: number, list: list, element: element });
+    var number = make('span', 'group-count'), note = make('span', 'group-note'), list = make('div', 'group-list');
+    var older = item.id === 'unsorted' ? make('div', 'older-bar', [], { hidden: '' }) : null;
+    var head = item.folded ? make('summary', 'group-head group-toggle', [make('span', 'group-arrow', '▸', { 'aria-hidden': 'true' }), item.title, number, note]) : make('h2', 'group-head', [item.title + ' ', number, note]);
+    var element = make(item.folded ? 'details' : 'section', 'group group-' + item.id + (item.folded ? ' group-folded' : ''), [head, older, list], { 'aria-label': item.title });
+    if (item.folded) {
+      element.open = openedGroups.has(item.id);
+      element.addEventListener('toggle', function () {
+        if (element.open) openedGroups.add(item.id);
+        else openedGroups.delete(item.id);
+      });
+    }
+    groups.set(item.id, { number: number, note: note, older: older, list: list, element: element, folded: item.folded });
     return groups.get(item.id);
   }
 
   function show(next) {
-    if (view && view.agent !== next.agent) { cards.clear(); groups.clear(); byId('groups').replaceChildren(); person = byId('name').value = ''; isNamed = false; waiting = null; byId('ask').hidden = true; }
+    if (view && view.agent !== next.agent) { cards.clear(); groups.clear(); openedGroups.clear(); byId('groups').replaceChildren(); person = byId('name').value = ''; isNamed = false; waiting = null; byId('ask').hidden = true; }
     var focused = document.activeElement, focusedRow = focused && focused.closest && focused.closest('[data-row]'), focusKey = focusedRow && focused.getAttribute('data-key');
     view = next;
     document.documentElement.dataset.theme = view.dark ? 'dark' : 'light';
-    var hasChoice = view.choices.length > 1, select = byId('rooms');
+    var hasChoice = view.choices.length > 1, select = byId('rooms'), nextChoicesKey = JSON.stringify(view.choices);
     byId('room').hidden = hasChoice || !view.room;
     byId('room').textContent = byId('room').title = view.room;
     select.hidden = !hasChoice;
-    select.replaceChildren.apply(select, view.choices.map(function (choice) { return make('option', '', choice.label, { value: choice.agent }); }));
-    if (view.agent) select.value = view.agent;
+    if (nextChoicesKey !== choicesKey) {
+      choicesKey = nextChoicesKey;
+      select.replaceChildren.apply(select, view.choices.map(function (choice) { return make('option', '', choice.label, { value: choice.agent }); }));
+    }
+    if (view.agent && select.value !== view.agent) select.value = view.agent;
     byId('as-of').textContent = view.asOf;
     byId('fault').hidden = !view.fault;
     if (view.fault) {
@@ -1154,16 +1291,38 @@
       // Written only when it changes, so that a screen reader does not repeat it.
       if (byId('fault-text').textContent !== view.fault.text) byId('fault-text').textContent = view.fault.text;
     }
+    byId('unsorted-bar').hidden = !view.unsorted;
+    if (view.unsorted) {
+      byId('unsorted-badge').textContent = view.unsorted.badge;
+      if (byId('unsorted-text').textContent !== view.unsorted.text) byId('unsorted-text').textContent = view.unsorted.text;
+      byId('unsorted-show').textContent = view.unsorted.action;
+    }
+    byId('uncounted-note').hidden = !view.uncountedNotice;
+    if (view.uncountedNotice && byId('uncounted-note').textContent !== view.uncountedNotice) {
+      byId('uncounted-note').textContent = view.uncountedNotice;
+    }
+    byId('guard-notice').hidden = !view.guardNotice;
+    if (view.guardNotice && byId('guard-notice-text').textContent !== view.guardNotice) {
+      byId('guard-notice-text').textContent = view.guardNotice;
+    }
     byId('notice').hidden = !view.notice;
     byId('notice').textContent = view.notice;
     byId('groups').hidden = byId('about').hidden = Boolean(view.notice);
     byId('coverage').textContent = view.coverage || 'Not known now.';
     if (!isNamed && !person && view.person) { person = view.person; byId('name').value = person; }
-    view.groups.forEach(function (item) {
+    var container = byId('groups'), wantedGroups = view.groups.map(function (item) {
       var known = groups.get(item.id) || group(item);
       known.number.textContent = item.count;
-      place(known.list, item.rows, item.empty);
+      known.note.hidden = !item.note;
+      known.note.textContent = item.note || '';
+      renderOlder(known.older, item.older || null);
+      place(known.list, item.rows, item.older ? '' : item.empty);
+      return known.element;
     });
+    Array.from(container.children).forEach(function (element) { if (!wantedGroups.includes(element)) element.remove(); });
+    wantedGroups.forEach(function (element, index) { if (container.children[index] !== element) container.insertBefore(element, container.children[index] || null); });
+    var shownGroups = new Set(view.groups.map(function (item) { return item.id; }));
+    groups.forEach(function (_entry, id) { if (!shownGroups.has(id)) groups.delete(id); });
     var ids = new Set(view.groups.flatMap(function (item) { return item.rows.map(function (row) { return row.id; }); }));
     cards.forEach(function (_card, id) { if (!ids.has(id)) cards.delete(id); });
     cards.forEach(function (_card, id) { if (busy.has(keyOf(id))) setBusy(id, true); });
@@ -1196,6 +1355,15 @@
       // The person may look at another room by now. The row there with the same id has nothing to do with it.
       if (view && view.agent === event.data.agent) { setBusy(id, false); showError(id); }
     }
+    if (event.data.type === 'loaded_older') {
+      var olderAgent = event.data.agent;
+      olderBusy.delete(olderAgent);
+      if (event.data.error) olderErrors.set(olderAgent, event.data.error); else olderErrors.delete(olderAgent);
+      if (view && view.agent === olderAgent) {
+        var unsortedGroup = groups.get('unsorted'), olderItem = view.groups.find(function (item) { return item.id === 'unsorted'; });
+        if (unsortedGroup && unsortedGroup.older) renderOlder(unsortedGroup.older, olderItem ? olderItem.older : null);
+      }
+    }
   });
 
   byId('rooms').addEventListener('change', function () { tell({ type: 'choose', agent: byId('rooms').value }); });
@@ -1203,8 +1371,15 @@
   byId('ask-ok').addEventListener('click', function () { answerAsk(true); });
   byId('ask-no').addEventListener('click', function () { answerAsk(false); });
   byId('ask-name').addEventListener('keydown', function (event) { if (event.key === 'Enter') answerAsk(true); if (event.key === 'Escape') answerAsk(false); });
+  byId('unsorted-show').addEventListener('click', function () {
+    var target = groups.get('unsorted');
+    if (!target) return;
+    openedGroups.add('unsorted');
+    target.element.open = true;
+    target.element.scrollIntoView({ block: 'nearest' });
+  });
   byId('expand-all').addEventListener('click', function () {
-    if (groups.has('rest')) groups.get('rest').element.open = true;
+    groups.forEach(function (entry, id) { if (entry.folded) { openedGroups.add(id); entry.element.open = true; } });
     document.querySelectorAll('.msg-details').forEach(function (details) { details.open = true; });
   });
   byId('collapse-all').addEventListener('click', function () { document.querySelectorAll('.msg-details').forEach(function (details) { details.open = false; }); });

@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
 import { boundStore, checkLease } from './seats.mjs';
-import { checkAgentDirectory, seatDirectory } from './storage.mjs';
+import { checkAgentDirectory, SEAT_DISCONNECTING, seatDirectory } from './storage.mjs';
 
 // A connection moves to another agent of this computer: the same member of the room, with everything unread.
 // The plugin makes the new credential itself and saves it before it asks the room, which gets only its hash. The
@@ -40,7 +40,7 @@ export class Moves {
   #stopping = false;
 
   /**
-   * @param onMoved called with the old and the new agent once the seat belongs to the new one, before it is opened.
+   * @param onMoved called with the old agent, the new one and the connection once the seat belongs to the new one, before it is opened.
    * @param onResumed called with the new agent after a move that no command waits for, once the seat is opened.
    * @param onStep called after each saved step, for tests of an interruption there.
    * @param retryMs first and longest pause between attempts.
@@ -64,9 +64,10 @@ export class Moves {
   /** Goes on with the moves that no run of this process works on, and cleans up after finished ones. */
   resume() {
     if (this.#stopping) return;
-    for (const { agentId, connection: { connection_id, move } } of this.bindings.list()) {
+    for (const { agentId, connection: { connection_id, move, reason } } of this.bindings.list()) {
+      if (reason === SEAT_DISCONNECTING) continue;
       if (move?.from) {
-        this.onMoved(move.from, agentId);
+        this.onMoved(move.from, agentId, connection_id);
         this.#cleanUp(move.from, agentId, connection_id);
         this.onResumed(agentId);
       }
@@ -77,11 +78,16 @@ export class Moves {
   /** Why the last attempt did not finish, or null. */
   problem(agentId) { return this.#runs.get(agentId)?.error ?? null; }
 
-  /** Stops working on a move. It may have ended just before. */
-  async cancel(agentId) {
+  /** Signals a running move to stop without waiting for it. Returns a promise that settles when the run ends. */
+  abort(agentId) {
     const run = this.#runs.get(agentId);
     run?.control.abort();
-    await run?.ended;
+    return run?.ended ?? Promise.resolve();
+  }
+
+  /** Stops working on a move. It may have ended just before. */
+  async cancel(agentId) {
+    await this.abort(agentId);
   }
 
   /** Deletes what a move prepared for its new agent. */
@@ -260,7 +266,7 @@ export class Moves {
 
   #finish({ agentId, to, connectionId }) {
     this.#report(agentId, connectionId, `has moved to agent=${to}`);
-    this.onMoved(agentId, to);
+    this.onMoved(agentId, to, connectionId);
     this.#cleanUp(agentId, to, connectionId);
     this.wakes.moved(agentId, to, connectionId);
   }
@@ -276,6 +282,7 @@ export class Moves {
 
   /** @returns whether it is saved that the old agent keeps the seat. If not, the move goes on. */
   #giveUp({ agentId, connectionId, to }, reason) {
+    if (this.bindings.connections(agentId).some(item => item.connection_id === connectionId && item.reason === SEAT_DISCONNECTING)) return false;
     try {
       this.#delete(to, connectionId);
       this.onStep('discarded');

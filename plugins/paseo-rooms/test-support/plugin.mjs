@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import path from 'node:path';
 import { healthFile, ROOT_OVERRIDE } from '../server/incidents.mjs';
 import { createPlugin } from '../server/plugin.mjs';
@@ -22,25 +23,72 @@ export function configurePaseo(root, entry, settings = {}) {
   writeFileSync(path.join(paseoHome(root), 'config.json'), JSON.stringify({ version: 1, pluginsEnabled: true, plugins: { 'paseo-rooms': entry }, ...settings }));
 }
 
+/** Whether `root` is missing (with no symlink on the way) or an empty real directory. */
+function isEmptyRealStorage(root) {
+  const info = lstatSync(root, { throwIfNoEntry: false });
+  if (!info) {
+    let part = path.parse(root).root;
+    for (const name of root.slice(part.length).split(path.sep).filter(Boolean)) {
+      part = path.join(part, name);
+      const step = lstatSync(part, { throwIfNoEntry: false });
+      if (!step) return true;
+      if (!step.isDirectory()) return false;
+    }
+    return true;
+  }
+  return info.isDirectory() && readdirSync(root).length === 0;
+}
+
+/** Creates a private throwaway Paseo installation under the account home for tests that do not test CLI refusal. */
+export function fakePaseoBase(t, baseDir) {
+  const ownsBase = !baseDir;
+  const base = baseDir ?? mkdtempSync(path.join(userInfo().homedir, 'paseo-rooms-paseo-'));
+  const entry = path.join(base, 'node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.js');
+  const cli = path.join(base, 'node_modules/@getpaseo/cli/bin/paseo');
+  for (const file of [entry, cli]) {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, '#!/usr/bin/env node\n', { mode: 0o700 });
+  }
+  const chmodTree = target => {
+    for (let cur = target; cur.startsWith(base); cur = path.dirname(cur)) {
+      chmodSync(cur, 0o700);
+      if (cur === base) break;
+    }
+  };
+  chmodTree(entry);
+  chmodTree(cli);
+  if (ownsBase) t.after(() => rmSync(base, { recursive: true, force: true }));
+  return { entry, execPath: '/usr/bin/node', electron: false, cli, base };
+}
+
 /** Runs the plugin as Paseo does: call it, keep the cleanup function. */
-export function start(t, root, room, { cabinet, cabinetHome = path.dirname(root), autoBind = true, openMs, settleMs = 10, patienceMs, wakeOptions, moveOptions, ...options } = {}) {
+export function start(t, root, room, { cabinet, fresh = false, cabinetHome = path.dirname(root), autoBind = true, openMs, settleMs = 10, patienceMs, disconnectMs, callOptions, wakeOptions, moveOptions, workerOptions, tieOptions, programOptions, workingOptions, ...options } = {}) {
   const lines = [], events = [], exits = [], hooks = {}, calls = {};
-  if (!existsSync(paseoHome(root))) {
+  if (!options.env?.PASEO_HOME && !existsSync(paseoHome(root))) {
     configurePaseo(root, { source: 'directory', path: '/plugin', enabled: true });
     writeFileSync(path.join(paseoHome(root), 'server-id'), `${SERVER_ID}\n`);
   }
   const share = path.join(path.dirname(root), 'share');
   if (cabinet && autoBind && !existsSync(bindingFile(root))) {
     bind(cabinetHome, { version: 1, daemon_home: paseoHome(root), server_id: SERVER_ID, storage: root, share_folder: share });
+  } else if (!cabinet && !fresh && isEmptyRealStorage(root)) {
+    // Ordinary tests run untied as after 0.5.0 unless `fresh: true` leaves storage empty for R2 tests.
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(root, 'bindings.json'), '{"version":1,"agents":{}}\n', { mode: 0o600 });
   }
+  const resolvedProgramOptions = programOptions !== undefined ? programOptions : (!cabinet ? fakePaseoBase(t) : {});
   const contribute = createPlugin({
-    cabinet, cabinetHome, connectorSource, shimSource, commandSource, pageCalls: { read: { name: 'read' }, mark: { name: 'mark' } },
+    cabinetHome, connectorSource, shimSource, commandSource, pageCalls: { read: { name: 'read' }, mark: { name: 'mark' } },
     // A share folder that does not exist, never the one in the real home folder.
     env: { AC_COWORK_URL: room.origin, AC_COWORK_SHARE_DIR: share, PASEO_ROOMS_HOME: root, PASEO_HOME: paseoHome(root), [ROOT_OVERRIDE]: incidents(root), ...options.env }, log: line => lines.push(line), exit: code => exits.push(code),
     seatOptions: { fetchFn: room.fetchFn, retryMs: [10, 20], onEvent: event => { events.push(event); }, ...options },
-    callOptions: openMs ? { openMs } : {}, roomsOptions: { settleMs, ...(patienceMs && { patienceMs }) },
+    callOptions: { ...(openMs && { openMs }), ...callOptions }, roomsOptions: { settleMs, ...(patienceMs && { patienceMs }), ...(disconnectMs !== undefined && { disconnectMs }), ...options.roomsOptions },
     moveOptions: { retryMs: [20, 50], ...moveOptions },
     wakeOptions: { settleMs: 20, retryMs: [20, 50], ...wakeOptions },
+    workerOptions,
+    tieOptions,
+    programOptions: resolvedProgramOptions,
+    workingOptions,
   });
   const cleanup = contribute({ addHook: (name, handler) => { hooks[name] = handler; }, handle: ({ name }, handler) => { calls[name] = async input => JSON.parse((await handler(input)).json); } });
   stopBeforeRemoval(t, cleanup);
@@ -202,7 +250,7 @@ export class FakePaseo {
 
 /** A connected agent, `agent-a`, and a plugin that can ask Paseo about it. */
 export async function withPaseo(t, agent = {}, options) {
-  const { root, room, ids } = await setup(t), plugin = start(t, root, room, options);
+  const { root, room, ids } = await setup(t, options?.roomOptions), plugin = start(t, root, room, options);
   const paseo = new FakePaseo(plugin, { 'agent-a': agent, 'agent-b': {}, 'agent-c': {}, other: {} });
   await allPoll(room, agents);
   await paseo.endTurn('other');
@@ -212,7 +260,7 @@ export async function withPaseo(t, agent = {}, options) {
 /** Runs the `rooms` command that the plugin installed, as the owner does in a terminal. */
 export function runRooms(root, args, input = '') {
   return new Promise(resolve => {
-    const child = execFile(process.execPath, [path.join(root, 'runtime', 'rooms.mjs'), ...args], { env: {} }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+    const child = execFile(process.execPath, [path.join(root, 'runtime', 'rooms.mjs'), ...args], { env: {}, timeout: 15000, killSignal: 'SIGKILL' }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
     child.stdin.on('error', () => {});
     child.stdin.end(input);
   });

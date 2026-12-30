@@ -135,7 +135,7 @@ test('a CLI folder that becomes unsafe before the first hook is named with its r
   // A made-up installation. After the repair the plugin may start its CLI, and that knows only the home folder of this test.
   t.mock.method(fs, 'lstatSync', (file, options) => {
     if (file !== modules && !String(file).startsWith(modules + '/')) return original(file, options);
-    if (file.endsWith('/.git')) return undefined;
+    if (['.git', 'HEAD', 'objects', 'refs'].includes(path.basename(file))) return undefined;
     const isFile = file === process.argv[1] || file === folder + '/bin/paseo';
     return { uid: 0, gid: 0, mode: file === folder ? lstat.mode : 0o755, isFile: () => isFile, isDirectory: () => !isFile };
   });
@@ -177,7 +177,7 @@ test('status tells no waiting agent to be opened while the launcher is broken, a
   let fails = true;
   paseo.api.agents.ref = name => ({ ...ref(name), ...(name === 'failing' && fails && { reload: async () => { throw new Error('refused'); } }) });
   const status = async () => (await runRooms(root, ['status'])).stdout;
-  for (const [agent, text] of [['closed', /when Paseo next opens it/], ['busy', /when the turn ends/], ['failing', /run "paseo agent reload"/]]) {
+  for (const [agent, text] of [['closed', /when Paseo next opens it/], ['busy', /when the turn ends/], ['failing', /run "paseo agent reload failing"/]]) {
     const { stdout, stderr } = await runRooms(root, ['connect', agent], room.invite() + '\n');
     assert.match(stdout, text, stderr);
   }

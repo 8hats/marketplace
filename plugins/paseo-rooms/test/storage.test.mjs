@@ -51,11 +51,11 @@ test('a link above the storage folder is refused before anything is created', t 
   assert.ok(!existsSync(path.join(inside, 'seats')));
 });
 
-test('storage.mjs is still the file of 0.4.1', () => {
-  // A package that carries this plugin updates it only if this file is the same in both versions, as long as connections
-  // are saved. If the format of the saved connections has to change, that needs a decision first; then change this hash.
+test('storage.mjs changes only on purpose', () => {
+  // The format of the saved connections is version 1 since 0.4.1; whoever changes this file shows first that the last
+  // released version still reads what the new one writes.
   const bytes = readFileSync(new URL('../server/storage.mjs', import.meta.url));
-  assert.equal(createHash('sha256').update(bytes).digest('hex'), '31424c4c1c04370b8856ec0fb06cf933832135ccb0ba55fe7cf3f93d4d11b422');
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), 'e94202e57b0588f7281b519a5a4b6b8e27fe8ff7df4a5b8451be922684f145bb');
 });
 
 test('bindings.json has the version 1 format, mode 0600 and no leftovers', t => {
