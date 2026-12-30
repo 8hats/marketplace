@@ -48,13 +48,33 @@ for (const [what, startAt] of [['since', () => ({ since: minute(1598) })], ['aft
 
 test('the messages after the starting point come in parts, the oldest first', async t => {
   const { ids, shim } = await open(t, { unread: 300 });
-  const first = await shim.call('ac_messages', { after_wire_id: ids[99], limit: 100 });
-  assert.deepEqual([seen(first)[0], seen(first).length, first.remaining, first.skipped], ['message 101', 100, 100, 100]);
+  const first = await shim.call('ac_messages', { after_wire_id: ids[149], limit: 75 });
+  assert.deepEqual([seen(first)[0], seen(first).length, first.remaining, first.skipped], ['message 151', 75, 75, 150]);
   // The last message of an answer is the next starting point.
-  const second = await shim.call('ac_messages', { after_wire_id: first.messages.at(-1).wire_id, limit: 100 });
-  assert.deepEqual([seen(second)[0], seen(second).at(-1), second.remaining, second.skipped], ['message 201', 'message 300', 0, 100]);
+  const second = await shim.call('ac_messages', { after_wire_id: first.messages.at(-1).wire_id, limit: 75 });
+  assert.deepEqual([seen(second)[0], seen(second).at(-1), second.remaining, second.skipped], ['message 226', 'message 300', 0, 150]);
   const third = await shim.call('ac_messages', { after_wire_id: second.messages.at(-1).wire_id });
-  assert.deepEqual([seen(third), third.remaining, third.skipped], [[], 0, 100]);
+  assert.deepEqual([seen(third), third.remaining, third.skipped], [[], 0, 150]);
+});
+
+test('when limit: 100 does not fit in one answer, continuing from the last message gives every message once in order', async t => {
+  const { ids, shim } = await open(t, { unread: 300 });
+  const got = [];
+  let cursor = ids[99], left = 200;
+  for (let call = 0; left > 0; call++) {
+    assert.ok(call < 20, 'too many calls to drain 200 messages');
+    const answer = await shim.call('ac_messages', { after_wire_id: cursor, limit: 100 });
+    assert.ok(answer.messages.length >= 1, 'at least one message fits');
+    if (call === 0) assert.ok(answer.messages.length < 100, `expected fewer than 100 messages to fit, got ${answer.messages.length}`);
+    assert.equal(answer.remaining, left - answer.messages.length);
+    assert.equal(answer.skipped, 100);
+    got.push(...seen(answer));
+    cursor = answer.messages.at(-1).wire_id;
+    left = answer.remaining;
+  }
+  assert.deepEqual(got, Array.from({ length: 200 }, (_item, index) => `message ${index + 101}`));
+  const done = await shim.call('ac_messages', { after_wire_id: cursor });
+  assert.deepEqual([seen(done), done.remaining, done.skipped], [[], 0, 100]);
 });
 
 test('a message that the agent has for good is a starting point too', async t => {
@@ -76,11 +96,12 @@ test('messages that no turn proved are repeated only after the starting point', 
 });
 
 test('an old notice that the connector drops meanwhile is not counted twice', async t => {
-  const { room, shim } = await open(t, { unread: 5 });
+  const { room, shim, staged } = await open(t, { unread: 5 });
   for (const kind of ['roomHeartbeatNotice', 'postMessage', 'postMessage']) room.post(kind, `new ${room.lastSeq}`);
   room.events.slice(-3).forEach((event, index) => { event.at = minute(6 + index); });
   // The next poll shows that the connector can hand them out. It saves them a moment before that.
   await until(() => room.requests.some(request => request.route === '/events' && request.after === 8), 'the new events');
+  assert.equal(staged().length, 8);
   // The room has no current notice any more, so the connector drops the saved one during the next call.
   room.events[5].kind = 'ended';
   const answer = await shim.call('ac_messages', { since: minute(7), limit: 1 });

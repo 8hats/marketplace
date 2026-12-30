@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile } from './files.mjs';
@@ -7,7 +8,7 @@ import { isRenewal, renewOnlyAfterPoll, restoreWatchedSeat } from './renewal.mjs
 import { seatDirectory } from './storage.mjs';
 
 export const usualServer = 'https://app.agentscoworking.com';
-const foreignOrigin = () => failure('central_origin_mismatch', 'Cabinet supports only the declared room service.');
+const foreignOrigin = () => failure('central_origin_mismatch', 'With guards on, only the declared room service is supported.');
 
 /**
  * The connector recovers the lease of a dead process but does not check the nonce first, so it would
@@ -44,6 +45,17 @@ export function boundStore(ConnectionStore, root, agentId, connectionId, cabinet
     }
     async list() {
       try { return [await this.load(connectionId)]; } catch (error) { if (error.code === 'connection_not_found') return []; throw error; }
+    }
+    // A lease file that is already gone counts as released; never delete one whose content does not match.
+    async release(id) {
+      try { await super.release(id); }
+      catch (error) {
+        if (error.code === 'ENOENT' && !lstatSync(`${this.file(id)}.lease`, { throwIfNoEntry: false })) {
+          this.leases.delete(id);
+          return;
+        }
+        throw error;
+      }
     }
     // The other seats lie beside this one, and the connector must send nothing from there either.
   }(seatDirectory(root, agentId), { protectedRoots: [root] });
@@ -85,9 +97,9 @@ export class Seats {
     let seat = this.#seats.get(key);
     // The old one still holds the lease, so the new one starts after it.
     const closed = seat?.closed?.catch(() => {});
-    if (!seat || closed) {
+    if (!seat || closed || seat.signal.aborted) {
       const closing = new AbortController(), signal = AbortSignal.any([this.#stopping.signal, closing.signal]);
-      seat = { agentId, connectionId, closing, signal, client: null, runtime: null, handlers: new Map(), error: null, calls: Promise.resolve(), closed: null };
+      seat = { agentId, connectionId, closing, signal, client: null, runtime: null, handlers: new Map(), error: null, calls: Promise.resolve(), activeCalls: 0, closed: null };
       this.#seats.set(key, seat);
       seat.ready = closed ? closed.then(() => this.#keepOpening(seat)) : this.#keepOpening(seat);
     }
@@ -104,13 +116,22 @@ export class Seats {
     const key = `${agentId}/${connectionId}`, seat = this.#seats.get(key);
     if (!seat) return;
     seat.closing.abort();
-    seat.closed ??= (async () => {
-      await seat.ready;
-      await seat.calls;
-      await this.#shutdown(seat);
-      // It may have been opened again meanwhile.
-      if (this.#seats.get(key) === seat) this.#seats.delete(key);
-    })();
+    if (!seat.closed) {
+      const closing = (async () => {
+        try {
+          await seat.ready;
+          await seat.calls;
+          await this.#shutdown(seat);
+          // It may have been opened again meanwhile.
+          if (this.#seats.get(key) === seat) this.#seats.delete(key);
+        } catch (error) {
+          if (seat.closed === closing) seat.closed = null;
+          throw error;
+        }
+      })();
+      closing.catch(() => {});
+      seat.closed = closing;
+    }
     await seat.closed;
   }
 

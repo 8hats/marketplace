@@ -5,6 +5,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 const secret = () => randomBytes(32).toString('base64url');
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 
+/** An author object with the fields the real room service sends, and no `name`. */
+export const fakeAuthor = (id, display_name, more = {}) => {
+  const kind = more.kind ?? 'agent';
+  if (kind === 'human') return { id, kind: 'human', display_name, role_labels: [], attribution: 'verified', ...more };
+  if (kind === 'room') return { id, kind: 'room', display_name, role_labels: [], attribution: 'room', ...more };
+  return { id, kind, display_name, chosen_name: display_name, agent_number: 1, agent_purpose: null, attribution: 'agent', role_labels: [], added_by: {}, ...more };
+};
+
 /**
  * A stand-in for the room service. It records every request with the agent it came from, so a test
  * can tell which seats poll. Use `fetchFn` in one process, or `listen` for real HTTPS on localhost.
@@ -68,6 +76,19 @@ export class FakeRoom {
   refuses = null;
   /** The moves that took effect: `{ move_id, agent, successor, answer }`. */
   moves = [];
+  /**
+   * Whether the service shows that agents are working. False: it can, but this is switched off, and it says so. Null: it
+   * answers as it does before it knows the call.
+   */
+  workingMarks = true;
+  /** Answers such a call. `mark` carries it out at once and returns the answer. Delay it, or never answer, as with `onMove`. */
+  onWorking = mark => mark();
+  /** The accepted calls, in order: `{ agent, ids }`. */
+  marked = [];
+  /** By agent: its last list, and when the service ends it by itself. */
+  #marks = new Map();
+  /** The id under which each agent writes. */
+  #ids = new Map();
   #invitations = new Map();
   #events = [];
   /** Every event of the room, also those that only one agent may see. */
@@ -89,7 +110,7 @@ export class FakeRoom {
    * the event, also the author. `resource` can be `attachment`, for a file. `senders` are all fields of the message
    * that name people, instead of `author` alone. `at` is when it was posted.
    */
-  post(kind = 'postMessage', text = 'Hello', { author = { id: 'person-1', name: 'Person' }, senders = { author }, resource = 'message', at = new Date().toISOString() } = {}) {
+  post(kind = 'postMessage', text = 'Hello', { author = fakeAuthor('person-1', 'Person'), senders = { author }, resource = 'message', at = new Date().toISOString() } = {}) {
     const seq = this.#events.length + 1, id = randomUUID();
     this.#texts.set(id, text);
     this.#senders.set(id, senders);
@@ -111,6 +132,9 @@ export class FakeRoom {
   /** Whether an invitation link can still be used. */
   unused(link) { return this.#invitations.has(link.split('/').at(-1)); }
 
+  /** The agents that the author of a message sees at work on it now. */
+  working(message) { return [...this.#marks].filter(([, { ids, until }]) => ids.includes(message) && until > Date.now()).map(([agent]) => agent); }
+
   /** Polls by agent display name since a time, for example `{ 'agent-a': 3 }`. */
   polls(since = 0) {
     const counts = {};
@@ -125,14 +149,15 @@ export class FakeRoom {
     if (route === '/exchange') {
       const { token, display_name } = JSON.parse(body);
       if (!this.#invitations.delete(token)) return this.#error(403, 'invalid_invitation');
-      const credential = secret(), membership_id = randomUUID();
+      const credential = secret(), membership_id = randomUUID(), agent_id = randomUUID();
       this.#agents.set(sha256(credential), display_name);
       this.#members.set(display_name, membership_id);
+      this.#ids.set(display_name, agent_id);
       // As in the room service, joining is an event too, which only the agent and its owner get.
       if (this.joinEvents) this.#events.push({ seq: this.lastSeq + 1, event_id: randomUUID(), kind: 'exchangeAgentInvitation', resource: { kind: 'members', id: membership_id }, at: new Date().toISOString(), only: display_name });
       this.requests.push({ at: Date.now(), method, route, agent: display_name });
       await this.onExchanged();
-      return this.#data({ credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 20 * 864e5).toISOString(), room_id: 'room-1', room_name: 'Fake room', agent_id: randomUUID(), membership_id, display_name }, 201);
+      return this.#data({ credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 20 * 864e5).toISOString(), room_id: 'room-1', room_name: 'Fake room', agent_id, membership_id, display_name }, 201);
     }
     const held = String(headers.authorization ?? '').replace('Bearer ', ''), agent = this.#agents.get(sha256(held));
     if (!agent) { this.refused++; return this.#error(401, 'unauthenticated'); }
@@ -145,7 +170,7 @@ export class FakeRoom {
       if (this.heartbeatSessionHangs) await delay(60000, undefined, { signal, ref: false });
       if (this.failSession) return this.#error(503, 'central_unavailable');
       const current_id = this.#events.findLast(event => event.kind === 'roomHeartbeatNotice')?.resource.id ?? null;
-      return this.#data({ room: { id: 'room-1', title: 'Fake room', status: 'in_progress', discussion: 'open', heartbeat: { current_id } }, ...(this.canMove && { seat_move: true }) });
+      return this.#data({ room: { id: 'room-1', title: 'Fake room', status: 'in_progress', discussion: 'open', heartbeat: { current_id } }, ...(this.canMove && { seat_move: true }), ...(this.workingMarks !== null && { working_marks: this.workingMarks }) });
     }
     if (route === '/events') {
       await delay(Math.min(waitMs, this.pollMs), undefined, { signal });
@@ -157,10 +182,12 @@ export class FakeRoom {
         const credential = secret();
         this.#agents.delete(sha256(held));
         this.#agents.set(sha256(credential), agent);
+        this.#marks.delete(agent);
         return { credential, credential_id: randomUUID(), expires_at: new Date(Date.now() + 30 * 864e5).toISOString() };
       }, agent));
     }
     if (route === '/seat/move' && method === 'POST' && this.canMove) return this.onMove(() => this.#move(agent, sha256(held), JSON.parse(body)), agent);
+    if (route === '/working' && method === 'POST' && this.workingMarks) return this.onWorking(() => this.#mark(agent, JSON.parse(body)), agent);
     if (route === '/ack' && method === 'POST') {
       const { event_ids } = JSON.parse(body);
       await this.onAcknowledge(agent);
@@ -212,13 +239,30 @@ export class FakeRoom {
     }
     const file = this.files.find(item => route === `/files/${item.id}`);
     if (file && searchParams.has('content')) return { status: 200, body: file.bytes };
-    if (file) return this.#data({ id: file.id, author: { id: 'agent', name: file.agent }, attachment: { filename: file.name, mime: file.mime, size: file.bytes.length, hash: createHash('sha256').update(file.bytes).digest('hex') } });
+    if (file) return this.#data({ id: file.id, author: fakeAuthor('agent', file.agent), attachment: { filename: file.name, mime: file.mime, size: file.bytes.length, hash: createHash('sha256').update(file.bytes).digest('hex') } });
     const message = /^\/(?:messages|files)\/(.+)$/.exec(route)?.[1];
     if (message) await this.onRead();
     if (this.unreadable.has(message)) return this.#error(503, 'central_unavailable');
     if (this.gone.has(message)) return this.#error(404, 'not_found');
     if (message && this.#texts.has(message)) return this.#data({ id: message, ...this.#senders.get(message), text: this.#texts.get(message), at: this.#events.find(event => event.resource.id === message).at });
     return this.#error(404, 'not_found');
+  }
+
+  /** Replaces the list of an agent. As in the room service, a refused call leaves the earlier list as it is. */
+  #mark(agent, body) {
+    const { message_ids: ids, ...rest } = body ?? {};
+    if (Object.keys(rest).length > 0 || !Array.isArray(ids) || ids.length > 50 || new Set(ids).size < ids.length || !ids.every(id => typeof id === 'string' && id)) return this.#error(400, 'invalid_request');
+    // First whether the agent can read all of them, then whether it may mark them.
+    const posted = id => this.posted.find(message => message.id === id), isMessage = id => posted(id) || this.#events.some(({ resource }) => resource.kind === 'message' && resource.id === id);
+    if (ids.some(id => this.gone.has(id) || !isMessage(id))) return this.#error(404, 'not_found');
+    // The room's own notices are messages too, but no participant wrote them.
+    const isWritten = id => this.#events.some(({ kind, resource }) => resource.id === id && ['postMessage', 'replyMessage'].includes(kind));
+    const isOwn = id => posted(id)?.agent === agent || this.#senders.get(id)?.author?.id === this.#ids.get(agent);
+    if (ids.some(id => isOwn(id) || !isWritten(id) || !this.acknowledged.some(item => item.agent === agent && item.message === id))) return this.#error(403, 'forbidden');
+    this.#marks.delete(agent);
+    if (ids.length > 0) this.#marks.set(agent, { ids, until: Date.now() + 90000 });
+    this.marked.push({ agent, ids });
+    return this.#data({ working_ms_left: ids.length > 0 ? 90000 : 0 });
   }
 
   /** Ends every credential of the agent and accepts the one with this hash instead. */
@@ -229,6 +273,7 @@ export class FakeRoom {
     if (this.#agents.has(successor)) return this.#error(409, 'move_conflict');
     for (const [hash, name] of this.#agents) if (name === agent) this.#agents.delete(hash);
     this.#agents.set(successor, agent);
+    this.#marks.delete(agent);
     const answer = { move_id, credential_id: randomUUID(), expires_at: new Date(Date.now() + 30 * 864e5).toISOString(), membership_id: this.#members.get(agent) };
     this.moves.push({ move_id, agent, successor, answer });
     // A line for the agent and its owner, like the one for joining.
@@ -238,7 +283,10 @@ export class FakeRoom {
   /** Whether the service accepts this credential. */
   accepts(credential) { return this.#agents.has(sha256(credential)); }
   /** Ends an agent's access, as when its owner removes it or its credential expires. */
-  revoke(agent) { for (const [hash, name] of this.#agents) if (name === agent) this.#agents.delete(hash); }
+  revoke(agent) {
+    for (const [hash, name] of this.#agents) if (name === agent) this.#agents.delete(hash);
+    this.#marks.delete(agent);
+  }
 
   #data(data, status = 200) { return { status, body: JSON.stringify({ data, request_id: 'fake' }) }; }
   #error(status, code) { return { status, body: JSON.stringify({ error: { code, message: code, request_id: 'fake' } }) }; }
@@ -248,8 +296,8 @@ export class FakeRoom {
     const answer = this.handle({ method: init.method, url: String(url), headers: init.headers, body: init.body, signal: init.signal });
     // As with a real fetch, the caller stops waiting on abort while the server carries on.
     const aborted = new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true }));
-    const { status, body } = await Promise.race([answer, aborted]);
-    return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+    const { status, body, headers } = await Promise.race([answer, aborted]);
+    return new Response(body, { status, headers: { 'content-type': 'application/json', ...headers } });
   };
 
   async listen({ key, cert }) {
@@ -259,8 +307,8 @@ export class FakeRoom {
       try {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
-        const { status, body } = await this.handle({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks), signal: gone.signal });
-        response.writeHead(status, { 'content-type': 'application/json' }).end(body);
+        const { status, body, headers } = await this.handle({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks), signal: gone.signal });
+        response.writeHead(status, { 'content-type': 'application/json', ...headers }).end(body);
       } catch { response.destroy(); }
     });
     await new Promise((resolve, reject) => this.server.once('error', reject).listen(0, '127.0.0.1', resolve));

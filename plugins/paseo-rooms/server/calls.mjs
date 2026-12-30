@@ -5,6 +5,7 @@ import { runTool } from './receipts.mjs';
 import { Replies } from './replies.mjs';
 import { RECORD_TOOL } from './requests.mjs';
 import { checkStart, readUnread, startOf, withStart } from './start.mjs';
+import { SEAT_DISCONNECTING } from './storage.mjs';
 
 /**
  * Connector tools that agents do not get. Waiting inside a turn costs what this plugin saves, and
@@ -57,9 +58,12 @@ export class Calls {
    * @param launcherError says why there is no such shim.
    * @param checkTools throws while an agent that is opened now would get no room tools.
    * @param onRead called with the agent's id after it received messages or files.
+   * @param onArrived called with the seat, the id of the turn and the ids of all messages from others that this turn has
+   * got and the room has as confirmed, the newest last. Nothing waits for it.
+   * @param onLeft called with the ids of the agent and its connection after it left the room with `disconnect_from_room`.
    */
-  constructor({ root, seats, bindings, handover, requests, tools, log = () => {}, openMs = 20000, fileShim, launcherError, checkTools, onRead = () => {} }) {
-    Object.assign(this, { root, seats, bindings, handover, requests, log, openMs, fileShim, launcherError, checkTools, onRead });
+  constructor({ root, seats, bindings, handover, requests, tools, log = () => {}, openMs = 20000, fileShim, launcherError, checkTools, onRead = () => {}, onArrived = () => {}, onLeft = () => {} }) {
+    Object.assign(this, { root, seats, bindings, handover, requests, log, openMs, fileShim, launcherError, checkTools, onRead, onArrived, onLeft });
     this.names = new Set(tools.map(tool => tool.name));
   }
 
@@ -75,7 +79,11 @@ export class Calls {
     const opened = seat.runtime ? null : Promise.race([seat.ready, delay(this.openMs, undefined, { ref: false })]);
     // The connector refuses a second tool while one runs. Also, the next call must see whether this
     // answer arrived. So a call ends only with its confirmation.
-    const turn = seat.calls.then(() => this.#carryOut(seat, { id, name, args, shim }, caller, opened));
+    const turn = seat.calls.then(async () => {
+      seat.activeCalls = (seat.activeCalls ?? 0) + 1;
+      try { return await this.#carryOut(seat, { id, name, args, shim }, caller, opened); }
+      finally { seat.activeCalls--; }
+    });
     seat.calls = turn.catch(() => {});
     return turn;
   }
@@ -96,9 +104,9 @@ export class Calls {
     }
   }
 
-  /** A connection on its way to another agent is no longer this one's to use. */
+  /** A connection on its way to another agent, or being disconnected, is no longer this one's to use. */
   #isBound(seat) {
-    return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId && !connection.move?.to);
+    return this.bindings.connections(seat.agentId).some(connection => connection.connection_id === seat.connectionId && !connection.move?.to && connection.reason !== SEAT_DISCONNECTING);
   }
 
   /**
@@ -177,6 +185,7 @@ export class Calls {
         given = await this.handover.prepare(seat, args, result, events, isAfter);
         ({ result, events } = given);
       }
+      if (name === 'disconnect_from_room' && !result.isError) this.onLeft(seat.agentId, seat.connectionId);
       // After an error the connector keeps the operation's key, so the same call is safe to repeat.
       if (key && !result.isError) {
         try { replies.save(key, { id, at: new Date().toISOString(), result }); kept = true; replies.limit(key); } catch (error) { report('could not save an answer', error); }
@@ -190,5 +199,11 @@ export class Calls {
     try { if (received) await seat.client?.confirm(events); } catch (error) { report('could not confirm messages', error); }
     if (received) seat.client?.confirmReads(reads);
     if (received && ['ac_messages', 'ac_files'].includes(name)) this.onRead(seat.agentId);
+    // Also when this answer is lost or its confirmation fails: the start of the call may have confirmed earlier messages.
+    // A disconnect or a move waits for this call, and nothing may begin for this agent after it.
+    try {
+      const { turn, ids } = given?.arrived() ?? { ids: [] };
+      if (ids.length > 0 && this.#isBound(seat)) this.onArrived(seat, turn, ids);
+    } catch (error) { report('could not tell which messages have arrived', error); }
   }
 }

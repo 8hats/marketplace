@@ -7,7 +7,7 @@ import { readRegularFile, writeFileAtomically } from './files.mjs';
 import { isFromAnother } from './marks.mjs';
 import { runTool } from './receipts.mjs';
 import { SERVER_NAME } from './shims.mjs';
-import { checkAgentDirectory } from './storage.mjs';
+import { checkAgentDirectory, SEAT_DISCONNECTING } from './storage.mjs';
 
 // The room forgets a message once it is confirmed. The agent may still lose it: its turn is cancelled,
 // its provider crashes, or Paseo cuts the answer. So the plugin keeps the id of every message that it
@@ -30,6 +30,8 @@ const MAX_RETRIES = 5;
 /** How far back a turn is looked for. A page is at least this long and ends at the start of a turn. */
 const PAGE = { limit: 50, wholeTurns: true }, MAX_PAGES = 4;
 
+/** The events of messages that a participant wrote. Others, such as a heartbeat, bring a notice of the room itself. */
+const WRITTEN = ['postMessage', 'replyMessage'];
 const UNAVAILABLE = ['not_found', 'forbidden', 'result_visibility_changed'];
 const AGAIN = 'More messages are waiting: call ac_messages again.';
 const HELD_BACK = 'New messages are held back: the plugin cannot save that it gives them to you. They stay unread and are not lost. Tell your owner that "rooms status" shows the reason.';
@@ -74,7 +76,10 @@ function textsOf(entries, turnId) {
 
 /** Keeps the id of each message from its first delivery until a completed turn proves that the agent has it. */
 export class Handover {
-  /** By agent: `turn` is the id of the running one, `given` has the ids that this turn received, `delivery` ends with the answer on its way. */
+  /**
+   * By agent: `turn` is the id of the running one, `given` has the ids that this turn received, `arrived` has by
+   * connection those of messages whose text it got, each with the place of its event, and `delivery` ends with the answer on its way.
+   */
   #agents = new Map();
   /** By agent: checks of ended turns that still run. */
   #checks = new Map();
@@ -92,11 +97,11 @@ export class Handover {
   constructor({ root, bindings, requests = null, log = () => {}, waitMs = 2000, checkMs = 60000 }) { Object.assign(this, { root, bindings, requests, log, waitMs, checkMs }); }
 
   #agent(agentId) {
-    if (!this.#agents.has(agentId)) this.#agents.set(agentId, { turn: null, given: new Set(), delivery: null });
+    if (!this.#agents.has(agentId)) this.#agents.set(agentId, { turn: null, given: new Set(), arrived: new Map(), delivery: null });
     return this.#agents.get(agentId);
   }
 
-  #next(agent, turn) { Object.assign(agent, { turn, given: new Set() }); }
+  #next(agent, turn) { Object.assign(agent, { turn, given: new Set(), arrived: new Map() }); }
 
   turnStarted(agentId, turnId) { this.#next(this.#agent(agentId), turnId); }
 
@@ -108,7 +113,8 @@ export class Handover {
     if (this.#stopped || !turnId || outcome?.kind !== 'completed') return;
     const checks = this.#checks.get(agentId) ?? new Set();
     this.#checks.set(agentId, checks);
-    for (const { connection_id } of this.bindings.connections(agentId)) {
+    for (const { connection_id, reason } of this.bindings.connections(agentId)) {
+      if (reason === SEAT_DISCONNECTING) continue;
       const check = within(this.checkMs, this.#clear(paseo, agentId, connection_id, turnId))
         .catch(error => this.#report(agentId, connection_id, 'could not check which messages a turn received', error))
         .finally(() => checks.delete(check));
@@ -166,10 +172,12 @@ export class Handover {
    * @returns the result, the events to confirm once the agent has it, and `delivered`, which must be called
    * with whether it arrived. What was cut is not confirmed, so the room's copy stays unread. If the ids cannot
    * be saved, the agent does not get the messages: it would get them again with every call, and nothing would
-   * say that they are repeats.
+   * say that they are repeats. Call `arrived` after the confirmation: it returns the turn of this call, and all
+   * messages from others, without notices of the room, that this turn has got from the connection and that the room has
+   * as confirmed, the newest last.
    */
   async prepare(seat, args, result, events, isAfter = null) {
-    const { agentId, connectionId, client } = seat, agent = this.#agent(agentId), { given: inThisTurn, turn } = agent;
+    const { agentId, connectionId, client } = seat, agent = this.#agent(agentId), { given: inThisTurn, arrived: byConnection, turn } = agent;
     let items = [], readable = true;
     try { items = this.#load(agentId, connectionId); } catch (error) { readable = false; this.#report(agentId, connectionId, 'could not read the list of given messages', error); }
     const known = new Map(items.map(item => [item.id, item]));
@@ -196,7 +204,7 @@ export class Handover {
       const list = event.resource.kind === 'command' && lists.command[0]?.wire_id === event.event_id ? 'command' : 'message', value = lists[list].shift(), { id } = event.resource;
       const own = value.from?.id !== undefined && value.from.id === client.row?.agent_id, kept = event.resource.kind === 'message' && !own;
       const entry = { list, event, value: kept && known.has(id) ? { ...value, repeat: true } : value };
-      if (kept) Object.assign(entry, { id, seq: event.seq, at: event.at, sha256: typeof value.text === 'string' ? hash(value.text) : null, unavailable: value.message_kind === 'unavailable' ? value.code : undefined });
+      if (kept) Object.assign(entry, { id, seq: event.seq, at: event.at, sha256: typeof value.text === 'string' ? hash(value.text) : null, unavailable: value.message_kind === 'unavailable' ? value.code : undefined, notice: !WRITTEN.includes(event.kind) });
       if (!take(entry)) cut++;
     }
 
@@ -214,7 +222,8 @@ export class Handover {
           const message = await client.request(`/messages/${encodeURIComponent(item.id)}`);
           // An earlier version did not save the time of a message.
           if (isOlder({ ...item, at: message.at })) { if (due.includes(item)) { waiting--; skipped++; } continue; }
-          if (take({ id: item.id, sha256: hash(message.text), value: { ...project(message, client.row?.agent_id), repeat: true } }) && due.includes(item)) waiting--;
+          // An earlier version did not save that it is a notice.
+          if (take({ id: item.id, at: message.at ?? item.at, sha256: hash(message.text), notice: item.notice ?? message.author?.kind === 'room', value: { ...project(message, client.row?.agent_id), repeat: true } }) && due.includes(item)) waiting--;
         } catch (error) {
           // Anything else, for example an overloaded service, passes. A later call tries again.
           if (!UNAVAILABLE.includes(error.code)) break;
@@ -227,9 +236,10 @@ export class Handover {
 
     // Saved before the agent or the room hears of it: the plugin may end at any moment after.
     const now = new Date().toISOString(), given = taken.filter(entry => entry.id);
-    for (const { id, seq, at, sha256, unavailable } of given) {
+    for (const { id, seq, at, sha256, unavailable, notice } of given) {
       if (!known.has(id)) known.set(id, { id, sha256: null, unproven: 0, since: now, seq, at });
       const item = known.get(id);
+      if (notice) item.notice = true;
       if (unavailable) Object.assign(item, { unavailable, tried: now });
       else { item.sha256 = sha256; delete item.unavailable; delete item.tried; }
     }
@@ -250,11 +260,25 @@ export class Handover {
       delivered: received => {
         delivery.resolve();
         if (!saved || !received) return;
-        const ids = given.filter(entry => !entry.unavailable).map(({ id }) => id);
+        const delivered = given.filter(entry => !entry.unavailable);
+        const ids = delivered.map(({ id }) => id);
         for (const { id } of given) inThisTurn.add(id);
-        this.requests?.given(agentId, connectionId, ids);
+        byConnection.set(connectionId, new Map([...byConnection.get(connectionId) ?? [], ...ids.filter(id => !known.get(id).notice).map(id => [id, known.get(id).seq ?? 0])]));
+        this.requests?.given(agentId, connectionId, delivered.map(entry => ({
+          id: entry.id,
+          kind: (Boolean(entry.value?.attachment) || (entry.value?.from?.kind !== 'room' && !entry.notice && typeof entry.value?.text !== 'string')) ? 'file'
+            : (entry.notice || entry.value?.from?.kind === 'room') ? 'notice' : 'message',
+          posted_at: entry.value?.at ?? entry.at ?? known.get(entry.id)?.at,
+        })));
         // The turn counts only for what arrived in it. Its id is saved, because the next process may see its end.
         if (turn && ids.length > 0) this.#change(agentId, connectionId, list => { for (const id of ids) if (list.has(id)) list.get(id).turn = turn; });
+      },
+      arrived: () => {
+        // A closed seat has no row, so nobody knows what is confirmed.
+        if (!client.row) return { turn, ids: [] };
+        const open = new Set(client.row.staged.map(event => event.resource.id));
+        const inOrder = [...byConnection.get(connectionId) ?? []].sort(([, one], [, other]) => one - other);
+        return { turn, ids: inOrder.map(([id]) => id).filter(id => !open.has(id)) };
       },
     };
   }

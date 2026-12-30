@@ -11,23 +11,37 @@ const day = at => { const time = new Date(at); return `${time.getUTCDate()} ${MO
 const isSameDay = (one, other) => new Date(one).toISOString().slice(0, 10) === new Date(other).toISOString().slice(0, 10);
 /** Short, with the year only where it is not the year of the list. */
 const year = at => new Date(at).getUTCFullYear();
-const short = (at, now) => `${day(at).replace(/^(\d+ \w{3}).*/, '$1')} ${year(at) === year(now) ? '' : `${year(at)} `}${clock(at)}`;
+const shortDateWithYear = at => `${day(at).replace(/^(\d+ \w{3}).*/, '$1')} ${year(at)}`;
+const shortDate = (at, now) => `${day(at).replace(/^(\d+ \w{3}).*/, '$1')}${year(at) === year(now) ? '' : ` ${year(at)}`}`;
+const short = (at, now) => `${shortDate(at, now)} ${clock(at)}`;
 const exact = (at, now) => `${isSameDay(at, now) ? '' : `${day(at)} ${year(at) === year(now) ? '' : `${year(at)} `}`}${clock(at)}:${two(new Date(at).getUTCSeconds())} UTC`;
 const count = (number, one, many = `${one}s`) => `${number.toLocaleString('en-US')} ${number === 1 ? one : many}`;
+const joinList = items => (items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 const brief = id => id.slice(0, 8);
 /** The page shows the short id and gives the full one on a click. */
 const idOf = id => ({ short: brief(id), full: id });
-/** How long ago the message of a row was posted. */
-function ageOf({ group }, at, now) {
-  const minutes = Math.floor((Date.parse(now) - Date.parse(at)) / 6e4), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
+/** Age of `at` against `now` in the steps minutes, hours, and (from 2 days on) days. Null if missing, invalid, or in the future. */
+function elapsedOf(at, now) {
+  if (!at || !now) return null;
+  const atMs = Date.parse(at), nowMs = Date.parse(now);
+  if (!Number.isFinite(atMs) || !Number.isFinite(nowMs)) return null;
+  const minutes = Math.floor((nowMs - atMs) / 6e4), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
   // The clocks of the room and of this computer can differ.
   if (minutes < 0) return null;
-  const [text, long] = hours < 1 ? [`${minutes} min`, count(minutes, 'minute')] : days < 2 ? [`${hours} h`, count(hours, 'hour')] : [`${days} d`, count(days, 'day')];
-  return { text, title: `Posted ${long} ago${group === 'rest' ? '' : ' and still open'}` };
+  return hours < 1 ? { short: `${minutes} min`, long: count(minutes, 'minute') }
+    : days < 2 ? { short: `${hours} h`, long: count(hours, 'hour') }
+    : { short: `${days} d`, long: count(days, 'day') };
+}
+/** How long ago the message of a row was posted. */
+function ageOf({ group }, at, now) {
+  const elapsed = elapsedOf(at, now);
+  if (!elapsed) return null;
+  return { text: elapsed.short, title: `Posted ${elapsed.long} ago${group === 'rest' ? '' : group === 'unsorted' ? ' and not sorted yet' : ' and still open'}` };
 }
 
 const HINTS = {
   close: 'Takes this request off the list. Nothing is sent to the room.',
+  unsorted: 'Takes this message off the list. Our agent can then no longer sort it. Nothing is sent to the room.',
   hold: 'Takes this hold off the list. Nothing is sent to the room.',
   reopen: 'Puts this request back on the open list. Nothing is sent to the room.',
 };
@@ -75,38 +89,44 @@ const firstLine = text => { const line = text.split('\n').find(item => item.trim
 /** A message that answers, as far as it is known here. */
 function replyOf({ id, at }, asked, messages, now) {
   const reply = messages[id], isIn = asked.direction === 'out';
-  return { id: idOf(id), isIn, sender: isIn ? reply?.from.name ?? 'Them' : 'Us', time: short(at, now), first: reply ? firstLine(reply.text) : '(this message is not in the list)' };
+  return { id: idOf(id), isIn, sender: isIn ? reply?.from.name?.trim() || 'Them' : 'Us', time: short(at, now), first: reply ? firstLine(reply.text) : '(this message is not in the list)' };
 }
 
 function rowOf(row, messages, now) {
-  const message = messages[row.message], isIn = message.direction === 'in', isClosed = row.state === 'closed', isPure = row.kind === 'none', isHold = row.kind === 'hold';
+  const message = messages[row.message], isIn = message.direction === 'in', isClosed = row.state === 'closed', isPure = row.kind === 'none', isHold = row.kind === 'hold', isUnsorted = row.group === 'unsorted';
   const isAnswered = Boolean(row.answered), hasReply = /^reply_/.test(row.now);
-  // A closed request is not open, whatever came after the question.
+  // A folded row says something only when something is not as usual.
   const replied = isIn ? 'We replied' : 'Reply came';
-  const current = !hasReply ? STEPS[row.now]?.[0] ?? row.now : isClosed ? replied : isHold ? `${replied}, please check` : `${replied}, this request is still open`;
-  const tone = row.now === 'answered' ? 'answered' : hasReply && !isClosed ? 'partial' : '';
-  const reopen = { label: 'Reopen', state: 'open', hint: HINTS.reopen }, close = isHold ? { label: 'No longer applies', state: 'closed', hint: HINTS.hold } : { label: 'Close', state: 'closed', hint: HINTS.close };
+  const current = isClosed || isPure ? ''
+    : hasReply ? (isHold ? `${replied}, please check` : replied)
+    : row.now === 'answered' ? 'Answered'
+    : isIn && row.now === 'picked_up_by_our_program' ? 'Not yet shown to be with our agent'
+    : isIn && row.now === 'received' ? 'No hand-over noted'
+    : '';
+  const tone = isClosed || isPure ? '' : row.now === 'answered' ? 'answered' : hasReply ? 'partial' : '';
+  const reopen = { label: 'Reopen', state: 'open', hint: HINTS.reopen }, close = isHold ? { label: 'No longer applies', state: 'closed', hint: HINTS.hold } : { label: 'Close', state: 'closed', hint: isUnsorted ? HINTS.unsorted : HINTS.close };
   // The agent may have noted an answer that is none, or missed a request, so both can be put back at once.
   const actions = isClosed || isPure ? [reopen] : isAnswered ? [reopen, close] : [close];
 
+  const isReopened = !isPure && !isAnswered && !isHold && !isUnsorted && Boolean(row.by);
   const status = isClosed ? { lead: 'Closed by ', name: row.by.name ?? row.by.id, rest: ` at ${exact(row.at, now)} (local only — nothing was sent to the room)`, hint: '' }
-    : { lead: isPure ? `Pure answer (no request to ${isIn ? 'us' : 'them'}). ` : isAnswered ? 'Answered in the room. ' : isHold ? 'Standing hold (in force until ended). ' : row.by ? 'Reopened by ' : 'Open request. ',
-      name: !isPure && !isAnswered && !isHold && row.by ? row.by.name ?? row.by.id : '', rest: !isPure && !isAnswered && !isHold && row.by ? ` at ${exact(row.at, now)}. ` : '',
+    : { lead: isPure ? `Pure answer (no request to ${isIn ? 'us' : 'them'}). ` : isAnswered ? 'Answered in the room. ' : isHold ? 'Standing hold (in force until ended). ' : isUnsorted ? 'Not sorted yet. ' : isReopened ? 'Reopened by ' : 'Open request. ',
+      name: isReopened ? row.by.name ?? row.by.id : '', rest: isReopened ? ` at ${exact(row.at, now)}. ` : '',
       hint: `${row.until ? `Until: ${row.until}. ` : ''}${actions[0].hint}` };
 
   const replies = isAnswered ? [message.answers.find(({ id }) => id === row.answered.id) ?? row.answered] : message.answers;
   const label = isAnswered ? 'Answered by' : isPure ? 'Replies' : isClosed ? replied : isHold ? (isIn ? 'We replied, please check' : 'Their answers came, please check') : `${replied} (this request is still open)`;
 
-  const isSplit = message.split !== null, found = message.split?.requests ?? 0;
-  const note = isPure ? 'Pure answer — 0 requests found in this message.' : !isSplit ? 'Nobody has split this message yet, so it is one row.' : found === 0 ? 'Our agent found no request here. A person has reopened or closed it, and that counts.'
-    : !row.quote ? 'The text is not the one that was split, so nothing is highlighted.' : row.parts > 1 ? `This row is request ${row.part} of ${row.parts} (highlighted above).` : 'Highlighted in the original above.';
+  const isSorted = message.split !== null, found = message.split?.requests ?? 0;
+  const note = isPure ? 'Pure answer — 0 requests found in this message.' : !isSorted ? 'Nobody has sorted this message yet, so it is one row.' : found === 0 ? 'Our agent found no request here. A person has reopened or closed it, and that counts.'
+    : !row.quote ? 'The text is not the one that was sorted, so nothing is highlighted.' : row.parts > 1 ? `This row is request ${row.part} of ${row.parts} (highlighted above).` : 'Highlighted in the original above.';
   return {
-    id: row.id, message: row.message, messageId: idOf(row.message), isIn, sender: isIn ? message.from.name ?? 'Unknown' : 'Us', time: short(message.at, now), exactTime: message.at, readableTime: `${day(message.at)} ${year(message.at)}, ${clock(message.at)}:${two(new Date(message.at).getUTCSeconds())} UTC`, age: ageOf(row, message.at, now),
-    part: row.parts > 1 ? `${row.part} of ${row.parts}` : '', line: row.line, isHold, isClosed, closed: isClosed ? { by: row.by.name ?? row.by.id, at: short(row.at, now) } : null,
+    id: row.id, message: row.message, messageId: idOf(row.message), isIn, sender: isIn ? message.from.name?.trim() || '' : 'Us', time: short(message.at, now), exactTime: message.at, readableTime: `${day(message.at)} ${year(message.at)}, ${clock(message.at)}:${two(new Date(message.at).getUTCSeconds())} UTC`, age: ageOf(row, message.at, now),
+    part: row.parts > 1 ? `${row.part} of ${row.parts}` : '', line: row.line, isHold, isClosed, isUnsorted, closed: isClosed ? { by: row.by.name ?? row.by.id, at: short(row.at, now) } : null,
     current, tone, actions, hasRowAction: row.group !== 'rest' || isClosed, status,
     replies: replies.length > 0 ? { label, isPartial: hasReply && !isClosed, items: replies.map(reply => replyOf(reply, message, messages, now)) } : null,
-    source: row.line_from === 'agent' ? 'Agent summary' : 'First line (not split)', quote: row.quote, note,
-    found: isSplit ? String(found) : 'not split yet', cues: message.cues > found ? `${count(message.cues, 'place')} in the text may ask for something — check` : '',
+    source: row.line_from === 'agent' ? 'Agent summary' : 'First line (not sorted)', quote: row.quote, note,
+    found: isSorted ? String(found) : 'not sorted yet', cues: message.cues > found ? `${count(message.cues, 'place')} in the text may ask for something — check` : '',
   };
 }
 
@@ -121,17 +141,81 @@ const FAULTS = {
   'local.inbox_full': 'The inbox of our agent is full, so nothing new arrives until it reads.',
 };
 
+const disconnectingOf = ({ agent_id: id, disconnect_error: problem }) =>
+  `Our room connection is being disconnected${problem ? ` (${problem})` : ''}. Run "rooms disconnect ${id}" to finish.`;
+
+// Kept equal to `tools` in server/rooms-command.mjs.txt (checked by test/page.test.mjs).
+const TOOLS = {
+  without_tools: 'It has been reopened, but its room tools could not be prepared. "paseo plugin logs paseo-rooms" shows why.',
+  turn_end: 'It is working now and is not interrupted. It gets its room tools when the turn ends.',
+  awaiting_permission: 'It waits for a permission and is not interrupted. It gets its room tools after its next turn without one.',
+  initializing: 'It is starting; it gets its room tools after its first turn.',
+  background_work: 'It has work running in the background, which is not interrupted. It gets its room tools after its first turn without such work, or when that work has ended and a room message waits for it.',
+  next_open: 'It gets its room tools when Paseo next opens it, or at the latest after its next turn.',
+  reopen_failed: 'Paseo could not reopen it. It is tried again when its next turn ends. To get its room tools now, run "paseo agent reload <agent>".',
+  launcher_unavailable: 'Its room tools cannot start now, so opening it again does not help. First repair what "rooms status" names in its last line. The agent then gets them when Paseo next opens it, or at the latest after its next turn.',
+  agent_gone: 'Paseo no longer has this agent. To end the connection, run "rooms disconnect" for it.',
+  disconnected: 'It was disconnected again meanwhile.',
+};
+const STATUS_LAST_LINE = 'First repair what "rooms status" names in its last line.';
+
+function toolsOf(code, launcher, agentId) {
+  if (!code || code === 'ready' || code === 'opened') return null;
+  const text = TOOLS[code];
+  if (!text) return `Our agent does not have its room tools yet (${code}).`;
+  if (code === 'launcher_unavailable' && launcher) {
+    const end = /[.!?]$/.test(launcher) ? '' : '.';
+    return `Our agent does not have its room tools yet. ${text.replace(STATUS_LAST_LINE, () => `First repair this: ${launcher}${end}`)}`;
+  }
+  const body = agentId ? text.replace('<agent>', () => agentId) : text;
+  return `Our agent does not have its room tools yet. ${body}`;
+}
+
+const PAGE_GUARD_NOTICE = 'Extra protection (guards) is off. Rooms works without it, and there is nothing you need to do. If you want it one day, run "rooms protect" in a terminal: it checks first and tells you what is missing.';
+
+function notReadFault(connection, now) {
+  if (!connection) return null;
+  const codes = connection.faults ?? [], problems = connection.handover ?? {};
+  if (!codes.includes('local.wake_failed') && !(problems.unread > 0)) return null;
+  const notRead = connection.not_read;
+  const files = notRead ? Math.max(0, Number(notRead.files) || 0) : 0;
+  const messages = notRead ? Math.max(0, Number(notRead.messages) || 0) : Math.max(0, Number(problems.unread) || 0);
+  const commands = notRead ? Math.max(0, Number(notRead.commands) || 0) : 0;
+  const total = files + messages + commands;
+  if (total === 0) {
+    if (problems.damaged?.lists > 0 || problems.unsaved) return null;
+    return 'It is not certain that our agent has read everything that was given to it.';
+  }
+  const parts = [
+    files > 0 && count(files, 'file'),
+    messages > 0 && count(messages, 'message'),
+    commands > 0 && count(commands, 'result of a room command', 'results of room commands'),
+  ].filter(Boolean);
+  const oldestAt = notRead?.oldest_at ?? null;
+  const elapsed = oldestAt ? elapsedOf(oldestAt, now) : null;
+  const age = elapsed ? `; ${total === 1 ? 'it' : 'the oldest'} is ${elapsed.long} old (${short(oldestAt, now)} UTC)` : '';
+  return `It is not certain that our agent has read ${joinList(parts)}${age}.`;
+}
+
 /** Everything that is wrong now and changes how far the list can be trusted. */
-function faultsOf({ connections, agent, list, error }, failed) {
+function faultsOf({ connections, agent, list, error, launcher_error: launcherError }, failed) {
   const connection = connections.find(item => item.agent_id === agent), problems = connection?.handover ?? {};
+  const launcher = launcherError?.trim() || null;
+  const faultLines = (connection?.faults ?? []).flatMap(code => {
+    if (code === 'local.wake_failed') return [];
+    if (code === 'local.body_missing') return problems.unavailable?.length > 0 ? [] : ['The room did not give the content of a message or file.'];
+    return [FAULTS[code] ?? `The room connection reports ${code}.`];
+  });
   return [
     // What was wrong before may still be.
     failed && `Paseo does not answer, so ${list ? 'this list may be old' : 'there is no list now'}.`,
     // The connection's own words say more than the list that could not be loaded because of it.
-    connection && connection.state !== 'running' && (connection.move ? STATES.moving : STATES[connection.state] ?? `Our room connection does not work (${connection.state}).`),
-    ...(connection?.faults ?? []).map(code => FAULTS[code] ?? `The room connection reports ${code}.`),
+    connection && connection.state !== 'running' && (connection.state === 'disconnecting' ? disconnectingOf(connection) : connection.move ? STATES.moving : STATES[connection.state] ?? `Our room connection does not work (${connection.state}).`),
+    connection && toolsOf(connection.tools, launcher, connection.agent_id),
+    launcher && connection?.tools !== 'launcher_unavailable' && launcher,
+    ...faultLines,
     error && (error.code !== 'seat_not_open' || !connection || connection.state === 'running') && `The list could not be loaded: ${error.message}`,
-    problems.unread > 0 && `${count(problems.unread, 'message was', 'messages were')} not shown to be read by our agent after a reminder.`,
+    notReadFault(connection, list?.as_of),
     problems.unavailable?.length > 0 && `The room did not give the content of ${count(problems.unavailable.length, 'message')}.`,
     problems.damaged?.lists > 0 && `The notes about messages given to our agent were damaged (${count(problems.damaged.messages, 'message')}).`,
     problems.unsaved && `Messages are held back, because it cannot be saved which ones our agent got (${problems.unsaved}).`,
@@ -141,37 +225,144 @@ function faultsOf({ connections, agent, list, error }, failed) {
   ].filter(Boolean);
 }
 
-function coverage({ looked_at: seen }) {
+function coverage({ looked_at: seen, joined_at: joinedAt, rows = [] }) {
+  const uncounted = rows.filter(row => row.group === 'uncounted').length;
   const left = [seen.files_left_out > 0 && count(seen.files_left_out, 'file'), seen.notices_left_out > 0 && count(seen.notices_left_out, 'notice of the room', 'notices of the room')].filter(Boolean);
   return [`The list holds ${count(seen.messages, 'text message')}${seen.from ? `, from ${day(seen.from)} ${clock(seen.from)} UTC on` : ''}.`,
-    !seen.complete && 'Older messages are here only if somebody split or marked them and something in them is still open.',
+    joinedAt && uncounted > 0 && (uncounted === 1
+      ? `1 of them is from before our agent joined on ${shortDateWithYear(joinedAt)} and nobody has sorted it. It is not counted and not shown.`
+      : `${uncounted.toLocaleString('en-US')} of them are from before our agent joined on ${shortDateWithYear(joinedAt)} and nobody has sorted them. They are not counted and not shown.`),
+    !seen.complete && 'Older messages are here only if somebody sorted or marked them and something in them is still open.',
     left.length > 0 && `Not listed: ${left.join(' and ')}.`, seen.older_gone > 0 && `${count(seen.older_gone, 'older message is', 'older messages are')} no longer in the room.`,
     'Requests, remarks and reviews that the room service itself keeps are not listed.'].filter(Boolean).join(' ');
 }
 
+function uncountedNoticeOf(list) {
+  if (!list || list.joined_at) return '';
+  const uncounted = (list.rows ?? []).filter(row => row.group === 'uncounted').length;
+  if (uncounted === 0) return '';
+  return uncounted === 1
+    ? 'It is not certain when our agent joined this room. 1 message that it was not given may be from before that. It is not counted and not shown.'
+    : `It is not certain when our agent joined this room. ${uncounted.toLocaleString('en-US')} messages that it was not given may be from before that. They are not counted and not shown.`;
+}
+
 const GROUPS = [
-  ['us', 'Waiting for us', 'Nothing waiting for us.'], ['them', 'Waiting for them', 'Nothing waiting for them.'],
-  ['hold', 'Keep in mind', 'No standing holds right now.'], ['rest', 'Answered or closed', 'No answered or closed requests.'],
+  { id: 'us', title: 'Waiting for us', empty: 'No recorded request waits for us.', folded: false, hideWhenEmpty: false },
+  { id: 'them', title: 'Waiting for them', empty: 'No recorded request waits for them.', folded: false, hideWhenEmpty: false },
+  { id: 'hold', title: 'Keep in mind', empty: 'No standing holds right now.', folded: false, hideWhenEmpty: false },
+  { id: 'replied', title: 'Replied, not noted as the answer', empty: 'No replied requests waiting to be noted.', folded: true, hideWhenEmpty: true },
+  { id: 'unsorted', title: 'Messages not sorted yet', empty: 'No unsorted messages.', folded: true, hideWhenEmpty: true },
+  { id: 'rest', title: 'Answered or closed', empty: 'No answered or closed requests.', folded: true, hideWhenEmpty: false },
 ];
+
+/** The yellow line above the list when unsorted messages from the other side are present. */
+function unsortedBar(rows, messages, unsortedOlder, now) {
+  const fromThem = rows.filter(row => row.group === 'unsorted' && messages[row.message]?.direction === 'in');
+  const olderCount = unsortedOlder?.count ?? 0, total = fromThem.length + olderCount;
+  if (total === 0) return null;
+  const dates = [...fromThem.map(row => messages[row.message].at), ...(olderCount > 0 && unsortedOlder?.from ? [unsortedOlder.from] : [])].filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b));
+  const date = dates[0] ? shortDate(dates[0], now) : null;
+  const text = total === 1
+    ? (date ? `1 message from the other side is not sorted yet, from ${date}. There may be a request in it.` : '1 message from the other side is not sorted yet. There may be a request in it.')
+    : (date ? `${count(total, 'message')} from the other side are not sorted yet, the oldest from ${date}. There may be more requests in them.` : `${count(total, 'message')} from the other side are not sorted yet. There may be more requests in them.`);
+  return { badge: 'Not sorted yet', text, action: 'Show them' };
+}
+
+function olderNote(unsortedOlder, now) {
+  const olderCount = unsortedOlder?.count ?? 0, unknown = unsortedOlder?.unknown ?? 0, gone = unsortedOlder?.gone ?? 0;
+  const failed = unsortedOlder?.failed ?? 0, overLimit = unsortedOlder?.over_limit ?? 0;
+  if (olderCount === 0 && unknown === 0 && gone === 0 && failed === 0 && overLimit === 0) return null;
+  const lines = [];
+  if (olderCount === 1) {
+    lines.push(unsortedOlder.from ? `1 more from them, from ${shortDate(unsortedOlder.from, now)}, is counted but not loaded.` : '1 more from them is counted but not loaded.');
+  } else if (olderCount > 1) {
+    lines.push(unsortedOlder.from && unsortedOlder.to
+      ? `${olderCount.toLocaleString('en-US')} more from them, ${shortDate(unsortedOlder.from, now)} to ${shortDate(unsortedOlder.to, now)}, are counted but not loaded.`
+      : `${olderCount.toLocaleString('en-US')} more from them are counted but not loaded.`);
+  }
+  if (unknown > 0) {
+    lines.push(unknown === 1 ? '1 older entry was noted by an earlier version. It may be a message.' : `${unknown.toLocaleString('en-US')} older entries were noted by an earlier version. Some may be messages.`);
+  }
+  if (gone > 0) {
+    lines.push(gone === 1 ? '1 older message is no longer in the room.' : `${gone.toLocaleString('en-US')} older messages are no longer in the room.`);
+  }
+  if (failed > 0) {
+    lines.push(failed === 1 ? '1 of them could not be loaded.' : `${failed.toLocaleString('en-US')} of them could not be loaded.`);
+  }
+  if (overLimit > 0) {
+    lines.push(`The page loads at most 100 older messages. The other ${overLimit.toLocaleString('en-US')} can be loaded when some of these are answered or closed, or found to ask nothing.`);
+  }
+  const loadable = olderCount + unknown;
+  return { lines, canLoad: loadable > 0 && overLimit < loadable, action: 'Load them' };
+}
+
+function groupNote(id, groupRows, messages, hasList, olderCount = 0) {
+  if (id === 'replied') return 'not counted as waiting';
+  if (id !== 'unsorted' || !hasList) return '';
+  const inRows = groupRows.filter(row => messages[row.message]?.direction === 'in').length, fromThem = inRows + olderCount, fromUs = groupRows.length - inRows;
+  return [fromThem > 0 && `${fromThem.toLocaleString('en-US')} from them`, fromUs > 0 && `${fromUs.toLocaleString('en-US')} from us`].filter(Boolean).join(' · ');
+}
+
+function choicesOf(connections) {
+  const entries = connections.map(item => {
+    const named = item.room_agent_name?.trim() || null;
+    const baseName = named ?? `agent ${brief(item.agent_id)}`;
+    return { item, named, baseName, shortId: brief(item.agent_id) };
+  });
+  const byRoomName = new Map(), byShort = new Map();
+  for (const { item, baseName, shortId } of entries) {
+    const pair = JSON.stringify([item.room_name, baseName]), triple = JSON.stringify([item.room_name, baseName, shortId]);
+    byRoomName.set(pair, (byRoomName.get(pair) ?? 0) + 1);
+    byShort.set(triple, (byShort.get(triple) ?? 0) + 1);
+  }
+  return entries.map(({ item, named, baseName, shortId }) => {
+    const pair = JSON.stringify([item.room_name, baseName]), triple = JSON.stringify([item.room_name, baseName, shortId]);
+    const name = byRoomName.get(pair) > 1
+      ? byShort.get(triple) > 1
+        ? (named ? `${named} (${item.agent_id})` : `agent ${item.agent_id}`)
+        : `${baseName} (${shortId})`
+      : baseName;
+    const suffix = typeof item.open_requests === 'number'
+      ? (item.open_requests === 0 ? 'no open requests' : count(item.open_requests, 'open request'))
+      : null;
+    const unsortedSuffix = typeof item.unsorted_messages === 'number' && item.unsorted_messages > 0
+      ? (typeof item.unknown_notes === 'number' && item.unknown_notes > 0
+        ? `${item.unsorted_messages.toLocaleString('en-US')} or more not sorted`
+        : `${item.unsorted_messages.toLocaleString('en-US')} not sorted`)
+      : null;
+    return { agent: item.agent_id, label: [item.room_name, name, suffix, unsortedSuffix].filter(Boolean).join(' · ') };
+  });
+}
 
 /**
  * @param answer what the plugin's call `requests.read` gave last, or null before the first answer.
  * @param failed whether the last call failed. An older answer then stays on the page.
  */
 export function viewOf(answer, { dark = false, failed = false } = {}) {
-  const { connections = [], agent = null, list = null, error = null } = answer ?? {}, now = list?.as_of;
+  const { connections = [], agent = null, list = null, error = null, launcher_error: launcherError = null, guard_notice: guardNotice = null } = answer ?? {}, now = list?.as_of;
   const shown = connections.find(item => item.agent_id === agent), rows = list?.rows ?? [], messages = list?.messages ?? {};
+  const unsortedOlder = list?.unsorted_older ?? null;
   // The person who closed something last is probably the one at the page now. They can change the name.
   const lastPerson = rows.filter(row => row.by?.kind === 'person').sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]?.by.name ?? '';
-  const faults = answer || failed ? faultsOf({ connections, agent, list, error }, failed) : [];
+  const faults = answer || failed ? faultsOf({ connections, agent, list, error, launcher_error: launcherError }, failed) : [];
   const isNone = Boolean(answer) && !error && connections.length === 0;
+  const groups = GROUPS.flatMap(({ id, title, empty, folded, hideWhenEmpty }) => {
+    const groupRows = rows.filter(row => row.group === id);
+    const older = list && id === 'unsorted' ? olderNote(unsortedOlder, now) : null;
+    const olderCount = list && id === 'unsorted' ? (unsortedOlder?.count ?? 0) : 0;
+    if (list && hideWhenEmpty && groupRows.length === 0 && !older) return [];
+    return [{ id, title, folded, note: groupNote(id, groupRows, messages, Boolean(list), olderCount), empty: list ? empty : 'Not known now.', count: list ? String(groupRows.length + olderCount) : '?', ...(older ? { older } : {}), rows: groupRows.map(row => rowOf(row, messages, now)) }];
+  });
   return {
-    dark, agent, room: list?.room.name ?? shown?.room_name ?? '', choices: connections.map(item => ({ agent: item.agent_id, label: `${item.room_name} · agent ${brief(item.agent_id)}` })),
+    dark, agent, room: list?.room.name ?? shown?.room_name ?? '', choices: choicesOf(connections),
     asOf: now ? `As of ${day(now)} ${new Date(now).getUTCFullYear()}, ${clock(now)} UTC` : '',
     notice: isNone ? 'No agent on this computer is connected to a room.' : list || faults.length > 0 ? '' : 'Loading…',
     fault: list || faults.length > 0 ? { isHealthy: faults.length === 0, badge: faults.length === 0 ? 'No faults' : faults.length === 1 ? 'Fault' : `${faults.length} faults`, text: faults.join(' ') || 'Room connection is healthy. Any real connection problem stays pinned here.' } : null,
+    unsorted: list ? unsortedBar(rows, messages, unsortedOlder, now) : null,
+    uncountedNotice: uncountedNoticeOf(list),
+    guardNotice: guardNotice?.trim() ? PAGE_GUARD_NOTICE : '',
     // Without a list nobody knows whether something waits, so the page must not say that nothing does.
-    groups: GROUPS.map(([id, title, empty]) => ({ id, title, empty: list ? empty : 'Not known now.', count: list ? String(rows.filter(row => row.group === id).length) : '?', rows: rows.filter(row => row.group === id).map(row => rowOf(row, messages, now)) })),
+    groups,
     messages: Object.fromEntries(Object.values(messages).map(message => [message.id, {
       steps: message.steps.map(step => stepOf(step, now)), replyTo: message.reply_to ? idOf(message.reply_to) : null, isAnswered: message.answers.length > 0,
       size: `${count(message.text.length, 'char')} (${count(message.text.split('\n').length, 'line')})`, text: message.text,

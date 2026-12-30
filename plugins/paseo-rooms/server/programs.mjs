@@ -10,6 +10,7 @@ const cli = cliPackage + '/bin/paseo';
 const worker = '/node_modules/@getpaseo/server/dist/server/server/plugins/plugin-process.js';
 const desktop = '/opt/Paseo/Paseo.bin';
 const quoted = file => "'" + file.replaceAll("'", "'\\''") + "'";
+const withoutCode = (code, message) => (message.startsWith(code + ': ') ? message.slice(code.length + 2) : message);
 
 function inspect(file, kind, context, personal = false, missing = false) {
   const { io, account, shared } = context;
@@ -26,33 +27,68 @@ function inspect(file, kind, context, personal = false, missing = false) {
   if ((info.mode & 0o1002) === 0o1002) reject('Public temporary folder. Choose a private location.');
   if (info.mode & 0o022) shared.push({ file, mode: info.mode, admin: info.uid !== account.uid });
   if (kind === 'folder' && io.lstatSync(path.join(file, '.git'), { throwIfNoEntry: false })) {
-    reject(missing ? 'Inside a repository.' : 'Contains .git, so Cabinet runs no program below it. Use Node and Paseo installed as system packages, or a version manager installed without Git.');
+    reject(missing ? 'Inside a repository.' : 'Contains .git, so with guards on no program below it is run. Use Node and Paseo installed as system packages, or a version manager installed without Git.');
   }
   return true;
 }
 
+function formatSharedWrite(shared) {
+  const mode = shared.some(item => item.mode & 0o002) ? 'go-w' : 'g-w';
+  const advice = shared.some(item => item.admin) ? 'Ask the administrator to run' : 'To remove it run';
+  const paths = shared.map(item => quoted(item.file)).join(' ');
+  return failure('unsafe_runtime', shared[0].file + ': Shared write access. ' + advice + ' chmod ' + mode + ' -- ' + paths + '.');
+}
+
+function requireAbsolutePath(file) {
+  if (!path.isAbsolute(file) || path.normalize(file) !== file) {
+    throw failure('unsafe_runtime', 'Expected a fixed absolute program path.');
+  }
+}
+
 // Collect permissions with lstat only. Never open a file through a shared
 // folder. Stop at links, repositories, unexpected owners and missing folders.
-function checkPath(file, kind, context, personal) {
+function walkPath(file, kind, context, personal) {
   const shared = [], scan = { ...context, shared };
   const storage = kind === 'storage';
   const directory = storage ? file : path.dirname(file);
-  let current = '/';
+  let current = '/', error = null;
   try {
     for (const name of directory.split('/')) {
       if (name) current = path.join(current, name);
       if (!inspect(current, 'folder', scan, personal, storage)) break;
     }
     if (!storage) inspect(file, kind, scan, personal);
-  } catch (error) {
-    if (!shared.length) throw error;
-    // Keep the earlier refusal even when a lower component cannot be inspected.
+  } catch (caught) {
+    error = caught;
   }
-  if (!shared.length) return;
-  const mode = shared.some(item => item.mode & 0o002) ? 'go-w' : 'g-w';
-  const advice = shared.some(item => item.admin) ? 'Ask the administrator to run' : 'To remove it run';
-  const paths = shared.map(item => quoted(item.file)).join(' ');
-  throw failure('unsafe_runtime', shared[0].file + ': Shared write access. ' + advice + ' chmod ' + mode + ' -- ' + paths + '.');
+  return { shared, error };
+}
+
+function checkPath(file, kind, context, personal) {
+  const { shared, error } = walkPath(file, kind, context, personal);
+  // Keep the earlier refusal even when a lower component cannot be inspected.
+  if (shared.length) throw formatSharedWrite(shared);
+  if (error) throw error;
+}
+
+// Check the worker and CLI paths together so one chmod line names every writable path of both,
+// each once, while never hiding a harder refusal (link, repository, owner, missing, unreadable).
+function checkScripts(files, context, personal) {
+  const shared = [], seen = new Set();
+  for (const file of files) {
+    requireAbsolutePath(file);
+    const { shared: pathShared, error } = walkPath(file, 'script', context, personal);
+    if (error) throw error;
+    if (!personal && inBareRepository(file, context.io)) {
+      throw failure('unsafe_runtime', file + ': Inside a repository.');
+    }
+    for (const item of pathShared) {
+      if (seen.has(item.file)) continue;
+      seen.add(item.file);
+      shared.push(item);
+    }
+  }
+  if (shared.length) throw formatSharedWrite(shared);
 }
 
 export function checkRuntime(root, { io = fs, account = userInfo() } = {}) {
@@ -61,7 +97,7 @@ export function checkRuntime(root, { io = fs, account = userInfo() } = {}) {
 
 function check(file, kind, context, personal = false) {
   const { io } = context;
-  if (!path.isAbsolute(file) || path.normalize(file) !== file) throw failure('unsafe_runtime', 'Expected a fixed absolute program path.');
+  requireAbsolutePath(file);
   checkPath(file, kind, context, personal);
   if (kind !== 'native') return;
   const info = io.lstatSync(file);
@@ -105,24 +141,44 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
   const archive = path.join(path.dirname(execPath), 'resources/app.asar');
   const isDesktop = electron && base === archive &&
     (execPath === desktop || (homeInstall && inHome(execPath) && execPath.endsWith(desktop)));
-  const checkNode = file => {
-    if (!nodes.includes(file) && !(isDesktop && file === execPath) &&
-        !(homeInstall && file === execPath && inHome(file) && path.basename(file) === 'node')) {
-      throw failure('node_not_found', file + ': Outside the running Paseo installation and system Node locations.');
+  const checkRootProgram = (file, name, code, unknown, beforeCheck) => {
+    if (typeof file !== 'string' || path.basename(file) !== name || inHome(file)) {
+      throw failure(code, unknown);
     }
-    if (!/^\/[a-zA-Z0-9_./+-]+$/.test(file) || file.length > 240) throw failure('node_not_found', file + ': Unsupported interpreter path.');
-    check(file, 'native', context, inHome(file));
-    if (isDesktop && file === execPath) check('/usr/bin/env', 'native', context);
+    beforeCheck?.();
+    check(file, 'native', context, false);
+    // From here on the path has no link, so it can be compared with the real path of the home folder.
+    if (inRealHome(file, account.homedir)) throw failure(code, unknown);
+    if (inBareRepository(file, io)) throw failure(code, file + ': Inside a repository.');
+  };
+  const checkNode = file => {
+    const safePath = () => {
+      if (!/^\/[a-zA-Z0-9_./+-]+$/.test(file) || file.length > 240) {
+        throw failure('node_not_found', file + ': Unsupported interpreter path.');
+      }
+    };
+    if (nodes.includes(file) || (isDesktop && file === execPath) ||
+        (homeInstall && file === execPath && inHome(file) && path.basename(file) === 'node')) {
+      safePath();
+      check(file, 'native', context, inHome(file));
+      if (nodes.includes(file) && inBareRepository(file, io)) throw failure('unsafe_runtime', file + ': Inside a repository.');
+      if (isDesktop && file === execPath) check('/usr/bin/env', 'native', context);
+      return;
+    }
+    const outside = file + ': Outside the running Paseo installation and system Node locations.';
+    if (file !== execPath) throw failure('node_not_found', outside);
+    checkRootProgram(file, 'node', 'node_not_found', outside, safePath);
   };
   const node = execPath;
   try { checkNode(node); }
   catch (error) {
     // The plugin itself is already running. Polling, hooks and owner status
     // use no child process. Do not hand out a launcher or fall back to PATH.
-    const unavailable = failure('node_not_found', error.message + ' No safe interpreter. Check the installation and reload the plugin.');
+    const reason = withoutCode('node_not_found', error.message);
+    const unavailable = failure('node_not_found', reason + ' No safe interpreter. Check the installation and reload the plugin.');
     log(unavailable.message);
     const reject = () => { throw unavailable; };
-    return { interpreter: null, launcherError: unavailable.message, checkNode: reject, checkCli: reject, checkSandbox: reject };
+    return { interpreter: null, launcherError: unavailable.message, reason, checkNode: reject, checkCli: reject, checkSandbox: reject };
   }
   const useElectron = isDesktop;
   const interpreter = useElectron ? '/usr/bin/env -S ELECTRON_RUN_AS_NODE=1 ' + node : node;
@@ -144,34 +200,34 @@ export function cabinetPrograms({ entry = process.argv[1], execPath = process.ex
       if (!io.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw failure('paseo_cli_not_found', file + ': Missing Desktop CLI.');
     } else if (file && file === runningCli) {
       // Outside the home folder only root may own the files and every folder above them.
-      check(entry, 'script', context, homeInstall);
-      check(file, 'script', context, homeInstall);
+      checkScripts([entry, file], context, homeInstall);
     } else throw failure('paseo_cli_not_found', (entry ?? 'Paseo worker') + ': Cannot identify the running CLI.');
   };
-  let script, launcherError;
+  let script, launcherError, reason;
   try { checkScript(runningCli); script = runningCli; }
   catch (error) {
-    launcherError = 'paseo_cli_not_found: ' + error.message + ' Wakes need the Paseo API.';
+    reason = withoutCode('paseo_cli_not_found', error.message);
+    launcherError = 'paseo_cli_not_found: ' + reason + ' Until then agents are not woken between a start of Paseo and its first activity. After the repair, reload the plugin.';
     log(launcherError);
   }
-  return { node, script, interpreter, launcherError, electron: useElectron,
+  return { node, script, interpreter, launcherError, reason, electron: useElectron,
     checkNode: () => checkNode(node),
     checkCli: () => { checkNode(node); checkScript(script); },
     checkSandbox(reader, provider) {
-      if (reader !== node || typeof provider !== 'string' || path.basename(provider) !== 'codex' || inHome(provider)) {
-        throw failure('sandbox_unavailable', 'Unknown Cabinet sandbox program.');
-      }
+      if (reader !== node) throw failure('sandbox_unavailable', 'Unknown sandbox program.');
       checkNode(node);
-      if (!trustedProgram(provider, true, io)) throw failure('sandbox_unavailable', provider + ': Only root may be able to change this program and every folder above it.');
-      // From here on the path has no link, so it can be compared with the real path of the home folder.
-      if (inRealHome(provider, account.homedir)) throw failure('sandbox_unavailable', 'Unknown Cabinet sandbox program.');
-      if (inBareRepository(provider, io)) throw failure('sandbox_unavailable', provider + ': Inside a repository.');
+      try {
+        checkRootProgram(provider, 'codex', 'sandbox_unavailable', 'Unknown sandbox program.');
+      } catch (error) {
+        if (error.code === 'sandbox_unavailable') throw error;
+        throw failure('sandbox_unavailable', provider + ': Only root may be able to change this program and every folder above it.');
+      }
     },
   };
 }
 
 export function cabinetShim(source, programs) {
   const marker = 'const cabinet = null;';
-  if (!source.includes(marker)) throw failure('invalid_shim', 'Missing Cabinet launcher configuration.');
+  if (!source.includes(marker)) throw failure('invalid_shim', 'Missing launcher configuration.');
   return source.replace(marker, 'const cabinet = ' + JSON.stringify({ node: programs.node }) + ';');
 }

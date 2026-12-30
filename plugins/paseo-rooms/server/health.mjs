@@ -12,7 +12,7 @@ export const PRODUCER = 'paseo-rooms';
 const PLUGIN_ID = 'paseo-rooms';
 
 /** Paseo's home folder, found as Paseo finds it. The daemon sets PASEO_HOME for itself and so for its plugins. */
-function paseoHome(env) {
+export function paseoHome(env) {
   return path.resolve((env.PASEO_HOME ?? '~/.paseo').replace(/^~(?=\/|$)/, () => homedir()));
 }
 
@@ -59,8 +59,8 @@ export class Health {
   previous = null;
 
   /** @param seats evaluates every seat and returns the contract's list of seats. It gets the state that the file will have. */
-  constructor({ env, daemon, seats, log = () => {} }) {
-    Object.assign(this, { seats, log, tickSeconds: Health.tickSeconds, startedAt: new Date().toISOString(), home: daemon?.daemon_home ?? paseoHome(env), root: null, instance: null });
+  constructor({ env, daemon, seats, startedAt = new Date().toISOString(), log = () => {} }) {
+    Object.assign(this, { seats, log, tickSeconds: Health.tickSeconds, startedAt, home: daemon?.daemon_home ?? paseoHome(env), root: null, instance: null });
     try {
       const root = incidentsRoot({ env }), instance = daemon?.server_id ?? serverId(this.home);
       Object.assign(this, { root, instance });

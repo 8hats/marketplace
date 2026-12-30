@@ -42,8 +42,8 @@ export class ShimSocket {
   #listed = new Set();
   #shareErrors = new Set();
 
-  constructor({ root, tools, calls, rooms, programs, checkShare, checkTools, launcherError = () => undefined, log = () => {}, lineMs = 10000 }) {
-    Object.assign(this, { root, tools, calls, rooms, programs, checkShare, checkTools, launcherError, log, lineMs });
+  constructor({ root, tools, calls, rooms, programs, checkShare, checkTools, launcherError = () => undefined, connectGuardNotice = () => null, log = () => {}, lineMs = 10000 }) {
+    Object.assign(this, { root, tools, calls, rooms, programs, checkShare, checkTools, launcherError, connectGuardNotice, log, lineMs });
   }
 
   /**
@@ -88,8 +88,10 @@ export class ShimSocket {
     // From the `rooms` command, which has its own token.
     if (request?.op === 'rooms') {
       const result = await this.rooms.run(request);
-      const reason = request.command === 'status' ? this.launcherError() : undefined;
+      const reason = (request.command === 'status' || request.command === 'connect') ? this.launcherError() : undefined;
       if (reason) result.launcher_error = reason;
+      const guardNotice = request.command === 'connect' ? this.connectGuardNotice() : null;
+      if (guardNotice) result.guard_notice = guardNotice;
       this.#end(socket, { result });
       return;
     }

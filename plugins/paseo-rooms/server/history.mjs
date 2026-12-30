@@ -4,7 +4,7 @@
 import { failure } from './failure.mjs';
 
 /** The room writes this event while it accepts the invitation link, so it divides old from new exactly. */
-const isJoin = (event, row) => Boolean(row.membership_id) && Number.isSafeInteger(event?.seq) && event.kind === 'exchangeAgentInvitation' && event.resource?.kind === 'members' && event.resource.id === row.membership_id;
+export const isJoin = (event, row) => Boolean(row.membership_id) && Number.isSafeInteger(event?.seq) && event.kind === 'exchangeAgentInvitation' && event.resource?.kind === 'members' && event.resource.id === row.membership_id;
 
 /**
  * Moves a saved connection behind the agent's own join, once: also one whose history an earlier version of the

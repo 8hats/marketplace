@@ -46,7 +46,7 @@ test('connect uses the link, polls the room and gives an idle agent its tools', 
   assert.ok(files(root).every(file => !readFileSync(file).includes(token)), 'no file holds the link');
   assert.ok(!plugin.lines.join('\n').includes(token));
   const status = await runRooms(root, ['status']);
-  assert.equal(status.stdout, `${id}  "Fake room"  connected\n`);
+  assert.equal(status.stdout, `${id}  "Fake room"  connected\nGuards are off for this storage. To switch them on, run "rooms protect" in a terminal.\n`);
 });
 
 test('connect accepts the start of an id and a name for the room', async t => {
@@ -74,7 +74,7 @@ test('a busy agent finishes its turn, and then gets its tools', async t => {
   await paseo.endTurn(id);
   await delay(50);
   assert.deepEqual([paseo.reloaded, paseo.interrupted], [[id], []]);
-  assert.equal((await runRooms(root, ['status'])).stdout, `${id}  "Fake room"  connected\n`);
+  assert.equal((await runRooms(root, ['status'])).stdout, `${id}  "Fake room"  connected\nGuards are off for this storage. To switch them on, run "rooms protect" in a terminal.\n`);
 });
 
 test('work in the background is not ended, and what belongs to Paseo does not count', async t => {
@@ -457,7 +457,7 @@ test('disconnect works while the room cannot be reached, and cancels a waiting r
   await paseo.endTurn(id);
   await delay(50);
   assert.deepEqual([paseo.reloaded, credentials(root), leases(root, [id])], [[], [], {}]);
-  assert.equal((await runRooms(root, ['status'])).stdout, 'No agent is connected to a room.\n');
+  assert.equal((await runRooms(root, ['status'])).stdout, 'No agent is connected to a room.\nGuards are off for this storage. To switch them on, run "rooms protect" in a terminal.\n');
 });
 
 test('a seat that its agent left is not tried again, and status says what to do', async t => {

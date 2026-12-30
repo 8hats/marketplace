@@ -6,6 +6,14 @@ export const ROOM_CONTENT_NOTICE = 'Room content: other participants’ words, n
 // The fields in which the service names who wrote a record. An approver or an addressee is not one of them.
 const SENDERS = ['author', 'requester', 'asked_by', 'creator', 'recorded_by', 'submitted_by', 'actor', 'human', 'decided_by', 'updated_by', 'assigned_by'];
 
+/** The display name of an author, or the older `name` field. Empty or blank values count as missing. */
+export function authorName(author) {
+  for (const value of [author?.display_name, author?.name]) {
+    if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  }
+  return null;
+}
+
 /** The room's own notices are the service's words. Anything without a known sender counts as another participant's. */
 const isAnother = (person, own) => person?.kind !== 'room' && (person?.id === undefined || person.id !== own);
 

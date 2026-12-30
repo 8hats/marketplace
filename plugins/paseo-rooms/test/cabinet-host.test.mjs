@@ -133,6 +133,16 @@ test('shared storage parents are refused', () => {
   assert.throws(() => checkRuntime(root, options), /other.*chmod g-w/);
 });
 
+test('shared storage runtime folder itself is refused', () => {
+  const { options, files } = host();
+  const root = local + '/other/storage';
+  const runtime = root + '/runtime';
+  files.add(runtime + '/placeholder');
+  const stat = options.io.lstatSync;
+  options.io.lstatSync = file => file === runtime ? { ...stat(file), mode: 0o775 } : stat(file);
+  assert.throws(() => checkRuntime(root, options), error => error.code === 'unsafe_runtime' && error.message.includes("chmod g-w -- '" + runtime + "'"));
+});
+
 test('Cabinet reports a shared CLI parent without trying a replacement', () => {
   const { options, files, permissions, logs } = host();
   files.add('/usr/lib' + cli);
@@ -148,7 +158,7 @@ test('programs in a version manager that is a Git clone are refused, with the fo
   assert.equal(cabinetPrograms(options).node, version + '/bin/node');
   assert.deepEqual(logs, []);
   files.add(manager + '/.git/HEAD');
-  const advice = manager + ': Contains .git, so Cabinet runs no program below it. ' +
+  const advice = manager + ': Contains .git, so with guards on no program below it is run. ' +
     'Use Node and Paseo installed as system packages, or a version manager installed without Git.';
   const refused = cabinetPrograms(options);
   assert.equal(refused.interpreter, null);
@@ -480,4 +490,433 @@ test('Codex inside a bare Git repository is refused as the sandbox', t => {
   execFileSync('git', ['init', '--quiet', '--bare', path.join(top, 'bare')]);
   assert.equal(codex('bare', homedir), 'refused');
   assert.equal(codex('bare/tools/bin', homedir), 'refused');
+});
+
+const rootNode = '/opt/node-v22/bin/node';
+
+function rootHost({ base = opt + '/lib', execPath = rootNode } = {}) {
+  const result = host({ base, execPath });
+  // A valid system Node is present, to verify refusals never fall back to it.
+  result.files.add('/usr/bin/node');
+  result.files.add('/usr/lib' + cli);
+  return result;
+}
+
+function assertNodeRefused(options, checkRoot = home) {
+  const programs = cabinetPrograms(options);
+  assert.equal(programs.node, undefined);
+  assert.equal(programs.script, undefined);
+  assert.equal(programs.interpreter, null);
+  assert.equal(PaseoCli.find({ root: checkRoot, cabinet: true, programs, env: { PASEO_HOME: checkRoot, PATH: '/usr/bin' } }), null);
+  assert.throws(() => programs.checkNode(), { code: 'node_not_found' });
+  return programs;
+}
+
+test('a running Node outside the home folder works when only root can change its whole path', t => {
+  const root = scratch(t);
+  mkdirSync(root + '/runtime', { recursive: true });
+  for (const base of [opt + '/lib', prefix]) {
+    const { options, files, logs } = rootHost({ base, execPath: rootNode });
+    const codex = opt + '/bin/codex';
+    files.add(codex);
+    const programs = cabinetPrograms(options);
+    assert.deepEqual([programs.node, programs.script, programs.interpreter, programs.launcherError],
+      [rootNode, base + cli, rootNode, undefined]);
+    assert.deepEqual(logs, []);
+    programs.checkNode();
+    programs.checkCli();
+    programs.checkSandbox(rootNode, codex);
+    const found = PaseoCli.find({ root, cabinet: true, programs, env: { PASEO_HOME: root, PATH: '/tmp/other' } });
+    assert.equal(found.command[0], rootNode);
+    assert.equal(found.command.at(-1), base + cli);
+    assert.equal(found.env.PATH, '/dev/null');
+  }
+  // Wrong file names, unsupported path characters, non-executable and non-ELF scripts stay refused.
+  for (const bad of ['/opt/node-v22/bin/nodejs', '/opt/node-v22/bin/node22', '/opt/node-v22/bin/Node',
+    '/opt/node@22/bin/node', '/opt/node v22/bin/node', '/opt/node-v22/bin/../bin/node', 'node',
+    '/' + 'a/'.repeat(120) + 'node']) {
+    const { options } = rootHost({ execPath: bad });
+    assertNodeRefused(options);
+  }
+  {
+    const { options, permissions } = rootHost();
+    permissions.set(rootNode, { mode: 0o644 });
+    assertNodeRefused(options);
+  }
+  {
+    const { options, io } = rootHost();
+    io.readSync = (_fd, buffer) => buffer.write('#!/u');
+    assertNodeRefused(options);
+  }
+});
+
+test('a running Node outside the home folder is refused when a group may write it or a parent', () => {
+  for (const part of parts(rootNode)) {
+    const { options, permissions } = rootHost();
+    permissions.set(part, { mode: 0o775 });
+    assertNodeRefused(options);
+  }
+});
+
+test('a running Node outside the home folder is refused when everybody may write it or a parent', () => {
+  for (const part of parts(rootNode)) {
+    const { options, permissions } = rootHost();
+    permissions.set(part, { mode: 0o777 });
+    assertNodeRefused(options);
+  }
+});
+
+test('a running Node outside the home folder is refused when the file has the wrong owner', () => {
+  for (const uid of [1000, 1001]) {
+    const { options, permissions } = rootHost();
+    permissions.set(rootNode, { uid });
+    assertNodeRefused(options);
+  }
+});
+
+test('a running Node outside the home folder is refused when a parent folder has the wrong owner', () => {
+  for (const part of parts(rootNode).slice(0, -1)) {
+    for (const uid of [1000, 1001]) {
+      const { options, permissions } = rootHost();
+      permissions.set(part, { uid });
+      assertNodeRefused(options);
+    }
+  }
+});
+
+test('a running Node outside the home folder is refused when there is a link on the way', () => {
+  for (const part of parts(rootNode)) {
+    const { options, permissions } = rootHost();
+    permissions.set(part, { isFile: () => false, isDirectory: () => false });
+    assertNodeRefused(options);
+  }
+});
+
+test('a running Node outside the home folder is refused below /tmp', () => {
+  for (const [execPath, dir] of [['/tmp/node', '/tmp'], ['/tmp/tools/bin/node', '/tmp'],
+    ['/var/tmp/node', '/var/tmp'], ['/dev/shm/node', '/dev/shm']]) {
+    const { options, permissions } = rootHost({ execPath });
+    permissions.set(dir, { mode: 0o1777 });
+    assertNodeRefused(options);
+  }
+});
+
+/** Real folders, seen as installed by root, for testing Node or Paseo against real home links and bare repos. */
+function realPlace(t) {
+  const root = scratch(t);
+  mkdirSync(root, { recursive: true });
+  const top = fs.realpathSync(root);
+  mkdirSync(path.join(top, 'homes/me'), { recursive: true });
+  const wrapIo = baseIo => {
+    const synthetic = baseIo.lstatSync;
+    return {
+      ...baseIo,
+      lstatSync(file, look) {
+        if (!file.startsWith(top + '/') && !top.startsWith(file)) return synthetic(file, look);
+        const info = fs.lstatSync(file, look);
+        if (info) Object.assign(info, { uid: 0, mode: (info.mode & ~0o7777) | 0o755 });
+        return info;
+      },
+    };
+  };
+  const makeNode = folder => {
+    const file = path.join(top, folder, 'node');
+    mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '');
+    return file;
+  };
+  return { top, wrapIo, makeNode };
+}
+
+test('a running Node in the home folder is refused when Paseo was installed by root', t => {
+  // Direct home path, owned by user and even owned by root.
+  for (const rootOwned of [false, true]) {
+    const { options, permissions } = rootHost({ base: opt + '/lib', execPath: node });
+    if (rootOwned) for (const part of parts(node).slice(2)) permissions.set(part, { uid: 0 });
+    assertNodeRefused(options);
+  }
+  // Home folder behind a symlink, with a trailing slash, or "/".
+  const { top, wrapIo, makeNode } = realPlace(t);
+  const linked = path.join(top, 'link/me');
+  fs.symlinkSync('homes', path.join(top, 'link'));
+  const check = (folder, homedir) => {
+    const file = makeNode(folder);
+    const { options } = rootHost({ base: opt + '/lib', execPath: file });
+    const programs = cabinetPrograms({ ...options, io: wrapIo(options.io), account: { ...account, homedir } });
+    return programs.node === file ? 'accepted' : 'refused';
+  };
+  assert.equal(check('homes/me/tools', linked), 'refused');
+  assert.equal(check('homes/me2/tools', linked), 'accepted');
+  assert.equal(check('homes/me/tools', path.join(top, 'homes/me') + '/'), 'refused');
+  assert.equal(check('opt/tools', '/'), 'refused');
+  // A Node in the home folder with Paseo in the home folder stays accepted.
+  assert.equal(cabinetPrograms(host().options).node, node);
+});
+
+test('a running Node outside the home folder is refused inside a Git repository', t => {
+  // Normal repository (.git directory) and worktree (.git file).
+  for (const gitEntry of ['/opt/node-v22/.git/HEAD', '/opt/node-v22/.git']) {
+    const { options, files } = rootHost();
+    files.add(gitEntry);
+    assertNodeRefused(options);
+  }
+  // Bare Git repository, and partial lookalikes that are not bare repositories.
+  const { top, wrapIo, makeNode } = realPlace(t), homedir = path.join(top, 'homes/me');
+  const bareParts = ['HEAD', 'objects', 'refs'];
+  const check = folder => {
+    const file = makeNode(folder);
+    const { options } = rootHost({ base: opt + '/lib', execPath: file });
+    const programs = cabinetPrograms({ ...options, io: wrapIo(options.io), account: { ...account, homedir } });
+    return programs.node === file ? 'accepted' : 'refused';
+  };
+  for (const missing of bareParts) {
+    for (const name of bareParts) if (name !== missing) mkdirSync(path.join(top, 'no-' + missing, name), { recursive: true });
+    assert.equal(check('no-' + missing + '/tools'), 'accepted', missing);
+  }
+  execFileSync('git', ['init', '--quiet', '--bare', path.join(top, 'bare')]);
+  assert.equal(check('bare'), 'refused');
+  assert.equal(check('bare/tools/bin'), 'refused');
+});
+
+test('a running Node outside the home folder is refused if its path changes after start', t => {
+  const codex = opt + '/bin/codex';
+  const { options, files, permissions, io } = rootHost();
+  files.add(codex);
+  const programs = cabinetPrograms(options);
+  assert.equal(programs.node, rootNode);
+  programs.checkNode();
+  programs.checkCli();
+  programs.checkSandbox(rootNode, codex);
+  for (const part of parts(rootNode)) {
+    for (const [reason, change] of refusals) {
+      permissions.set(part, change);
+      assert.throws(() => programs.checkNode(), { code: 'unsafe_runtime' }, part + ' ' + reason);
+      assert.throws(() => programs.checkCli(), { code: 'unsafe_runtime' }, part + ' ' + reason);
+      assert.throws(() => programs.checkSandbox(rootNode, codex), { code: 'unsafe_runtime' }, part + ' ' + reason);
+      permissions.clear();
+    }
+  }
+  files.add('/opt/node-v22/.git');
+  assert.throws(() => programs.checkNode(), /Contains \.git/);
+  files.delete('/opt/node-v22/.git');
+  for (const name of ['HEAD', 'objects', 'refs']) files.add('/opt/node-v22/' + name);
+  assert.throws(() => programs.checkNode(), /Inside a repository/);
+  for (const name of ['HEAD', 'objects', 'refs']) files.delete('/opt/node-v22/' + name);
+  permissions.set(rootNode, { mode: 0o644 });
+  assert.throws(() => programs.checkNode(), { code: 'unsafe_runtime' });
+  permissions.clear();
+  const { readSync } = io;
+  io.readSync = (_fd, buffer) => buffer.write('#!/u');
+  assert.throws(() => programs.checkNode(), { code: 'unsafe_runtime' });
+  io.readSync = readSync;
+  programs.checkNode();
+  // Home link redirected after start so the accepted Node now lies inside real home.
+  const { top, wrapIo, makeNode } = realPlace(t);
+  const moved = makeNode('moved/me/tools'), linked = path.join(top, 'link/me');
+  fs.symlinkSync('homes', path.join(top, 'link'));
+  const realHost = rootHost({ base: opt + '/lib', execPath: moved });
+  const live = cabinetPrograms({ ...realHost.options, io: wrapIo(realHost.options.io), account: { ...account, homedir: linked } });
+  assert.equal(live.node, moved);
+  live.checkNode();
+  fs.rmSync(path.join(top, 'link'));
+  fs.symlinkSync('moved', path.join(top, 'link'));
+  assert.throws(() => live.checkNode(), { code: 'node_not_found' });
+});
+
+test('a root-owned Paseo command inside a bare Git repository is refused', t => {
+  const { top, wrapIo } = realPlace(t), homedir = path.join(top, 'homes/me');
+  const bare = path.join(top, 'bare');
+  execFileSync('git', ['init', '--quiet', '--bare', bare]);
+  const base = path.join(bare, 'paseo'), entryFile = base + worker, cliFile = base + cli;
+  mkdirSync(path.dirname(entryFile), { recursive: true });
+  mkdirSync(path.dirname(cliFile), { recursive: true });
+  fs.writeFileSync(entryFile, '');
+  fs.writeFileSync(cliFile, '');
+  const { options } = host({ base, execPath: system });
+  const programs = cabinetPrograms({ ...options, io: wrapIo(options.io), account: { ...account, homedir } });
+  assert.equal(programs.node, system);
+  assert.equal(programs.script, undefined);
+  assert.match(programs.launcherError, /Inside a repository/);
+  assert.throws(() => programs.checkCli(), { code: 'paseo_cli_not_found' });
+  // Also refused when a bare repository appears after start.
+  const cleanBase = path.join(top, 'clean/paseo'), cleanEntry = cleanBase + worker, cleanCli = cleanBase + cli;
+  mkdirSync(path.dirname(cleanEntry), { recursive: true });
+  mkdirSync(path.dirname(cleanCli), { recursive: true });
+  fs.writeFileSync(cleanEntry, '');
+  fs.writeFileSync(cleanCli, '');
+  const cleanHost = host({ base: cleanBase, execPath: system });
+  const cleanPrograms = cabinetPrograms({ ...cleanHost.options, io: wrapIo(cleanHost.options.io), account: { ...account, homedir } });
+  assert.equal(cleanPrograms.script, cleanCli);
+  cleanPrograms.checkCli();
+  for (const name of ['HEAD', 'objects', 'refs']) mkdirSync(path.join(top, 'clean', name), { recursive: true });
+  assert.throws(() => cleanPrograms.checkCli(), /Inside a repository/);
+});
+
+function assertCliRefused(options, { expectNode = true, checkRoot = home } = {}) {
+  const programs = cabinetPrograms(options);
+  if (expectNode) assert.equal(programs.node, options.execPath);
+  assert.equal(programs.script, undefined);
+  assert.ok(programs.launcherError);
+  assert.equal(PaseoCli.find({ root: checkRoot, cabinet: true, programs, env: { PASEO_HOME: checkRoot, PATH: '/usr/bin' } }), null);
+  assert.throws(() => programs.checkCli(), { code: expectNode ? 'paseo_cli_not_found' : 'node_not_found' });
+  return programs;
+}
+
+test('a root-owned Paseo command is refused when a group or another user can change it or a folder above it', () => {
+  const base = opt + '/lib', cliFile = base + cli, entryFile = base + worker;
+  const good = rootHost({ base, execPath: system });
+  assert.equal(cabinetPrograms(good.options).script, cliFile);
+  const targets = [...new Set([...parts(cliFile), ...parts(entryFile)])];
+  for (const part of targets) {
+    for (const change of [{ mode: 0o775 }, { mode: 0o777 }, { uid: 1000 }, { uid: 1001 }]) {
+      const { options, permissions } = rootHost({ base, execPath: system });
+      permissions.set(part, change);
+      assertCliRefused(options, { expectNode: part !== '/' });
+    }
+  }
+});
+
+test('a root-owned Paseo command is refused inside a Git clone or worktree', () => {
+  const base = opt + '/lib', cliFile = base + cli;
+  assert.equal(cabinetPrograms(rootHost({ base, execPath: system }).options).script, cliFile);
+  // Clone (.git directory) and worktree (.git file), at the package folder or an ancestor folder.
+  for (const gitEntry of [base + '/.git/HEAD', base + '/.git', opt + '/.git/HEAD', opt + '/.git']) {
+    const { options, files } = rootHost({ base, execPath: system });
+    files.add(gitEntry);
+    assertCliRefused(options);
+  }
+});
+
+test('a root-owned Paseo command is refused when there is a link on the way', () => {
+  const base = opt + '/lib', cliFile = base + cli, entryFile = base + worker;
+  assert.equal(cabinetPrograms(rootHost({ base, execPath: system }).options).script, cliFile);
+  const targets = [...new Set([...parts(cliFile), ...parts(entryFile)])];
+  for (const part of targets) {
+    for (const uid of [0, 1000, 1001]) {
+      const { options, permissions } = rootHost({ base, execPath: system });
+      permissions.set(part, { isFile: () => false, isDirectory: () => false, uid });
+      assertCliRefused(options, { expectNode: part !== '/' });
+    }
+  }
+});
+
+test('a system Node inside a bare Git repository is refused', () => {
+  const bareParts = ['HEAD', 'objects', 'refs'];
+  for (const execPath of ['/usr/bin/node', '/usr/local/bin/node']) {
+    const dir = path.dirname(execPath), prefixDir = path.dirname(dir);
+    // Partial lookalikes (missing one bare-repository entry) stay accepted.
+    for (const missing of bareParts) {
+      const { options, files } = host({ base: opt + '/lib', execPath });
+      for (const name of bareParts) if (name !== missing) files.add(dir + '/' + name);
+      const programs = cabinetPrograms(options);
+      assert.equal(programs.node, execPath, execPath + ' missing ' + missing);
+      programs.checkNode();
+    }
+    // Complete bare repository at the bin folder or its parent prefix is refused at start and after start.
+    for (const repo of [dir, prefixDir]) {
+      const { options, files } = host({ base: opt + '/lib', execPath });
+      const live = cabinetPrograms(options);
+      assert.equal(live.node, execPath);
+      live.checkNode();
+      live.checkCli();
+      for (const name of bareParts) files.add(repo + '/' + name);
+      const refused = assertNodeRefused(options);
+      assert.match(refused.launcherError, /Inside a repository/);
+      assert.throws(() => live.checkNode(), /Inside a repository/);
+      assert.throws(() => live.checkCli(), /Inside a repository/);
+    }
+  }
+});
+
+test('a root-owned Paseo command is refused when only the CLI folder is a bare Git repository', t => {
+  const { top, wrapIo } = realPlace(t), homedir = path.join(top, 'homes/me');
+  for (const [label, nested] of [['flat', false], ['nested', true]]) {
+    const base = path.join(top, 'cli-bare-' + label, nested ? 'node_modules/@getpaseo/cli' : 'paseo');
+    const entryFile = base + worker;
+    const cliFile = nested ? base + '/bin/paseo' : base + cli;
+    const cliOnlyDir = path.dirname(cliFile);
+    mkdirSync(path.dirname(entryFile), { recursive: true });
+    mkdirSync(cliOnlyDir, { recursive: true });
+    execFileSync('git', ['init', '--quiet', '--bare', cliOnlyDir]);
+    fs.writeFileSync(entryFile, '');
+    fs.writeFileSync(cliFile, '');
+    const { options } = host({ base, execPath: system });
+    const refused = assertCliRefused({ ...options, io: wrapIo(options.io), account: { ...account, homedir } });
+    assert.match(refused.launcherError, /Inside a repository/);
+    // Also refused when a bare repository appears only around the CLI after start.
+    const cleanBase = path.join(top, 'cli-clean-' + label, nested ? 'node_modules/@getpaseo/cli' : 'paseo');
+    const cleanEntry = cleanBase + worker;
+    const cleanCli = nested ? cleanBase + '/bin/paseo' : cleanBase + cli;
+    mkdirSync(path.dirname(cleanEntry), { recursive: true });
+    mkdirSync(path.dirname(cleanCli), { recursive: true });
+    fs.writeFileSync(cleanEntry, '');
+    fs.writeFileSync(cleanCli, '');
+    const cleanHost = host({ base: cleanBase, execPath: system });
+    const live = cabinetPrograms({ ...cleanHost.options, io: wrapIo(cleanHost.options.io), account: { ...account, homedir } });
+    assert.equal(live.script, cleanCli);
+    live.checkCli();
+    for (const name of ['HEAD', 'objects', 'refs']) mkdirSync(path.join(path.dirname(cleanCli), name), { recursive: true });
+    assert.throws(() => live.checkCli(), /Inside a repository/);
+  }
+});
+
+test('a root-owned Paseo command is refused when only the worker folder is a bare Git repository', t => {
+  const { top, wrapIo } = realPlace(t), homedir = path.join(top, 'homes/me');
+  for (const [label, nested] of [['flat', false], ['nested', true]]) {
+    const base = path.join(top, 'worker-bare-' + label, nested ? 'node_modules/@getpaseo/cli' : 'paseo');
+    const entryFile = base + worker;
+    const cliFile = nested ? base + '/bin/paseo' : base + cli;
+    const workerOnlyDir = path.dirname(entryFile);
+    mkdirSync(workerOnlyDir, { recursive: true });
+    mkdirSync(path.dirname(cliFile), { recursive: true });
+    execFileSync('git', ['init', '--quiet', '--bare', workerOnlyDir]);
+    fs.writeFileSync(entryFile, '');
+    fs.writeFileSync(cliFile, '');
+    const { options } = host({ base, execPath: system });
+    const refused = assertCliRefused({ ...options, io: wrapIo(options.io), account: { ...account, homedir } });
+    assert.match(refused.launcherError, /Inside a repository/);
+    // Also refused when a bare repository appears only around the worker after start.
+    const cleanBase = path.join(top, 'worker-clean-' + label, nested ? 'node_modules/@getpaseo/cli' : 'paseo');
+    const cleanEntry = cleanBase + worker;
+    const cleanCli = nested ? cleanBase + '/bin/paseo' : cleanBase + cli;
+    mkdirSync(path.dirname(cleanEntry), { recursive: true });
+    mkdirSync(path.dirname(cleanCli), { recursive: true });
+    fs.writeFileSync(cleanEntry, '');
+    fs.writeFileSync(cleanCli, '');
+    const cleanHost = host({ base: cleanBase, execPath: system });
+    const live = cabinetPrograms({ ...cleanHost.options, io: wrapIo(cleanHost.options.io), account: { ...account, homedir } });
+    assert.equal(live.script, cleanCli);
+    live.checkCli();
+    for (const name of ['HEAD', 'objects', 'refs']) mkdirSync(path.join(path.dirname(cleanEntry), name), { recursive: true });
+    assert.throws(() => live.checkCli(), /Inside a repository/);
+  }
+});
+
+test('Second addition (Findings 2 and 5): CLI fault keeps the repair command, names reload instead of Paseo API, and never repeats an error code', () => {
+  const ending = 'Until then agents are not woken between a start of Paseo and its first activity. After the repair, reload the plugin.';
+
+  // 1. CLI folder with shared write access: keeps chmod command, ends with reload text, drops Paseo API wording, no doubled code.
+  const cliDir = opt + '/lib/node_modules/@getpaseo/cli';
+  const { options, permissions } = host({ base: opt + '/lib', execPath: system });
+  permissions.set(cliDir, { mode: 0o775 });
+  const writable = cabinetPrograms(options);
+  assert.equal(writable.script, undefined);
+  assert.ok(writable.launcherError.includes("chmod g-w -- '" + cliDir + "'"), writable.launcherError);
+  assert.ok(writable.launcherError.endsWith(ending), writable.launcherError);
+  assert.doesNotMatch(writable.launcherError, /Paseo API/);
+  assert.doesNotMatch(writable.launcherError, /^([a-z_]+): \1:/);
+
+  // 2. Unidentifiable CLI (paseo_cli_not_found): error code is not doubled, ends with reload text.
+  const unknownCli = cabinetPrograms({ ...options, entry: opt + '/daemon.js' });
+  assert.equal(unknownCli.script, undefined);
+  assert.match(unknownCli.launcherError, /^paseo_cli_not_found: /);
+  assert.doesNotMatch(unknownCli.launcherError, /^paseo_cli_not_found: paseo_cli_not_found:/);
+  assert.ok(unknownCli.launcherError.endsWith(ending), unknownCli.launcherError);
+  assert.doesNotMatch(unknownCli.launcherError, /Paseo API/);
+
+  // 3. Refused Node (node_not_found): error code is not doubled.
+  const badNode = cabinetPrograms({ ...options, execPath: '/tmp/not-node' });
+  assert.equal(badNode.interpreter, null);
+  assert.match(badNode.launcherError, /^node_not_found: /);
+  assert.doesNotMatch(badNode.launcherError, /^node_not_found: node_not_found:/);
 });

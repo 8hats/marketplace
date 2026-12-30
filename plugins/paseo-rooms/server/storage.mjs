@@ -9,6 +9,8 @@ import { readRegularFile, writeFileAtomically } from './files.mjs';
 export const MAX_CONNECTIONS_PER_AGENT = 1;
 /** `active` seats are polled. `paused` seats keep their connection but are not opened. */
 export const CONNECTION_STATES = ['active', 'paused'];
+/** The reason saved with a paused seat while `rooms disconnect` is finishing. */
+export const SEAT_DISCONNECTING = 'disconnecting';
 
 export function storageRoot({ env = process.env, home = homedir() } = {}) {
   const root = env.PASEO_ROOMS_HOME ?? path.join(home, '.local', 'share', 'paseo-rooms');
@@ -163,9 +165,18 @@ export class Bindings {
   assertCanConnect(agentId) {
     const current = this.connections(agentId);
     if (current.length >= MAX_CONNECTIONS_PER_AGENT) {
+      if (current[0].reason === SEAT_DISCONNECTING) {
+        throw failure('disconnect_in_progress', `This agent is still disconnecting from the room "${current[0].room_name}". Run "rooms disconnect ${agentId}" to finish, then try again.`, { room_name: current[0].room_name });
+      }
       throw failure('connection_limit_reached', `This agent is already connected to the room "${current[0].room_name}".`, { room_name: current[0].room_name });
     }
-    if (this.list().some(({ connection }) => connection.move?.to === agentId)) throw failure('move_in_progress', 'A room connection is being moved to this agent.');
+    const incoming = this.list().find(({ connection }) => connection.move?.to === agentId);
+    if (incoming) {
+      if (incoming.connection.reason === SEAT_DISCONNECTING) {
+        throw failure('disconnect_in_progress', `A connection that was being moved to this agent is still disconnecting. Run "rooms disconnect ${incoming.agentId}" to finish, then try again.`);
+      }
+      throw failure('move_in_progress', 'A room connection is being moved to this agent.');
+    }
   }
 
   add(agentId, { connection_id, room_id, room_name }) {
@@ -197,7 +208,7 @@ export class Bindings {
    */
   finishMove(agentId, connectionId) {
     const next = structuredClone(this.#value), connection = this.connections(agentId).find(item => item.connection_id === connectionId), to = connection?.move?.to;
-    if (!to) throw failure('not_moving', 'This connection is not being moved.');
+    if (!to || connection.reason === SEAT_DISCONNECTING) throw failure('not_moving', 'This connection is not being moved.');
     // Another version of the plugin may have connected the new agent meanwhile.
     if (this.connections(to).length >= MAX_CONNECTIONS_PER_AGENT) throw failure('connection_limit_reached', 'The new agent is already connected to a room.');
     const left = next.agents[agentId].connections.filter(item => item.connection_id !== connectionId);

@@ -88,7 +88,7 @@ export function checkShim(root, shim, programs) {
   const info = lstatSync(shim);
   if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) ||
       path.basename(shim) !== 'shim-' + createHash('sha256').update(readRegularFile(shim)).digest('hex') + '.mjs') {
-    throw failure('unsafe_runtime', 'The Cabinet shim or its interpreter changed. Restart the plugin to check its runtime.');
+    throw failure('unsafe_runtime', 'The shim or its interpreter changed. Restart the plugin to check its runtime.');
   }
 }
 

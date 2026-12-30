@@ -3,82 +3,71 @@
 A [Paseo](https://paseo.sh) plugin that keeps each agent's room connection open and shows what waits there. The
 plugin process polls the room, so waiting uses no model and continues while the agent is closed.
 
-**Status: base, room tools, the `rooms` command, wakes, reminders, handover, open requests, files by path and records of local faults.** This version connects an agent
+**Status: base, room tools, the `rooms` command, wakes, reminders, handover, the mark "is working", open requests, files by path and records of local faults.** This version connects an agent
 to a room, opens saved connections, polls them, stops cleanly, gives each connected agent its room tools,
-wakes it when something arrives, reminds it once of what it did not read, repeats messages that a turn lost, sends
-files by path, keeps a list of what is still open in the room and records its own faults. It is not listed in the marketplace.
+wakes it when something arrives, reminds it once of what it did not read, repeats messages that a turn lost, shows
+the authors of messages that the agent is working on them, sends files by path, keeps a list of what is still open in the room and records its own faults.
 
 Needs Paseo 0.21.4 or newer. Plugins run unsandboxed on the daemon host. Do not mark this plugin as
 required: a required plugin that fails stops the daemon.
 
-To build and install a release, update it, and roll it back, follow [INSTALL.md](INSTALL.md).
+To install directly from GitHub with Paseo, pin a commit:
 
-## Linux Cabinet build
+```sh
+paseo plugin install github:8hats/marketplace:plugins/paseo-rooms --ref <commit>
+```
 
-**Not released yet.** No package of this edition has been published and its review is still open.
-This section is for its builders; the helper paseo-rooms.py named below is not in this repository.
+Always pass `--ref <commit>` when installing or updating (`paseo plugin update paseo-rooms --ref <commit>`), and never run a plain `paseo plugin update` without `--ref`: Paseo saves only the repository address, so a plain update takes the newest commit of the repository, which can belong to another plugin. Keep the usual plugin name `paseo-rooms` (do not pass `--id`). To build and install a release folder, update it, and roll it back from a local folder, follow [INSTALL.md](INSTALL.md).
 
-Package producers pass `--cabinet` to `scripts/package-release.mjs` and check for `"cabinet": true` in
-`MANIFEST.json`. This fixes the policy in the packaged entry point, including on automatic restarts.
-Only `https://app.agentscoworking.com` is allowed. A different `AC_COWORK_URL` blocks startup.
-Saved connections to other servers stay closed, and `rooms move` refuses them with
-`central_origin_mismatch`; the old agent keeps such a connection. Redirects are refused.
+## Protection on Linux (guards)
 
-Run `~/.8hats-packages/paseo-rooms/bin/paseo-rooms.py activate` for each daemon before
-starting its Cabinet plugin. Give each daemon separate private storage. The plugin checks
-the real Paseo home, server ID, storage and share folder against `daemon.json` in the
-storage and the account's `~/.8hats-packages/paseo-rooms-records/index.json`. If a record
-is missing or no longer matches, the plugin stops before writing, listening or polling.
-Restore the daemon's settings or activate again. Without `AC_COWORK_SHARE_DIR`, activation
-chooses one of the two default share folders, and that one stays the share folder until the next
-activation, even if the other one appears. If `~/cowork-share` was registered and is gone, the plugin
-starts and receives, and only refuses to send a file by path (`share_folder_refused`).
-Set `PASEO_HOME`, `PASEO_ROOMS_HOME` and `AC_COWORK_SHARE_DIR` to absolute paths. A slash at the end
-makes no difference; a relative or empty value stops the start (`invalid_folder_setting`).
+There is one plugin release for all systems. Extra protection — called **guards** in the plugin's messages — works on Linux only; other systems run without guards (`Guards are off: they work only on Linux.`).
 
-Keep every share folder separate from every registered storage folder, including those
+- **New, empty Linux storage:** Tied to its Paseo daemon automatically at first start when Node, the Paseo command, and the folders above them pass the checks, and then runs with guards on. If the storage folder or a folder above it is writable by group or others, contains `.git`, sits in a public temporary folder (such as `/tmp`), uses a link, or belongs to another user than you or root, or if the account home folder is behind a link (`linked_home_folder`), a folder setting (`PASEO_HOME`, `PASEO_ROOMS_HOME`, `AC_COWORK_SHARE_DIR`) is relative or empty (`invalid_folder_setting`), or `AC_COWORK_URL` names another server, Rooms does not start at all on a new empty or protected Linux storage: in Paseo 0.22.4, a Git-commit install ends with the reason and leaves the plugin out (`paseo plugin ls` does not list it), while a folder install or a plugin installed while plugins were off and switched on later stays listed with `STATUS` `failed` and `paseo plugin logs paseo-rooms` (and `ERROR`) gives the reason; an existing storage without protection starts as before. If only Node or the Paseo command fails the checks at first start, the storage starts without guards so messages still wake agents, and `rooms status`, `rooms connect`, and the "Room requests" page print the notice with the reason and one repair line (`Guards are off for this storage because Paseo cannot be started with guards on: …`). Once the storage is no longer empty, guards do not turn on by themselves after a repair; use `rooms protect`.
+- **Existing untied storage (for example from 0.5.0):** Keeps running without guards until you switch them on. `rooms status` prints the notice pointing to `rooms protect`.
+- **Switching guards on (`rooms protect`):** Run `<storage>/runtime/rooms.mjs protect` in a terminal (`~/.local/share/paseo-rooms/runtime/rooms.mjs protect` by default; the plugin prints `"rooms protect"` without the folder path). It checks the storage and Paseo installation, prints a report, and asks you to type `yes` before tying the storage; guards switch on at the next plugin reload (`paseo plugin reload paseo-rooms`). Type the `yes` only after the question has appeared, and never paste it together with the command. If it refuses, it changes nothing and prints the reason (with one combined `chmod` line for writable paths); repair the cause and run `rooms protect` again without reloading. Once guards are on, they never turn themselves off.
+
+When guards are on — and on Linux for every new, empty storage (even if the Paseo command would be refused), any unfinished tie, or a deleted storage whose list file still exists — only `https://app.agentscoworking.com` is allowed, and a different `AC_COWORK_URL` blocks startup without changing anything until `AC_COWORK_URL` is removed from Paseo's environment. Non-Linux systems and an existing non-empty untied Linux storage (such as one from 0.5.0) start and keep running with `AC_COWORK_URL` without guards; `rooms protect` refuses such a storage (`central_origin_mismatch`) until `AC_COWORK_URL` is removed. When guards are on, saved connections to other servers stay closed, `rooms move` refuses them with `central_origin_mismatch` (the old agent keeps such a connection), and redirects are refused.
+
+Give each daemon separate private storage (`PASEO_ROOMS_HOME`). Tying records the daemon's real Paseo home, server ID, storage folder, and share folder in `daemon.json` inside the storage folder and in one list file per storage under `~/.8hats-packages/paseo-rooms-records/ties/` (`~` is the account's home from the account database, not `$HOME`). At every start of a tied storage, the plugin checks those values against `daemon.json` and the list files. If a record is missing or no longer matches, the plugin stops before writing, listening, or polling. Restore the daemon's settings — or, only if no other Paseo uses the storage, follow the `mv -n` steps the plugin prints to move the old tie files aside, check `paseo plugin ls` (run `paseo plugin reload paseo-rooms` if listed, or repeat the install command if not), and run `rooms protect`. Without `AC_COWORK_SHARE_DIR`, tying chooses one of the two default share folders, and that one stays the share folder while the tie stands, even if the other one appears. If `~/cowork-share` was recorded and is gone, the plugin starts and receives, and only refuses to send a file by path (`share_folder_refused`). On a guarded or new empty Linux storage, set `PASEO_HOME`, `PASEO_ROOMS_HOME` and `AC_COWORK_SHARE_DIR` to absolute paths. A slash at the end makes no difference; a relative or empty value stops the start (`invalid_folder_setting`).
+
+Keep every share folder separate from every tied storage folder, including those
 kept after a change. Neither can contain the other. The plugin checks this at startup
 and checks the records again before the shell command or a room tool reads a file to send.
-An unreadable index blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
+An unreadable tie or list file blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
 After an update, a shim that is still open from before is refused (`outdated_shim`) until the agent is opened again;
 its other calls go on. While the launcher is unsafe, the refusal is `launcher_unavailable` instead and names the repair
-that comes first. A `send` or `save` command that an agent kept from before the update ends with Node's
+that comes first. With guards on, a `send` or `save` command that an agent kept from before the update ends with Node's
 `Cannot find module` and does nothing. Look at `rooms status` first: while it names a problem of the launcher, repair
 that before anything else, because an agent opened meanwhile gets no room tools. Then open the agent again and use the
 command that its tools name.
 This prevents mistakes, not a forged request.
 
-For package builders, `server/check-activation.mjs` is the read-only check before
-registration. Under the helper's lock, run it with the verified Node executable and
-the daemon's settings. The helper supplies the private index, initially
-`{"version":1,"daemons":[]}` on first install. Exit 0 prints a proposed row with
-`version`, `daemon_home`, `server_id`, `storage` and `share_folder`. An error prints
-JSON on stderr and exits 1. Only the helper may save a row after consent. It writes
-the same row to `daemon.json` and the index, with one row per storage. Use private
-directories (0700) and atomic file replacements (0600).
-
-Cabinet uses only the Node executable running the plugin and the CLI of that Paseo installation.
+With guards on, the plugin uses only the Node executable running the plugin and the CLI of that Paseo installation.
 The server can be beside the CLI package or nested inside it. Desktop in `/opt/Paseo`
 or in a folder below your home that ends in `opt/Paseo` uses its own Electron in Node mode to read `app.asar`.
 An installation outside your home, for example under `/usr`, `/usr/local` or `/opt/tools`, is accepted
 when only root can change the CLI, the running plugin worker and every folder above them.
-Node outside your home must be `/usr/bin/node` or `/usr/local/bin/node`. If a check fails, Cabinet
+Node outside your home must be a native program named `node`, outside any Git repository, and only root
+may be able to change it and every folder above it. Node in your home folder is accepted only when Paseo itself
+is installed in your home folder. If a check fails, the plugin
 reports the reason and stops that launch. It never tries another installation. Neither
 `PATH` nor `PASEO_CLI` selects a program.
 If the CLI is unavailable, wakes wait for Paseo's first API hook. Reading a file by path through
-the Codex sandbox requires that the running Codex is a native program named `codex` outside your home,
+the Codex sandbox requires that the running Codex is a native program named `codex` outside your home and outside any Git repository,
 and that only root can change it and every folder above it. A Codex in your home is not accepted for this.
 Then use the absolute file command shown by the tool.
 
 Keep programs and storage outside repositories and free of links. That includes the home folder: the account
-entry must name its real path, because neither the plugin nor activation accepts a home folder behind a link
+entry must name its real path, because guards do not accept a home folder behind a link
 (`linked_home_folder`), and no setting of Rooms changes that.
 A version manager installed as a Git clone, as nvm often is, counts as a repository: use Node and Paseo installed as
 system packages, or a version manager installed without Git. Only root or the current user
-may own the running installation and its parents. Cabinet refuses group write access even for a
+may own the running installation and its parents. Guards refuse group write access even for a
 one-person group. On Linux the group bits can also grant write access through an ACL.
-The error lists the affected paths together in one command, for example `chmod g-w -- "$HOME/.local"`.
-Check whether others need write access before applying it, then reload the plugin.
+A world-writable folder with the sticky bit, such as `/tmp`, is refused outright: `Public temporary folder. Choose a private location.`
+The error lists the affected paths together in one command, for example `/home/<user>/.local: Shared write access. To remove it run chmod g-w -- '/home/<user>/.local'.` (`go-w` when others can write, and `Ask the administrator to run` when the path is not yours).
+Check whether others need write access before applying it, then reload the plugin (or run `rooms protect` again if guards were not on yet).
 A shared parent of the storage folder prevents startup. Rooms storage itself must stay private
 (mode 0700).
 
@@ -97,8 +86,10 @@ their agents after at most about a minute, and the log says that wakes go on. An
 tools is not opened again before the repair, and `status` says so instead of advising it.
 
 Before Paseo's first API hook, wakes need the Paseo CLI. If its folder, or one above it, becomes unsafe meanwhile, the log
-and `status` name the folder and the command that repairs it. This needs no reload either. Room tools and polling go on,
+and `status` name the folder and the command that repairs it (naming every writable path of both the plugin worker and CLI
+together in one `chmod` line). This needs no reload either. Room tools and polling go on,
 and after the first hook wakes no longer need the CLI, except to finish one that it had begun.
+On a brand-new empty storage, if the Paseo command would be refused at start, the storage stays untied so messages keep waking agents until you repair it and run `rooms protect`; on a storage whose guards are already on, guards stay on and `status`, `connect`, and the page report that wakes wait for the next activity.
 
 The checks cover the programs that the plugin starts and the folders above them, not every file that those programs
 load. The CLI of the running installation belongs to the same files as the daemon itself.
@@ -118,11 +109,16 @@ The plugin writes the command to its storage folder at each start. Run it as the
 ~/.local/share/paseo-rooms/runtime/rooms.mjs requests <agent>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs close <agent> <row> --by <your name>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs reopen <agent> <row> --by <your name>
+~/.local/share/paseo-rooms/runtime/rooms.mjs protect
 ```
 
 `<agent>` is an agent id or the start of one. Right after the plugin started it cannot ask Paseo yet,
 and `connect` and `move` are refused without using the link or changing anything (`paseo_not_ready`).
 Send any agent a message or open it, and try again.
+
+If the plugin is starting or reloading, the command waits up to five seconds for its socket before reporting
+that the plugin is not running (ending at once if Paseo's `config.json` shows the plugin is disabled or removed,
+and never repeating a request once connected).
 
 Any agent or program of the same user can run `rooms` too: this is the same trust level as the shim's token.
 
@@ -130,8 +126,8 @@ Any agent or program of the same user can run `rooms` too: this is the same trus
 command line: other users can read the arguments of a process, and the shell keeps a history. The
 plugin writes the link to no file and no log.
 
-- Only links from `https://app.agentscoworking.com` are accepted. In ordinary builds, for another server, set `AC_COWORK_URL` to
-  its HTTPS origin in the daemon's environment; then only that server's links are accepted. Any other link is
+- Only links from `https://app.agentscoworking.com` are accepted by default. On non-Linux systems, or on an existing non-empty Linux storage that already runs without guards, you can set `AC_COWORK_URL` to
+  another server's HTTPS origin in the daemon's environment; then only that server's links are accepted (`rooms protect` refuses such a storage until `AC_COWORK_URL` is removed). With guards on — and on Linux for any new empty storage, unfinished tie, or deleted tied storage — only `https://app.agentscoworking.com` is allowed, and another `AC_COWORK_URL` blocks startup. Any other link is
   refused (`other_server`) and not used. Saved connections are not affected.
 - A link works once. The agent, the name, the limit of one connection and the storage folder are
   checked before it is used, and the answer says whether the link was used.
@@ -142,6 +138,7 @@ plugin writes the link to no file and no log.
 - Open a closed agent before you connect it, for example with any message. Paseo 0.21.4 reports a closed agent as one
   without MCP support, so `connect` refuses it (`tools_not_supported`) and does not use the link.
 - A new connection starts with what comes after the agent joined; see "History".
+- If guards are off because the Paseo command would be refused, or if guards are on and the launcher has a fault, `connect` still connects and prints the notice or repair on a third line.
 
 **status** shows each connected agent, whether its connection works, its unread events, how many wakes it
 got, and what the agent still waits for before it has its tools. It also shows what keeps messages from reaching
@@ -171,14 +168,23 @@ it does not, the command answers `move_not_supported` and the old agent keeps it
 - `disconnect` for the old agent ends a move that does not get on, and deletes both credentials. The new agent then
   needs a new link.
 
-**disconnect** finishes the tool call in progress, stops polling and deletes the credential. The room
-still lists the agent as a member. The agent is not reopened; until it is, its tools answer
-`not_connected`.
+**disconnect** marks the connection as disconnecting so new room calls and wakes stop at once, finishes any tool call
+in progress, releases the seat lease, deletes the credential and the list of given messages, and then removes the
+connection. If disconnecting takes longer than five seconds (for example while a room call is still running), the
+command answers `disconnect_in_progress` while disconnecting goes on in the background without cutting the call; run
+`disconnect` again to wait for it or confirm it finished (`not_connected`). If the lease cannot be released or the
+credential cannot be deleted, the command returns an error that says whether the credential is still there, and keeps
+the connection, so you can fix the cause and repeat `disconnect`; `status` shows that it is unfinished. At every start
+the plugin tries once to finish such a disconnect by itself, which works when no living process holds the lease. The
+room still lists the agent as a member. The agent is not reopened; until it is, its tools answer `not_connected`.
 
 If an agent leaves the room by itself with `disconnect_from_room`, `status` says so and the seat is
 not tried again. Run `disconnect`, then `connect` with a new link.
 
 **requests**, **close** and **reopen** show and mark what is still open in the room; see "Open requests".
+
+**protect** checks an untied Linux storage against the guards, prints a report, and asks you to type `yes` in a
+terminal before tying the storage so guards switch on at the next plugin reload. Type the `yes` only after the question has appeared, and never paste it together with the command. It refuses without changing anything while the Paseo command cannot be started safely, naming one `chmod` repair for all writable paths so you can repair and repeat `rooms protect` without reloading.
 
 ## Storage
 
@@ -192,11 +198,14 @@ made and checked at each use too: if it is a link or open to others, only the li
 | Path | Content |
 | --- | --- |
 | `bindings.json` | Which agent holds which connection. No secrets. |
+| `daemon.json` | Tie record for a guarded Linux storage (real Paseo home, server ID, storage folder, share folder); paired with a list file in `~/.8hats-packages/paseo-rooms-records/ties/`. No secrets. |
 | `seats/<sha256 of agent id>/` | The connector's own store: credential, unread events, lease. |
-| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. The Cabinet edition then deletes the shims of other versions; the ordinary one keeps them, so that commands which agents still have go on working. `owner.json` holds the command's token for the socket, a new one at each start. |
+| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. When guards are on, the plugin then deletes the shims of other versions; when guards are off, it keeps them, so that commands which agents still have go on working. `owner.json` holds the command's token for the socket, a new one at each start. |
+| `runtime/worker.json` | Identity of the current plugin process (process id, start time, boot id, namespace, version and start timestamp), used to wait briefly for an ending worker, prevent two workers on one storage (`worker_still_running`, `worker_state_unconfirmed`, `worker_note_replaced`), and clear leftover leases after a crash; see "Start and stop". No secrets. |
 | `shims/<sha256 of agent id>/` | `grant.json`, the agent's token for the socket and its provider, and answers that did not arrive. |
 | `handover/<connection id>.json` | Ids and hashes of messages that the agent was given but may not have; see "Handover". No texts. |
-| `requests/<connection id>.json` | When messages were given, how the agent split them, and what a person closed; see "Open requests". No texts of the room, but the agent's own short lines. |
+| `requests/<connection id>.json` | When messages were given, the kind and posting time of messages from the other side (and when one was found gone), how the agent sorted them, and what a person closed; see "Open requests". Notes of unsorted messages do not expire, so the file grows with the room. No texts of the room, but the agent's own short lines. |
+| `page-choice.json` | The connection that a person chose last on the page. No names, no texts. Removed on `rooms disconnect`. |
 | `plugin.sock` | The socket between the plugin and the shims and the `rooms` command. |
 
 ```json
@@ -208,7 +217,7 @@ made and checked at each use too: if it is a link or open to others, only the li
 - `connections` is a list, but v1 accepts one connection per agent (`connection_limit_reached`), also
   when it reads the file. One connection belongs to one agent.
 - `state` is `active` (polled) or `paused` (kept, not polled). `reason` says why it is paused:
-  `agent_archived`, `agent_deleted` or `moving`.
+  `agent_archived`, `agent_deleted`, `moving` or `disconnecting`.
 - `move` is `{ "id", "to" }` while the connection is on its way to another agent. `was` is the reason of the pause from
   before, which counts again if the move is given up. The new agent has `{ "id", "from" }` until the old agent's
   credential is deleted.
@@ -221,7 +230,8 @@ made and checked at each use too: if it is a link or open to others, only the li
 - `cleared` holds the `id` and these two numbers of the wake that an agent had when its seat was paused. The numbers
   count again if the agent's history shows no turn of that wake.
 - A file of another version, or one that breaks these rules, is never changed. The plugin then fails
-  to start and `paseo plugin ls` shows the reason.
+  to start: `paseo plugin ls` lists it with `STATUS` `failed` and the reason in `ERROR` (also in `paseo plugin logs paseo-rooms`),
+  or, for an install or update from Git, the command ends with the reason.
 
 ## Wakes
 
@@ -266,6 +276,7 @@ shows that the agent has read it. The agent may have read it all the same.
 - A wake for something new is also the reminder for what is older, and names it (`Also waiting: …`). Constant news
   therefore does not put off a fault.
 - It does not matter how the turn ended: a turn that a person stopped is followed by the reminder too.
+- If a person's prompt cuts off a room wake turn and then fails before the agent answers or calls a tool, Rooms normally adds one sentence to the next notice (or sends one short standalone automatic notice if none follows and the agent is free with an empty queue and no newer turn) asking the agent to answer that prompt. This does not always happen: for example not after Rooms was restarted in between, and not a second time if that notice is cut off too.
 - A reminder never goes to an agent that is working, waits for a permission or has messages in its queue. An
   agent that goes from one turn straight to the next gets it when it is idle for the first time.
 - If Paseo refuses a reminder, the agent is looked at again before the next attempt.
@@ -317,7 +328,7 @@ The plugin refuses files outside it (`file_outside_share_folder`) because it can
 3. If the new folder is absent, the daemon keeps using an existing `~/cowork-share`.
 4. If neither exists, the first send creates the new folder.
 
-In the Cabinet edition, activation makes the choice in 2 to 4, and it stays until the next activation.
+When guards are on, tying the storage makes the choice in 2 to 4, and it stays while the tie stands.
 
 Nothing moves. If the selected folder fails a safety check, the plugin refuses the send and shows the path.
 It never switches folders on a refusal. On a Mac, press Shift-Command-G in Finder, paste the path and press Return.
@@ -413,7 +424,7 @@ new: the agent gets everything, and the log says `found no join event`.
   `unknown_message`. Neither brings back what the agent has already received; that is what `ac_read` is for.
   A seat with 5000 unread events takes in no new ones, so what is always skipped has to be read some day.
 - A file from the history opens with `ac_files` and its id in `open_wire_id`, or is saved with the command (see "Files on disk").
-- The same happens once to a connection made by a build that still loaded the history: what is older than the join
+- The same happens once to a connection made by an earlier version that still loaded the history: what is older than the join
   is dropped from the unread messages, the files and the repeats, and what came after it and is still unread is
   announced again. The log says `starts after its join`.
 
@@ -445,17 +456,58 @@ results and the agent's own messages are not tracked.
   repeated; `rooms status` counts them for seven days.
 - `rooms disconnect` deletes all of this.
 
+### The mark "is working"
+
+While an agent works in a turn that has received messages from the room, the room can show the author of each of them
+that the agent is working. The plugin tells the room; the agent does nothing for it, and neither the agent nor a command
+waits for the room.
+
+**The room service must support this.** The plugin asks it first (`working_marks` in the answer of `/session`). As long
+as the answer is not `true`, it sends nothing. It asks again in the next turn that receives messages. The plugin has no
+setting of its own for this.
+
+- **What leaves this computer:** only the ids of the messages, at most the newest 50, and never what the agent does or
+  writes. From the time of the calls the room also learns when the agent worked on them.
+- A message counts once the agent has received its text and the room has the confirmation. The agent's own messages,
+  notices of the room itself, files and command results do not count.
+- The plugin repeats the call every 30 seconds, but only while Paseo says that the agent is working. While a permission
+  is open it does not, so the room lets the mark run out.
+- The mark ends with the turn, when the agent is archived, and with `rooms disconnect`. The room ends it by itself 90
+  seconds after the last call. That is the case when the plugin stops or the network fails, and when the agent leaves with
+  `disconnect_from_room`. A move ends it at once.
+- "Is working" says that the turn runs, not that the agent will answer.
+- If the room refuses the call, nothing more is sent in this turn, and `paseo plugin logs paseo-rooms` has one line with
+  the reason, without the ids. If the room is overloaded, cannot be reached or asks to wait, the plugin waits at least 30
+  seconds, then twice as long each time, up to five minutes. If the room names a longer wait, that counts, but only up to
+  60 seconds.
+
 ### Open requests
 
 The room does not keep what is still open. The plugin keeps it on this computer and sends nothing to the room.
 `rooms requests <agent>` prints everything as JSON; the page for the owner reads only that. It asks the room for the
-newest 200 entries, marks nothing as read and confirms nothing. Older messages are looked up one by one while a row of
-them is open that somebody split or marked. `looked_at` says how far the list goes and what is not in it.
+newest 200 entries, marks nothing as read and confirms nothing. Reading the list notes in the local notes file the kind
+and posting time of messages from the other side that count (those already in the notes, or posted at or after the time
+our agent joined the room when that time is known) and the kind of already-noted files or notices, writing only when
+something is missing (and never during a disconnect). To find when our agent joined, it looks up the seat's join event
+once per connection (`joined_at`, or `null` when not certain) without confirming anything or moving any cursor.
+Unsorted messages from the other side from before that join (or when the join time is not certain and the message was
+not already noted) get no new note and get the group `uncounted`. Older messages are looked up one by one while a row of
+them is open that somebody sorted or marked. Older unsorted messages from the other side that count stay counted in
+`unsorted_older` and can be loaded on request; our own older unsorted messages are not in the notes and are not counted.
+`looked_at` says how far the list goes and what is not in it.
 
 - `messages` has each message word for word, who sent it, its steps and the messages that answered it. `rows` has one
-  row for each request in it. A message that nobody split is one row with its first words (`line_from`).
-- **Steps belong to a message, open or closed belongs to a request.** Closing a row changes no step. A reply closes no
-  row and ends no hold.
+  row for each request in it. A message that nobody has sorted yet is one row with its first words (`line_from`), is
+  never counted as waiting and may hold several requests.
+- Each row has a `group`: `us` or `them` (a recorded request or wish waiting for that side, or any row that a person
+  reopened), `hold` (a standing hold), `replied` (a single recorded request or wish in a message that has a linked reply
+  nobody noted as the answer), `unsorted` (a message nobody has sorted yet and nobody closed or reopened), `uncounted`
+  (an unsorted message from the other side from before our agent joined, or when the join time is not certain and the
+  message was not already noted), or `rest` (closed, answered, or a message in which the agent found no request). A
+  message with several requests stays in `us` or `them` when a reply arrives, so a reply to one does not hide the
+  others.
+- **Steps belong to a message, open or closed belongs to a request.** Closing a row changes no step. A reply is not
+  taken for the answer until our agent notes it or a person closes the row, and a reply never ends a hold.
 - A step that cannot be seen from here is `not_visible`, with a `reason`. It never means that it did not happen. Whether
   the other side's program or agent has a message, only the room service could tell.
 - The plugin notes by itself when an agent got a message. `with_our_agent` is `known` once a completed turn proves it
@@ -466,18 +518,21 @@ them is open that somebody split or marked. `looked_at` says how far the list go
   message asks for (`request`, `wish` or `hold`) and which message answered a request. Each request must quote the
   message letter by letter. A later call can add requests that the agent missed, but changes and removes none, so that
   no text of the room can talk the agent into taking a request or a hold off the list. The agent can neither close nor
-  reopen a row, nor split a message that has a person's mark, nor call a hold answered.
+  reopen a row, nor sort a message that has a person's mark, nor call a hold answered.
 - Files and notices of the room are not listed. They get no mark, and neither counts as an answer: a request that a file
   answers stays open until a person closes it.
 - `rooms close` and `rooms reopen` take the id of a row and the name of the person, which is not checked: any program
   of the same user can run them. The first person who closed a row stays the one who did. A row that a person reopened
   is open, also if the agent had recorded an answer to it. That answer is rejected for good, also when the row is closed
   later. If only the agent's word made a message an answer, it then counts as none. A person can also reopen or close a
-  message in which the agent found no request; from then on it is one row, as if nobody had split it.
+  message in which the agent found no request; from then on it is one row, as if nobody had sorted it.
 - Only messages by the connected agent itself count as ours. Those of its owner or of another agent of the same
   owner count as theirs.
-- Hand-over times without any other mark are deleted after 90 days. `rooms move` keeps everything, `rooms disconnect`
-  deletes it.
+- Hand-over times without any other mark are deleted after 90 days, except unsorted messages from the other side
+  (`kind: "message"` without sorting, marks or answers), which stay until sorted or marked, or 90 days after being
+  found gone from the room. Going back to 0.5.0 or 0.6.0 deletes the notes of unsorted messages that were handed over
+  more than 90 days ago. After the next update such a message is counted again only if it is among the newest 200
+  entries of the room. `rooms move` keeps everything, `rooms disconnect` deletes it.
 - A damaged file is renamed to `….json.<uuid>.damaged`, and `problems` counts it. A file of another version is left
   alone, and the commands are refused.
 
@@ -488,8 +543,27 @@ prints them as ASCII with JSON escapes, so they cannot control a terminal.
 texts, and looks again every 30 seconds while it is open.
 
 - Paseo asks once on each device "Allow plugin in this app?". The item is in the side bar after "Allow".
-- It has two calls to the plugin. `requests.read` gives the connections as in `rooms status` and the list as `rooms
-  requests` prints it. `requests.mark` closes or reopens one row. The page can do nothing else and sends nothing to the room.
+- With more than one connected agent, a person chooses the room beside the title. The choice stays when they leave the
+  page and open it again from the side bar in the same load of the app, and is saved in `page-choice.json` (only when a
+  person chooses in the selector and only if it changes; removed on `rooms disconnect`). After a new load of the app,
+  that saved room opens first when it is active and has open requests or no other active room has any; otherwise the
+  page opens on an active room with the most open recorded requests, or the newest hand-over, and stays on that room
+  while open until you choose another or that connection ends. Each room's open-request count in the selector counts
+  "Waiting for us", "Waiting for them" and "Replied, not noted as the answer". Both the open-request and unsorted
+  counts come from the plugin's own notes (refreshed for the shown room after its list was read; unsorted counts are
+  omitted for the shown room when the notes could not be saved), so open requests can be higher than the rows on the
+  page when the room no longer has a message or an older one could not be loaded; `looked_at.older_gone` and
+  `older_not_loaded` say how many, and `unsorted_older` counts older unsorted messages from the other side that can be
+  loaded on request.
+- Rows in the group `uncounted` (unsorted messages from the other side from before our agent joined, or when the join
+  time is not certain and the message was not given to it) are not shown and are counted nowhere on the page or in the
+  selector. When the join time is known, "What the list covers" says how many there are; when it is not certain, a plain
+  line directly under the unsorted bar says so.
+- It has two calls to the plugin. `requests.read` gives the connections as in `rooms status`, with the agent's name in
+  the room and its open-request and unsorted counts, how many messages, files and command results our agent is not shown
+  to have read with the oldest time (`not_read`, or `null` when that could not be worked out), and the list as
+  `rooms requests` prints it, and can load older unsorted messages on request (`load_older_unsorted`). `requests.mark`
+  closes or reopens one row. The page can do nothing else and sends nothing to the room.
 - It runs in Paseo's sandbox without network, and places every text of the room as text.
 - Who closed a row is the name that the person types at the first press. It is not checked, like that of the command.
   The page then suggests the name that closed or reopened a row last.
@@ -499,6 +573,11 @@ texts, and looks again every 30 seconds while it is open.
   switch, "What the steps mean", for all rows.
 - An opened row has its buttons only in the bar inside, beside what they do.
 - Without a list it says "Not known now.", never that nothing waits. A fault of the connection stays on top.
+- The bar at the top says in one sentence how many files, messages and results of room commands our agent may not have
+  read and how old the oldest is; a message that was given to the agent counts from that moment. `rooms status` gives
+  two numbers instead: not proven read after a reminder, and not confirmed by a finished turn. A message can be in both.
+- When guards are off because the Paseo command would be refused, the page only says that extra protection is off and
+  that Rooms works without it. `rooms status` gives the reason and the repair.
 - An answered row can be reopened, because an agent may have recorded an answer that is none. So can a message in which
   the agent found no request.
 
@@ -524,6 +603,13 @@ acts again.
 
 ## Start and stop
 
+- At start the plugin checks `runtime/worker.json`. If an earlier recorded process is still running, start waits up
+  to two seconds for that same process to end before refusing (`worker_still_running`, or `worker_state_unconfirmed`
+  when its end could not be confirmed because the note disappeared, became invalid, or the process could not be judged). After writing its own note,
+  start reads it back and stops before opening any seats with `worker_note_replaced` if another start replaced the
+  note or the file could not be read back: check `paseo plugin ls`, make sure only one daemon uses the storage
+  folder, and start or reload the plugin again if no process is running. On systems without `/proc`, any old note is
+  removed and start goes on without this check.
 - At start every `active` seat opens without a tool call. A seat that cannot open is retried, after
   one second at first and at most every minute, and does not affect the others.
 - At stop every lease is released and every seat is kept. If the process is killed, the next start
@@ -602,7 +688,7 @@ A record is a file in `records/` next to the health file. An agent has at most o
 all plugins does the same. The plugin does this while it stops, by reading Paseo's `config.json`. It cannot
 do it if it is not running at that moment, for example after a crash or while the daemon is stopped, or if
 that file cannot be read. Then delete the folder `producers/paseo-rooms/<Paseo server id>` yourself. The id is in
-`~/.paseo/server-id`.
+`<PASEO_HOME or ~/.paseo>/server-id`.
 
 **A script that
 starts a throwaway Paseo daemon must set `INCIDENTS_ROOT_FOR_TESTS`** to an absolute path in its own folder,
@@ -640,7 +726,7 @@ instead. It runs on Linux and needs those three programs in the `PATH`. Antigrav
 read, and checks that one queued notice or reminder brings it back. The result says whether a reminder was seen. `check:rooms` connects agents of a stand-in provider, without a model or a login, and
 searches the process list, the logs and every file for the links. It also moves a connection, from an open and from an
 archived agent, and searches for the credentials. `check:requests` opens the page "Room requests" in the web app of the
-daemon, closes and reopens rows there, and with `PREVIOUS_PLUGIN` goes back to an older plugin folder and forward again.
+daemon, closes and reopens rows there, checks that the chosen room stays, and with `PREVIOUS_PLUGIN` goes back to an older plugin folder and forward again.
 `check:wakes` counts the wakes of a busy
 agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
 of the daemon. `check:release` builds a release bundle, installs it as `INSTALL.md` says, rolls it back and installs it

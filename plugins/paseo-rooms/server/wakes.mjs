@@ -1,5 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import {
+  cutPromptNoticeText,
+  CutPromptTracker,
+  DEFAULT_CUT_PROMPT_GAP_MS,
+  DEFAULT_CUT_PROMPT_STANDALONE_TIMEOUT_MS,
+  DEFAULT_CUT_PROMPT_TIMEOUT_MS,
+  DEFAULT_CUT_PROMPT_WAIT_MS,
+  MAX_STANDALONE_TIMELINE_ATTEMPTS,
+  withCutPromptNotice,
+} from './cut-prompt.mjs';
 import { codeOf } from './failure.mjs';
+import { authorName } from './marks.mjs';
+import { SEAT_DISCONNECTING } from './storage.mjs';
 
 /** The reason saved with a seat that is paused because Paseo archived its agent. */
 export const AGENT_ARCHIVED = 'agent_archived';
@@ -56,7 +68,7 @@ export function wakeText(roomName, news, older = []) {
   const of = (items, kind) => items.filter(item => item.kind === kind).length;
   const list = (items, word) => {
     const what = [['message', 'message'], ['attachment', 'file'], ['command', 'command result']].filter(([kind]) => of(items, kind) > 0).map(([kind, one]) => count(of(items, kind), word + one));
-    const names = [...new Set(items.filter(item => item.author?.name).map(item => quoted(item.author.name)))];
+    const names = [...new Set(items.map(item => authorName(item.author)).filter(Boolean).map(quoted))];
     return what.join(', ') + (names.length === 0 ? '' : ` from ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}`);
   };
   const all = [...news, ...older], room = `in the room ${quoted(roomName)}.`;
@@ -106,20 +118,28 @@ export class Wakes {
   /** The CLI works for one seat at a time. Its first wake usually brings the API for the others. */
   #cliTurn = Promise.resolve();
   #ticks = 0;
+  #cutPrompts = null;
 
   /**
    * @param cli the Paseo CLI, or null if there is none. Then nothing is sent before the first hook.
    * @param handover tells which messages the agent was given without proof that it has them.
    * @param checkTools refuses a wake when the launcher cannot provide tools, even to a closed agent.
    * @param awaitsTools tells whether an open agent still has to be reopened for its room tools.
+   * @param giveTools tries reopening a waiting agent through the usual checks when a message waits for it.
    * @param recoverTools reopens a session left without tools by an orphan send when safe.
    * @param settleMs pause before a wake, so that events that arrive together are counted together.
    * @param retryMs first and longest pause after a failure.
    * @param lookEvery after how many ticks every agent is looked up, also if nothing happens.
    * @param absentMs how long the CLI must not find an agent before that agent counts as deleted.
+   * @param cutPromptTimeoutMs max wait for reading Paseo's timeline before a wake or reminder.
+   * @param cutPromptStandaloneTimeoutMs max wait for reading Paseo's timeline for a standalone cut-prompt notice.
+   * @param cutPromptGapMs max monotonic gap between a canceled wake turn and the failed prompt turn.
+   * @param cutPromptWaitMs hard bound on retrying a standalone cut-prompt notice while transiently blocked.
+   * @param cutPromptNow monotonic clock for cut-prompt timing checks.
    */
-  constructor({ bindings, handover, cli = null, checkTools, awaitsTools = () => false, recoverTools, log = () => {}, settleMs = 150, retryMs = [2000, 60000], lookEvery = 5, absentMs = 60000 }) {
-    Object.assign(this, { bindings, handover, cli, checkTools, awaitsTools, recoverTools, log, settleMs, retryMs, lookEvery, absentMs });
+  constructor({ bindings, handover, cli = null, checkTools, awaitsTools = () => false, giveTools, recoverTools, log = () => {}, settleMs = 150, retryMs = [2000, 60000], lookEvery = 5, absentMs = 60000, cutPromptTimeoutMs = DEFAULT_CUT_PROMPT_TIMEOUT_MS, cutPromptStandaloneTimeoutMs = DEFAULT_CUT_PROMPT_STANDALONE_TIMEOUT_MS, cutPromptGapMs = DEFAULT_CUT_PROMPT_GAP_MS, cutPromptWaitMs = DEFAULT_CUT_PROMPT_WAIT_MS, cutPromptNow = () => performance.now() }) {
+    Object.assign(this, { bindings, handover, cli, checkTools, awaitsTools, giveTools, recoverTools, log, settleMs, retryMs, lookEvery, absentMs, cutPromptTimeoutMs, cutPromptStandaloneTimeoutMs });
+    this.#cutPrompts = new CutPromptTracker({ maxGapMs: cutPromptGapMs, maxWaitMs: cutPromptWaitMs, now: cutPromptNow });
   }
 
   /** Paseo gives its API to hooks only. With the first one, every seat is checked. */
@@ -134,8 +154,13 @@ export class Wakes {
   /** The seats are about to open. */
   start(seats) {
     this.#seats = seats;
-    for (const { agentId, connection } of this.bindings.list()) if (connection.state === 'active') seats.open(agentId, connection.connection_id);
     for (const { agentId, connection } of this.bindings.list()) {
+      if (connection.wake?.id) this.#cutPrompts.recordWake(agentId, connection.wake.id);
+      if (connection.cleared?.id) this.#cutPrompts.recordWake(agentId, connection.cleared.id);
+      if (connection.state === 'active') seats.open(agentId, connection.connection_id);
+    }
+    for (const { agentId, connection } of this.bindings.list()) {
+      if (connection.reason === SEAT_DISCONNECTING) continue;
       try { this.handover.number(agentId, connection.connection_id, Math.max(1, connection.announced_seq)); } catch { /* `problems` reports why. */ }
     }
     // Turns may have ended while no plugin ran. An open seat knows what is unread.
@@ -151,6 +176,7 @@ export class Wakes {
   async stop() {
     this.#stopping = true;
     for (const state of this.#states.values()) clearTimeout(state.timer);
+    this.#cutPrompts.stop();
     this.cli?.stop();
     await Promise.allSettled(this.#running);
   }
@@ -184,14 +210,22 @@ export class Wakes {
     void this.#seat(state)?.ready.then(() => this.#plan(state));
   }
 
+  /** A turn of the agent started, so any earlier failed turn is no longer the last turn. */
+  turnStarted(agentId, turnId) {
+    this.#cutPrompts.turnStarted(agentId, turnId);
+  }
+
   /** A turn of the agent ended, so a wake that is no longer in the queue has had its turn. */
-  turnEnded(agentId) {
+  turnEnded(agentId, turnId, outcome) {
+    for (const id of this.#savedWakeIds(agentId)) this.#cutPrompts.recordWake(agentId, id);
+    const pending = this.#cutPrompts.turnEnded(agentId, turnId, outcome);
     for (const state of this.#of(agentId)) {
       // A send still awaiting acceptance may start the next turn. This end is not its end.
       const wake = this.#connection(state).wake;
       state.turnEnded = { wakeId: wake?.text === null ? wake.id : null };
       this.#plan(state);
     }
+    if (pending) this.#planCutPrompt(agentId);
   }
 
   /** The agent has read messages or files. If nothing is left, a wake that still waits is not needed. */
@@ -228,10 +262,16 @@ export class Wakes {
     this.#plan(state);
   }
 
-  /** The connection was removed. The agent could do nothing with a wake that still waits. */
+  /** The connection was removed or marked as disconnecting. The agent could do nothing with a wake that still waits. */
   disconnected(agentId, connection) {
-    if (this.#stopping || !connection.wake) return;
-    this.#takeBack(this.#state(agentId, connection.connection_id), connection.wake.id);
+    const state = this.#states.get(`${agentId}/${connection.connection_id}`);
+    if (state) this.#rest(state);
+    if (!this.#stopping && this.#cutPrompts.pending(agentId) && !this.#cutPrompts.hasFallbackTimer(agentId)) this.#maybeSendCutPrompt(agentId);
+    if (this.#stopping || !connection.wake) {
+      if (state && !state.running) this.#states.delete(state.key);
+      return;
+    }
+    this.#takeBack(state ?? this.#state(agentId, connection.connection_id), connection.wake.id);
   }
 
   /**
@@ -239,11 +279,12 @@ export class Wakes {
    * would unarchive it. Archiving also cleared its queue, so what only a queued wake told is announced again later.
    * What has had its reminder has had it.
    */
-  archived(agentId) { this.#pause(agentId, AGENT_ARCHIVED, 'stops polling, because its agent is archived'); }
+  archived(agentId) { this.#cutPrompts.dropAgent(agentId); this.#pause(agentId, AGENT_ARCHIVED, 'stops polling, because its agent is archived'); }
 
   #pause(agentId, reason, text) {
     // The saved state belongs to the next process now. It finds an archived agent at its first hook.
     if (this.#stopping) return;
+    if (UNTIL_OPENED.includes(reason)) this.#cutPrompts.dropAgent(agentId);
     for (const connection of this.bindings.connections(agentId)) {
       if (connection.state !== 'active') continue;
       const { connection_id } = connection, state = this.#state(agentId, connection_id);
@@ -253,6 +294,7 @@ export class Wakes {
       this.#report(state, text);
       this.#seats?.close(agentId, connection_id).catch(error => this.#report(state, 'could not release its lease', error));
     }
+    if (!UNTIL_OPENED.includes(reason) && this.#cutPrompts.pending(agentId) && !this.#cutPrompts.hasFallbackTimer(agentId)) this.#maybeSendCutPrompt(agentId);
   }
 
   /** Ends what runs or waits for a seat that no longer polls. */
@@ -274,12 +316,15 @@ export class Wakes {
     const was = connection.state === 'paused' ? connection.reason ?? 'paused' : undefined;
     this.bindings.update(agentId, connectionId, { ...pausedFor(SEAT_MOVING, connection), move: { ...move, ...(was && { was }) } }, wake?.id);
     this.#rest(state);
+    if (!this.#stopping && this.#cutPrompts.pending(agentId) && !this.#cutPrompts.hasFallbackTimer(agentId)) this.#maybeSendCutPrompt(agentId);
     if (wake) this.#takeBack(state, wake.id);
   }
 
   /** The move was given up. The agent goes on where it was. Throws if this cannot be saved. */
   staying(agentId, connectionId) {
-    const state = this.#state(agentId, connectionId), { move: { was } } = this.#connection(state);
+    const state = this.#state(agentId, connectionId), connection = this.#connection(state);
+    if (!connection || connection.reason === SEAT_DISCONNECTING) return;
+    const { move: { was } } = connection;
     this.bindings.update(agentId, connectionId, { state: was ? 'paused' : 'active', reason: was, move: undefined });
     if (!was) this.#resume(state);
   }
@@ -288,7 +333,8 @@ export class Wakes {
   moved(from, to, connectionId) {
     const old = this.#state(from, connectionId);
     if (!old.running) this.#states.delete(old.key);
-    if (!this.#stopping) this.#resume(this.#state(to, connectionId));
+    const next = this.#state(to, connectionId), connection = this.#connection(next);
+    if (!this.#stopping && connection && connection.reason !== SEAT_DISCONNECTING) this.#resume(next);
   }
 
   /** Opens the seat and looks at its agent: it may be archived, and may have something to read. */
@@ -303,6 +349,7 @@ export class Wakes {
   opened(agentId) {
     if (this.#stopping) return;
     for (const { connection_id, state: saved, reason, move } of this.bindings.connections(agentId)) {
+      if (reason === SEAT_DISCONNECTING) continue;
       const state = this.#state(agentId, connection_id);
       // If the move is given up, the seat must not go back into a pause that would have ended now.
       if (UNTIL_OPENED.includes(move?.was)) {
@@ -369,7 +416,7 @@ export class Wakes {
     }
     return this.#states.get(key);
   }
-  #of(agentId) { return this.bindings.connections(agentId).map(connection => this.#state(agentId, connection.connection_id)); }
+  #of(agentId) { return this.bindings.connections(agentId).filter(connection => connection.reason !== SEAT_DISCONNECTING).map(connection => this.#state(agentId, connection.connection_id)); }
   #seat(state) { return this.#seats?.list().find(seat => seat.agentId === state.agentId && seat.connectionId === state.connectionId); }
   #connection(state) { return this.bindings.connections(state.agentId).find(connection => connection.connection_id === state.connectionId); }
   #save(state, change) { this.bindings.update(state.agentId, state.connectionId, change); }
@@ -379,6 +426,7 @@ export class Wakes {
   #checkAll() {
     if (!this.#seats) return;
     for (const { agentId, connection } of this.bindings.list()) {
+      if (connection.reason === SEAT_DISCONNECTING) continue;
       const state = this.#state(agentId, connection.connection_id);
       if (this.#paseo && connection.wake && connection.read_wake === connection.wake.id) {
         void this.#seat(state)?.ready.then(() => {
@@ -429,9 +477,10 @@ export class Wakes {
     if (!this.#stopping && await this.#identify(state)) retry = true;
     retry ||= state.recheck;
     state.running = false;
-    if (!this.#connection(state)) { this.#states.delete(state.key); return; }
+    if (!this.#connection(state)) { this.#states.delete(state.key); this.#maybeSendCutPrompt(state.agentId); return; }
     state.pause = retry ? Math.min(state.pause * 2 || this.retryMs[0], this.retryMs[1]) : 0;
     if (state.again) this.#plan(state); else if (retry) this.#plan(state, state.pause);
+    this.#maybeSendCutPrompt(state.agentId);
   }
 
   /** @returns why the seat must be looked at again later, for example events that cannot be read now. */
@@ -500,8 +549,18 @@ export class Wakes {
       this.#save(state, { reopen_for: undefined });
       connection = this.#connection(state);
     }
-    // A wake would start a turn without room tools. `opened` or the end of a turn plans the next pass.
-    if (found.status !== 'closed' && this.awaitsTools(agentId) && !connection.reopen_for) return;
+    // A wake would start a turn without room tools. If something waits for this agent, try reopening through
+    // the usual checks and retry with `retryMs` while the agent is still busy or running background work.
+    if (found.status !== 'closed' && this.awaitsTools(agentId) && !connection.reopen_for) {
+      const held = waiting.length > 0 || remains || Boolean(connection.wake?.text);
+      if (!held) return;
+      if (!viaCli && this.giveTools) {
+        await this.giveTools(agentId);
+        if (outdated()) return;
+        if (!this.awaitsTools(agentId)) { state.again = true; return; }
+      }
+      return { code: 'awaiting_room_tools' };
+    }
 
     if (connection.cleared) {
       let arrived, isKnown = true;
@@ -693,18 +752,32 @@ export class Wakes {
         if (item.seq <= (connection.failed_seq ?? 0)) map.set(item.seq, 'reminded'); else map.delete(item.seq);
       }
     });
+    let cutFailedTurnId = null;
+    if (!viaCli) {
+      cutFailedTurnId = await this.#checkCutPromptForNotice(agentId, agent, due.length > 0);
+      if (outdated()) return;
+    }
+    const claimedCutPrompt = cutFailedTurnId ? this.#cutPrompts.claim(agentId, cutFailedTurnId) : null;
+    const baseText = wakeText(connection.room_name, news, due);
     const wake = {
-      id: again ?? randomUUID(), text: wakeText(connection.room_name, news, due), from, reminded_from,
+      id: again ?? randomUUID(), text: claimedCutPrompt ? withCutPromptNotice(baseText) : baseText, from, reminded_from,
       ...(reminder && { reminder }),
       ...(delayedAnnounced.length > 0 && { delayed_announced: delayedAnnounced }),
       ...(delayedReminded.length > 0 && { delayed_reminded: delayedReminded }),
     };
     state.unsent = null;
-    this.#save(state, {
-      ...(reminder ? {} : { announced_seq: nextAnnounced }), ...(due.length > 0 ? { reminded_seq: nextReminded } : {}),
-      delayed, wake, wakes: (connection.wakes ?? 0) + 1,
-    });
-    await this.#send(state, agent, wake, { viaCli, left, outdated });
+    try {
+      this.#save(state, {
+        ...(reminder ? {} : { announced_seq: nextAnnounced }), ...(due.length > 0 ? { reminded_seq: nextReminded } : {}),
+        delayed, wake, wakes: (connection.wakes ?? 0) + 1,
+      });
+    } catch (error) {
+      if (claimedCutPrompt) this.#cutPrompts.unclaim(agentId, claimedCutPrompt);
+      throw error;
+    }
+    const sent = await this.#send(state, agent, wake, { viaCli, left, outdated });
+    if (!sent && claimedCutPrompt) this.#cutPrompts.unclaim(agentId, claimedCutPrompt);
+    else if (sent && !claimedCutPrompt) this.#cutPrompts.clearPending(agentId);
     if (again) state.recheck = state.missed = true;
     if (unreadable && reminder) return unreadable;
   }
@@ -845,8 +918,9 @@ export class Wakes {
    * @param outdated tells the same of the whole pass. Nothing may wait between this check and the send.
    */
   async #send(state, agent, wake, { viaCli, left, outdated }) {
-    if (outdated()) return;
+    if (outdated()) return false;
     const { id } = wake, text = viaCli ? marked(wake.text, id) : wake.text;
+    this.#cutPrompts.recordWake(state.agentId, id);
     if (viaCli) this.#save(state, { wake: { ...wake, text, cli: Date.now() } });
     try { await agent.send(text, { messageId: id, activeTurnBehavior: 'queue' }); }
     catch (error) {
@@ -859,11 +933,12 @@ export class Wakes {
     if (left()) {
       // Disconnected or moving meanwhile. If the plugin stops, the next process finds out whether it arrived.
       const connection = this.#connection(state);
-      if (!this.#stopping && (!connection || connection.move?.to)) this.#takeBack(state, id);
-      return;
+      if (!this.#stopping && (!connection || connection.move?.to || connection.reason === SEAT_DISCONNECTING)) this.#takeBack(state, id);
+      return true;
     }
     this.#save(state, { wake: accepted(wake) });
     this.log(`agent=${state.agentId} was sent a wake id=${id}${viaCli ? ' by the Paseo CLI' : ''}`);
+    return true;
   }
 
   /** Withdraws the wake of a removed connection, at the first hook if that has not come yet. */
@@ -886,5 +961,103 @@ export class Wakes {
     }
     if (withdrawn) this.log(`agent=${state.agentId} no longer needs the wake id=${id}`);
     return withdrawn;
+  }
+
+  #savedWakeIds(agentId) {
+    const ids = [];
+    for (const connection of this.bindings.connections(agentId)) {
+      if (connection.wake?.id) ids.push(connection.wake.id);
+      if (connection.cleared?.id) ids.push(connection.cleared.id);
+    }
+    return ids;
+  }
+
+  #hasActiveLook(agentId) {
+    for (const state of this.#states.values()) {
+      if (state.agentId !== agentId) continue;
+      if (state.running) return true;
+      if (state.timer && !state.retrying) return true;
+    }
+    return false;
+  }
+
+  #planCutPrompt(agentId) {
+    if (this.#stopping) return;
+    this.#cutPrompts.scheduleFallback(agentId, this.settleMs, () => this.#maybeSendCutPrompt(agentId));
+  }
+
+  async #checkCutPromptForNotice(agentId, agent, alreadyCheckedIdle) {
+    const pending = this.#cutPrompts.pending(agentId);
+    if (!pending) return null;
+    const verdict = await this.#cutPrompts.verify(agentId, agent, pending, this.#savedWakeIds(agentId), this.cutPromptTimeoutMs, {
+      checkIdle: !alreadyCheckedIdle,
+      checkQueue: !alreadyCheckedIdle,
+    });
+    if (verdict === 'dropped') {
+      this.#cutPrompts.dropAgent(agentId);
+      return null;
+    }
+    if (verdict === 'no_match') {
+      this.#cutPrompts.clearPending(agentId);
+      return null;
+    }
+    // Keep `pending` on transient `busy`, `queue_busy`, or `unavailable` so a later look can still verify if nothing is sent now.
+    if (verdict !== 'match') return null;
+    return pending.failedTurnId;
+  }
+
+  #scheduleCutPromptRetry(agentId, pending) {
+    if (this.#stopping || this.#cutPrompts.pending(agentId) !== pending) return;
+    const remaining = this.#cutPrompts.remainingWaitMs(pending);
+    if (remaining <= 0) {
+      this.#cutPrompts.clearPending(agentId);
+      return;
+    }
+    const nextPause = Math.min(pending.retryPause * 2 || this.retryMs[0], this.retryMs[1]);
+    pending.retryPause = nextPause;
+    this.#cutPrompts.scheduleFallback(agentId, Math.min(nextPause, remaining), () => this.#maybeSendCutPrompt(agentId));
+  }
+
+  #maybeSendCutPrompt(agentId) {
+    if (this.#stopping || !this.#paseo) return;
+    const pending = this.#cutPrompts.pending(agentId);
+    if (!pending || this.#cutPrompts.isSending(agentId)) return;
+    if (this.#hasActiveLook(agentId)) return;
+    if (this.#cutPrompts.hasNotified(agentId, pending.failedTurnId)) { this.#cutPrompts.clearPending(agentId); return; }
+    this.#cutPrompts.setSending(agentId, true);
+    const work = this.#sendCutPromptStandalone(agentId, pending)
+      .catch(error => this.log(`agent=${agentId} could not send cut-prompt notice code=${codeOf(error)}`))
+      .finally(() => {
+        this.#cutPrompts.setSending(agentId, false);
+        this.#running.delete(work);
+      });
+    this.#running.add(work);
+  }
+
+  async #sendCutPromptStandalone(agentId, pending) {
+    if (this.#stopping || !this.#paseo || this.#cutPrompts.pending(agentId) !== pending) return;
+    const agent = this.#paseo.agents.ref(agentId);
+    const verdict = await this.#cutPrompts.verify(agentId, agent, pending, this.#savedWakeIds(agentId), this.cutPromptStandaloneTimeoutMs, {
+      checkIdle: true,
+      checkQueue: true,
+    });
+    if (this.#stopping || this.#cutPrompts.pending(agentId) !== pending) return;
+    if (verdict === 'dropped') { this.#cutPrompts.dropAgent(agentId); return; }
+    if (verdict === 'busy' || verdict === 'queue_busy') { this.#scheduleCutPromptRetry(agentId, pending); return; }
+    if (verdict === 'unavailable') {
+      pending.timelineFailures = (pending.timelineFailures ?? 0) + 1;
+      if (pending.timelineFailures >= MAX_STANDALONE_TIMELINE_ATTEMPTS) {
+        this.#cutPrompts.clearPending(agentId);
+        this.log(`agent=${agentId} could not verify cut-prompt timeline, giving up`);
+        return;
+      }
+      this.#scheduleCutPromptRetry(agentId, pending);
+      return;
+    }
+    if (verdict !== 'match') { this.#cutPrompts.clearPending(agentId); return; }
+    if (!this.#cutPrompts.claim(agentId, pending.failedTurnId)) return;
+    const id = randomUUID();
+    await agent.send(cutPromptNoticeText(), { messageId: id, activeTurnBehavior: 'queue' });
+    this.log(`agent=${agentId} was sent a cut-prompt notice id=${id}`);
   }
 }

@@ -33,9 +33,13 @@ export class ThrowawayDaemon {
 
   /** Starts the room on localhost and writes the daemon's settings. @param settings more of them. */
   async prepare(room, settings = {}) {
-    const { work, env, home } = this;
+    const { work, env, home, root } = this;
     mkdirSync(home, { mode: 0o700 });
     mkdirSync(env.HOME, { mode: 0o700 });
+    // Start untied like an upgraded 0.5.0 so scripts never write to ~/.8hats-packages of this account.
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const bindingsFile = path.join(root, 'bindings.json');
+    if (!existsSync(bindingsFile)) writeFileSync(bindingsFile, '{"version":1,"agents":{}}\n', { mode: 0o600 });
     execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=localhost',
       '-addext', 'subjectAltName=DNS:localhost', '-keyout', path.join(work, 'key.pem'), '-out', env.NODE_EXTRA_CA_CERTS], { stdio: 'ignore' });
     await room.listen({ key: readFileSync(path.join(work, 'key.pem')), cert: readFileSync(env.NODE_EXTRA_CA_CERTS) });

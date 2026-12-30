@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { bind, desktop, indexFile, writeRecord } from '../test-support/cabinet-records.mjs';
+import { createProtect } from '../server/protect.mjs';
+import { bind, desktop, listFile, writeList, writeRecord } from '../test-support/cabinet-records.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
-import { allPoll, shimSettings, start } from '../test-support/plugin.mjs';
+import { allPoll, fakePaseoBase, shimSettings, start } from '../test-support/plugin.mjs';
 import { loseAnswer, ShimClient } from '../test-support/shim.mjs';
 import { saveSeat, scratch, stopBeforeRemoval } from '../test-support/storage.mjs';
 
@@ -19,7 +19,7 @@ function fixture(t, legacy = false) {
   const room = new FakeRoom({ origin: 'https://app.agentscoworking.com' });
   const env = { PASEO_HOME: a.daemon_home, AC_COWORK_SHARE_DIR: legacy ? undefined : a.share_folder, PASEO_ROOMS_HOME: root };
   const launch = () => start(t, root, room, { cabinet: true, cabinetHome: home, autoBind: false, env });
-  const index = (...rows) => writeRecord(indexFile(home), { version: 1, daemons: rows });
+  const index = (...rows) => writeList(home, ...rows);
   return { root, home, a, b, env, room, launch, index };
 }
 
@@ -31,40 +31,65 @@ function assertNamed({ code, message }, name) {
   assert.doesNotMatch(message, /activate/);
 }
 
-test('activation checks all retained shares and stores in both directions before binding', async t => {
+test('rooms protect checks all retained shares and stores in both directions before tying', async t => {
   const { root, home, a, b, env, index } = fixture(t);
-  const preload = home + '/home.cjs';
-  fs.writeFileSync(preload, `
-const os = require('node:os'), account = os.userInfo();
-os.userInfo = () => ({ ...account, homedir: process.env.HOME });
-require('node:module').syncBuiltinESMExports();`);
-  const run = change => spawnSync(process.execPath, ['--require', preload, fileURLToPath(new URL('../server/check-activation.mjs', import.meta.url))],
-    { env: { ...env, HOME: home, ...change }, encoding: 'utf8' });
+  const paseo = fakePaseoBase(t);
+  const check = (change = {}) => createProtect({
+    root,
+    env: { ...env, ...change },
+    cabinetHome: home,
+    bindings: { list: () => [] },
+    initialState: 'untied',
+    programOptions: { entry: paseo.entry, execPath: paseo.execPath, electron: false },
+  }).check();
+  const proposedOf = res => ({
+    version: 1,
+    daemon_home: res.report.paseo_home,
+    server_id: res.report.server_id,
+    storage: res.report.storage,
+    share_folder: res.report.share_folder,
+  });
   index(b);
-  const ok = run();
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.deepEqual(JSON.parse(ok.stdout), a);
-  assert.deepEqual(run(Object.fromEntries(folderSettings.map(name => [name, env[name] + '/']))).stdout, ok.stdout);
-  for (const name of folderSettings) assertNamed(JSON.parse(run({ [name]: 'send' }).stderr), name);
-  const { checkActivation } = await import('../server/daemon-storage.mjs');
-  assert.deepEqual(checkActivation(root, env, home), a);
+  const ok = await check();
+  assert.equal(ok.state, 'ready', ok.message);
+  assert.deepEqual(proposedOf(ok), a);
+  const slashed = await check(Object.fromEntries(folderSettings.map(name => [name, env[name] + '/'])));
+  assert.equal(slashed.state, 'ready', slashed.message);
+  assert.deepEqual(proposedOf(slashed), a);
+  for (const name of folderSettings) {
+    const bad = await check({ [name]: 'send' });
+    assert.equal(bad.state, 'refused');
+    assertNamed(bad, name);
+  }
   assert.equal(fs.existsSync(root), false);
   for (const storage of [a.share_folder, a.share_folder + '/kept', home]) {
     index(b, { ...b, storage, state: 'kept' });
-    assert.throws(() => checkActivation(root, env, home), { code: 'share_folder_refused' });
+    const refused = await check();
+    assert.equal(refused.state, 'refused');
+    assert.equal(refused.code, 'share_folder_refused');
   }
-  const refused = run();
-  assert.equal(refused.status, 1);
-  assert.equal(JSON.parse(refused.stderr).code, 'share_folder_refused');
   index({ ...b, share_folder: root + '/incoming' });
-  assert.throws(() => checkActivation(root, env, home), { code: 'share_folder_refused' });
+  const incomingRefused = await check();
+  assert.equal(incomingRefused.state, 'refused');
+  assert.equal(incomingRefused.code, 'share_folder_refused');
   index({ ...b, server_id: a.server_id });
-  assert.throws(() => checkActivation(root, env, home), { code: 'storage_owner_mismatch' });
+  const ownerRefused = await check();
+  assert.equal(ownerRefused.state, 'refused');
+  assert.equal(ownerRefused.code, 'storage_owner_mismatch');
+  assert.equal(fs.existsSync(root), false);
+  const changed = { ...a, share_folder: home + '/new-share' };
+  index(b);
+  const changedReady = await check({ AC_COWORK_SHARE_DIR: changed.share_folder });
+  assert.equal(changedReady.state, 'ready', changedReady.message);
+  assert.deepEqual(proposedOf(changedReady), changed);
   assert.equal(fs.existsSync(root), false);
   bind(home, a, b);
-  assert.throws(() => checkActivation(root, { ...env, PASEO_HOME: b.daemon_home }, home), { code: 'storage_owner_mismatch' });
-  const changed = { ...a, share_folder: home + '/new-share' };
-  assert.deepEqual(checkActivation(root, { ...env, AC_COWORK_SHARE_DIR: changed.share_folder }, home), changed);
+  const wrongHome = await check({ PASEO_HOME: b.daemon_home });
+  assert.equal(wrongHome.state, 'wrong_tie');
+  assert.equal(wrongHome.code, 'storage_owner_mismatch');
+  const wrongShare = await check({ AC_COWORK_SHARE_DIR: changed.share_folder });
+  assert.equal(wrongShare.state, 'wrong_tie');
+  assert.equal(wrongShare.code, 'storage_owner_mismatch');
   assert.deepEqual(JSON.parse(fs.readFileSync(root + '/daemon.json')), a);
 });
 
@@ -137,13 +162,15 @@ test('a running agent rechecks the index and its own share before reading any fi
   writeRecord(grant, { ...original, share: { folder: b.storage, chosen: true } });
   assert.equal((await send(settings, file, home)).error?.code, 'share_folder_refused');
   writeRecord(grant, original);
-  fs.writeFileSync(indexFile(home), '{');
+  fs.writeFileSync(listFile(home, a.storage), '{');
   const damaged = await send(settings, file, home);
-  fs.unlinkSync(indexFile(home));
+  fs.unlinkSync(listFile(home, a.storage));
   const missing = await shim.call('ac_send_file', { path: file }, {});
   for (const { error } of [damaged, missing]) {
     assert.equal(error?.code, 'unsafe_daemon_record');
-    assert.match(error.message, /paseo-rooms\.py activate/);
+    assert.match(error.message, /paseo plugin reload paseo-rooms/);
+    assert.match(error.message, /rooms protect/);
+    assert.doesNotMatch(error.message, /paseo-rooms\.py/);
     assert.match(error.message, /Nothing was sent/);
     assert.doesNotMatch(error.message, /AC_COWORK_SHARE_DIR/);
   }
@@ -229,7 +256,7 @@ test('a start deletes the shims of earlier versions and nothing else', async t =
   fs.mkdirSync(path.join(runtime, name('c')));
   const connector = fs.readdirSync(runtime).find(item => item.startsWith('cowork-mcp-'));
   const { args: [shim] } = await shimSettings(launch(), 'agent-a');
-  assert.deepEqual(fs.readdirSync(runtime).sort(), [...others, name('b'), name('c'), connector, path.basename(shim), 'rooms.mjs', 'owner.json'].sort());
+  assert.deepEqual(fs.readdirSync(runtime).sort(), [...others, name('b'), name('c'), connector, path.basename(shim), 'rooms.mjs', 'owner.json', 'worker.json'].sort());
   assert.equal(fs.readFileSync(outside, 'utf8'), 'old');
 });
 
@@ -298,14 +325,19 @@ test('a registered default share folder does not hide a changed setting, a link 
   assert.throws(launch, refused);
 });
 
-test('activation goes on choosing between the default share folders as they are now', async t => {
-  const { root, home, a, env } = fixture(t, true), { checkActivation } = await import('../server/daemon-storage.mjs');
+test('rooms protect goes on choosing between the default share folders as they are now', async t => {
+  const { root, home, a, env } = fixture(t, true);
+  const paseo = fakePaseoBase(t);
   fs.mkdirSync(a.share_folder);
-  bind(home, a);
-  assert.deepEqual(checkActivation(root, env, home), a);
+  const check = () => createProtect({ root, env, cabinetHome: home, bindings: { list: () => [] }, initialState: 'untied', programOptions: { entry: paseo.entry, execPath: paseo.execPath, electron: false } }).check();
+  const first = await check();
+  assert.equal(first.state, 'ready', first.message);
+  assert.equal(first.report.share_folder, a.share_folder);
   const current = home + '/.local/share/au-cowork-share';
   fs.mkdirSync(current, { recursive: true });
-  assert.deepEqual(checkActivation(root, env, home), { ...a, share_folder: current });
+  const second = await check();
+  assert.equal(second.state, 'ready', second.message);
+  assert.equal(second.report.share_folder, current);
 });
 
 test('another spelling of a folder setting is the same folder, and a relative or empty one is named', async t => {
