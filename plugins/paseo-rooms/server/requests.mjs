@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { codeOf, failure } from './failure.mjs';
+import { codeOf, failure, problemOf } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
 import { isJoin } from './history.mjs';
 import { authorName, isFromAnother } from './marks.mjs';
@@ -47,7 +47,7 @@ const listOf = (description, properties, required) => ({ type: 'array', maxItems
 const ANSWERS = listOf('Requests that a message answered in full.', {
   message: words('The wire id of the message with the request.'),
   part: { type: 'integer', minimum: 1, maximum: MAX_REQUESTS, description: 'Which request of that message, counted from 1.' },
-  reply: words('The wire id of the message that answered it.'),
+  reply: words('The wire id of the message that answered it. The id of a file does not count: give that of the message that went with the file.'),
 }, ['message', 'part', 'reply']);
 
 /** The agent's tool, beside those of the connector. */
@@ -74,8 +74,18 @@ export const RECORD_TOOL = {
   },
 };
 
+const REPLY_HINT = 'reply must be the wire id of a message that somebody wrote. A file cannot be the answer: give the id of the message that went with it. Without such a message, your person can close the row.';
+
+/** Some models write a list as text with JSON in it, seen in OpenCode. Text that holds a list counts as that list; anything else stays as it is. */
+function listFrom(value) {
+  if (typeof value !== 'string') return value;
+  try { const list = JSON.parse(value); return Array.isArray(list) ? list : value; } catch { return value; }
+}
+
 /** Refuses wrong arguments before the room is asked. */
-function checkRecord(args) {
+function checkRecord(given) {
+  const args = isObject(given) ? { ...given } : given;
+  if (isObject(args)) for (const name of ['requests', 'answers']) if (args[name] !== undefined) args[name] = listFrom(args[name]);
   const only = (value, names) => isObject(value) && Object.keys(value).every(name => names.includes(name)), { message, requests, line, answers } = args;
   if (!only(args, ['message', 'requests', 'line', 'answers']) || (requests === undefined && !answers?.length)) throw refuse('Pass message with requests, or answers, or both.');
   if ((requests === undefined) !== (message === undefined) || (message !== undefined && !isId(message))) throw refuse('message and requests belong together. message must be the wire id of a room message.');
@@ -204,7 +214,10 @@ export class Requests {
     if (!client?.row) throw failure('not_connected', 'This agent has no open room connection.');
     const ids = [...new Set([...(requests ? [id] : []), ...answers.flatMap(answer => [answer.message, answer.reply])])], messages = new Map();
     for (let index = 0; index < ids.length; index += AT_ONCE) {
-      for (const message of await Promise.all(ids.slice(index, index + AT_ONCE).map(item => this.#message(client, item)))) messages.set(message.id, message);
+      for (const message of await Promise.all(ids.slice(index, index + AT_ONCE).map(item => this.#message(client, item).catch(error => {
+        if (error.code !== 'no_such_message' || !answers.some(answer => answer.reply === item)) throw error;
+        throw failure('no_such_message', `${problemOf(error).message} ${REPLY_HINT} Nothing was recorded.`);
+      })))) messages.set(message.id, message);
     }
     const at = new Date().toISOString(), by = { kind: 'agent', id: agentId };
     return this.#change(connectionId, entries => {
@@ -424,8 +437,8 @@ export class Requests {
   async #message(client, id) {
     let message;
     try { message = await client.request(`/messages/${encodeURIComponent(id)}`); }
-    catch (error) { throw GONE.includes(error.code) ? failure('no_such_message', 'The room has no such message, or this agent may not read it.') : error; }
-    if (message?.id !== id) throw failure('no_such_message', 'The room has no such message.');
+    catch (error) { throw GONE.includes(error.code) ? failure('no_such_message', `The room has no message ${id}, or this agent may not read it.`) : error; }
+    if (message?.id !== id) throw failure('no_such_message', `The room has no message ${id}.`);
     // The list leaves both out, so nothing of them may be marked, and neither may answer a request.
     if (isFile(message) || isNotice(message)) throw failure('no_such_message', `${id} is a file or a notice of the room, not a message that somebody wrote.`);
     if (!isTime(message.at)) throw failure('invalid_central_response', 'The room answered with a message that has no time.');

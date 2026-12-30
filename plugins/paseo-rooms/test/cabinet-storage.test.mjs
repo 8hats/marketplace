@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createProtect } from '../server/protect.mjs';
 import { bind, bindingFile, desktop, listFile, writeList, writeRecord } from '../test-support/cabinet-records.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
-import { allPoll, configurePaseo, incidents, shimSettings, start } from '../test-support/plugin.mjs';
+import { allPoll, anyNode, configurePaseo, incidents, shimSettings, start } from '../test-support/plugin.mjs';
 import { saveSeat, scratch } from '../test-support/storage.mjs';
 
 const origin = 'https://app.agentscoworking.com';
@@ -120,6 +120,7 @@ test('a private binding also needs a readable matching entry in the account inde
 });
 
 test('a home folder behind a link is refused first, with the real path that the account entry needs', async t => {
+  anyNode(t);
   const { home, a, launch } = fixture(t);
   const linked = home + '/linked', below = home + '/accounts/owner';
   fs.mkdirSync(below, { recursive: true });

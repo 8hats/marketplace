@@ -67,6 +67,52 @@ export function isDark(colour) {
   return parts?.length === 3 ? 0.299 * parts[0] + 0.587 * parts[1] + 0.114 * parts[2] < 128 : false;
 }
 
+/** Sets the opening theme before styles or body are parsed, so dark mode never paints light first. */
+export function openingPage(html, dark) {
+  return `<script>document.documentElement.dataset.theme = "${dark ? 'dark' : 'light'}"</script>\n${html}`;
+}
+
+/** At most this many automatic reloads per opened page after Paseo drops the frame with a navigation error. */
+export const FRAME_RELOAD_LIMIT = 3;
+
+/** Shown in the app's own text after FRAME_RELOAD_LIMIT reloads in vain. */
+export const FRAME_GIVE_UP_MESSAGE = 'This page could not be opened. Close it and open Room requests again.';
+
+/**
+ * Decides what to do when HtmlFrame reports an error.
+ * Only `type === "navigation"` counts; every other error type changes nothing.
+ * Allows at most FRAME_RELOAD_LIMIT reloads for one opened page; after that it gives up and never reloads a fourth time.
+ */
+export function decideFrameError(errorType, reloadsSoFar) {
+  const type = typeof errorType === 'string' ? errorType : errorType?.type;
+  const count = Number.isInteger(reloadsSoFar) && reloadsSoFar > 0 ? reloadsSoFar : 0;
+  if (type !== 'navigation') return { action: 'nothing', reloads: count };
+  if (count < FRAME_RELOAD_LIMIT) return { action: 'reload', reloads: count + 1 };
+  return { action: 'give_up', reloads: count };
+}
+
+// Paseo's frame can be white for a moment before the page in it is drawn, so the screen lays a plain cover over it.
+/** How long the cover of one frame stays at most, in ms, when its page never says that it is drawn. */
+export const FRAME_COVER_MS = 3000;
+
+/** The page's second message. Its "ready" comes before the first drawing, so it cannot take the cover away. */
+export const isDrawn = message => message?.type === 'drawn';
+
+/**
+ * The newest frame, by its reload number, whose cover is gone (-1 before any), after the cover of `forReload` is taken away.
+ * A late word of an earlier frame therefore leaves the cover of the present one where it is.
+ */
+export const uncovered = (newest, forReload) => Math.max(newest, forReload);
+
+/** Whether the present frame has its cover. There is none beside the sentence shown on giving up. */
+export const isCovered = ({ reloads, givenUp }, newest) => !givenUp && newest < reloads;
+
+/** Starts the time of one cover. Returns what stops it, for a new frame and for leaving the screen. */
+export function coverTimer(timeUp) {
+  const timer = setTimeout(timeUp, FRAME_COVER_MS);
+  return () => clearTimeout(timer);
+}
+
 /** One message of the whole view can be too long for Paseo, so it goes in parts. */
 export function partsOf(view) {
   const text = JSON.stringify(view), total = Math.ceil(text.length / PART);

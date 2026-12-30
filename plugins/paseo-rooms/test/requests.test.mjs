@@ -281,6 +281,51 @@ test('what the agent may not record: nothing of it is saved', async t => {
   }
 });
 
+test('a list that a model wrote as text counts as that list, with the same limits', async t => {
+  const context = await open(t), { theirs, ours, record, row } = context, id = await theirs('Send it. Wait.'), reply = await ours('Done');
+  const send = { kind: 'request', line: 'Send', quote: 'Send it.' }, refused = async args => (await record(args)).error;
+  // Nothing but a list in the text counts, and a list in text is checked like any other.
+  for (const requests of ['', 'Send it.', '{}', 'null', '3', JSON.stringify(send), JSON.stringify(JSON.stringify([send])), JSON.stringify(Array(21).fill(send))]) {
+    const error = await refused({ message: id, requests });
+    assert.deepEqual([error.code, error.message], ['invalid_request', 'requests must be a list of at most 20.'], requests);
+  }
+  for (const requests of [[{ ...send, kind: 'order' }], [{ ...send, line: 'two\nlines' }], [{ ...send, more: 1 }], ['Send it.']]) assert.equal((await refused({ message: id, requests: JSON.stringify(requests) })).code, 'invalid_request');
+  assert.equal((await refused({ message: id, requests: JSON.stringify([{ ...send, quote: 'send it.' }]) })).code, 'quote_not_found');
+  assert.equal((await refused({ answers: '[]' })).message, 'Pass message with requests, or answers, or both.');
+  const done = { message: id, part: 1, reply };
+  for (const answers of ['{}', 'null', '3', JSON.stringify(done), JSON.stringify(JSON.stringify([done])), JSON.stringify(Array(21).fill(done))]) assert.equal((await refused({ answers })).message, 'answers must be a list of at most 20.', answers);
+  for (const change of [{ part: 0 }, { part: 21 }, { reply: 'no id' }, { more: 1 }]) assert.equal((await refused({ answers: JSON.stringify([{ ...done, ...change }]) })).code, 'invalid_request', JSON.stringify(change));
+  assert.deepEqual(readdirSync(path.join(context.root, 'requests')), []);
+  // As seen in OpenCode: both lists as text.
+  const answer = await record({ message: id, requests: JSON.stringify([send]), answers: '[]' });
+  assert.notEqual(answer.isError, true, JSON.stringify(answer));
+  assert.equal((await row(`${id}/1`)).state, 'open');
+  assert.notEqual((await record({ answers: JSON.stringify([{ message: id, part: 1, reply }]) })).isError, true);
+  assert.equal((await row(`${id}/1`)).answered.id, reply);
+  // What was recorded stays, a hold too, and an empty list in text goes with a line.
+  assert.equal((await refused({ message: id, requests: '[]' })).code, 'requests_stay');
+  const hold = await theirs('Merge nothing.'), later = await ours('All right'), thanks = await theirs('Thank you.');
+  assert.notEqual((await record({ message: hold, requests: JSON.stringify([{ kind: 'hold', line: 'No merge', quote: 'Merge nothing.' }]) })).isError, true);
+  assert.equal((await refused({ answers: JSON.stringify([{ message: hold, part: 1, reply: later }]) })).code, 'hold_stays');
+  assert.notEqual((await record({ message: thanks, requests: '[]', line: 'Only thanks' })).isError, true);
+});
+
+test('a refused reply names its id and says that a file cannot be the answer', async t => {
+  const context = await open(t), { theirs, ours, record, room, me } = context, id = await theirs('Is it done?'), told = await ours('Done');
+  const attachment = room.post('postMessage', 'x.txt', { senders: { author: me, attachment: { filename: 'x.txt' } } });
+  const notice = room.post('postMessage', 'Done?', { senders: { author: { id: 'system:room', kind: 'room' } } });
+  const missing = item => `The room has no message ${item}, or this agent may not read it.`, noText = item => `${item} is a file or a notice of the room, not a message that somebody wrote.`;
+  const hint = ' reply must be the wire id of a message that somebody wrote. A file cannot be the answer: give the id of the message that went with it. Without such a message, your person can close the row. Nothing was recorded.';
+  const refusal = async args => { const { code, message } = (await record(args)).error; return [code, message]; };
+  for (const [reply, reason] of [['id-of-a-file', missing], [attachment, noText], [notice, noText]]) {
+    assert.deepEqual(await refusal({ answers: [{ message: id, part: 1, reply }] }), ['no_such_message', reason(reply) + hint]);
+  }
+  // The other ids get their own name, not the advice about files.
+  assert.deepEqual(await refusal({ answers: [{ message: 'not-there', part: 1, reply: told }] }), ['no_such_message', missing('not-there')]);
+  assert.deepEqual(await refusal({ message: 'not-there', requests: [] }), ['no_such_message', missing('not-there')]);
+  assert.deepEqual(saved(context), {});
+});
+
 test('the marks belong to one room connection', async t => {
   const { theirs, rooms, root } = await open(t), id = await theirs('Hello');
   await rooms('close', a, `${id}/1`, '--by', 'Kim');

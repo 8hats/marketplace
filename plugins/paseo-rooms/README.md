@@ -39,8 +39,8 @@ After an update, a shim that is still open from before is refused (`outdated_shi
 its other calls go on. While the launcher is unsafe, the refusal is `launcher_unavailable` instead and names the repair
 that comes first. With guards on, a `send` or `save` command that an agent kept from before the update ends with Node's
 `Cannot find module` and does nothing. Look at `rooms status` first: while it names a problem of the launcher, repair
-that before anything else, because an agent opened meanwhile gets no room tools. Then open the agent again and use the
-command that its tools name.
+that before anything else, because an agent opened meanwhile gets no room tools. Then open the agent again and let it
+ask its tools for the command.
 This prevents mistakes, not a forged request.
 
 With guards on, the plugin uses only the Node executable running the plugin and the CLI of that Paseo installation.
@@ -66,7 +66,7 @@ system packages, or a version manager installed without Git. Only root or the cu
 may own the running installation and its parents. Guards refuse group write access even for a
 one-person group. On Linux the group bits can also grant write access through an ACL.
 A world-writable folder with the sticky bit, such as `/tmp`, is refused outright: `Public temporary folder. Choose a private location.`
-The error lists the affected paths together in one command, for example `/home/<user>/.local: Shared write access. To remove it run chmod g-w -- '/home/<user>/.local'.` (`go-w` when others can write, and `Ask the administrator to run` when the path is not yours).
+The error lists the affected paths together in one command, for example `/home/<user>/.local: Shared write access. To remove it run "chmod g-w -- '/home/<user>/.local'".` (`go-w` when others can write, and `Ask the administrator to run` when the path is not yours).
 Check whether others need write access before applying it, then reload the plugin (or run `rooms protect` again if guards were not on yet).
 A shared parent of the storage folder prevents startup. Rooms storage itself must stay private
 (mode 0700).
@@ -200,7 +200,7 @@ made and checked at each use too: if it is a link or open to others, only the li
 | `bindings.json` | Which agent holds which connection. No secrets. |
 | `daemon.json` | Tie record for a guarded Linux storage (real Paseo home, server ID, storage folder, share folder); paired with a list file in `~/.8hats-packages/paseo-rooms-records/ties/`. No secrets. |
 | `seats/<sha256 of agent id>/` | The connector's own store: credential, unread events, lease. |
-| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. When guards are on, the plugin then deletes the shims of other versions; when guards are off, it keeps them, so that commands which agents still have go on working. `owner.json` holds the command's token for the socket, a new one at each start. |
+| `runtime/` | The pinned connector, the shim and the `rooms` command, written and checked at each start. When guards are on, the plugin then deletes the shims of other versions; when guards are off, it puts the current program in their place, so that commands which agents still have go on working with the checks of now, or deletes one that it cannot replace. `owner.json` holds the command's token for the socket, a new one at each start. |
 | `runtime/worker.json` | Identity of the current plugin process (process id, start time, boot id, namespace, version and start timestamp), used to wait briefly for an ending worker, prevent two workers on one storage (`worker_still_running`, `worker_state_unconfirmed`, `worker_note_replaced`), and clear leftover leases after a crash; see "Start and stop". No secrets. |
 | `shims/<sha256 of agent id>/` | `grant.json`, the agent's token for the socket and its provider, and answers that did not arrive. |
 | `handover/<connection id>.json` | Ids and hashes of messages that the agent was given but may not have; see "Handover". No texts. |
@@ -346,14 +346,31 @@ Use `open_wire_id` alone to open one file.
 The list starts with the oldest files that the agent has not received, at most 100; for the newest ones call `ac_read` with
 `kind: "history"` and `order: "newest"`, and open a file by its id.
 
-The command is the shim itself. The agent finds it with the real paths in the descriptions of `ac_send_file` and
-`ac_files`, in the answer that refuses a `path`, and as `save_command` in the answers of `ac_files`. It prints one
-line of JSON with the size and the sha256, or with `error`, and then its exit code is 1.
+The command is the shim itself, and `grant.json` holds the key of one agent. So the agent gets the command, with the real
+paths, only in the answer to a call of its own:
 
-The instructions of the server also name the command, but Codex shows its model only their first 250 characters or so,
-and Codex and Claude Code show the description of a tool only when the model looks for it. So the instructions begin
-with where to look.
+- To send, it calls `ac_send_file` with `path`. Where the room tools may not open the file, that sends nothing, does not
+  ask the room, and the answer (`path_not_supported`) ends with the complete command to run once, in a
+  line of its own. On Codex this call sends.
+- To save, it takes `save_command` from an answer of `ac_files`, also one without files, or of `ac_read` with
+  `kind: "history"`, which has the ids of older files.
 
+The command prints one line of JSON with the size and the sha256, or with `error`, and then its exit code is 1.
+
+The instructions of the server and the descriptions of the tools say this, but hold no command and nothing else about one
+agent: Antigravity keeps these texts in one folder for all its chats, so a chat reads those of the chat that was opened
+last. Codex shows its model only about the first 250 characters of the instructions, and Codex and Claude Code show the
+description of a tool only when the model looks for it. So the instructions begin with where to look.
+
+- In the shell of another agent the command does nothing (`other_agent`): it compares the agent in `grant.json` with
+  `PASEO_AGENT_ID`, which Paseo sets for every agent that it starts, before it opens a file or asks the plugin. The
+  answer says how the agent gets its own command. A shell without `PASEO_AGENT_ID` skips the check: your own terminal,
+  or an agent whose program or older Paseo hides the variable. In a `tmux` that another agent started, the command of
+  that agent runs, and the agent's own is refused. This prevents mix-ups, not an agent that changes the variable.
+- After an update to 0.7.1, Paseo opens an agent again with the first message that finds it idle: no turn is
+  running, and neither it nor its helpers work in the background. Until then it keeps its old texts. An old command runs
+  the current program, so another agent's command is refused there too. If the old program cannot be replaced, it is
+  deleted, and its commands no longer run; with guards on, that is always so.
 - The command opens the file with the rights of the agent's shell, passes the bytes to the plugin and makes the
   same tool call as `ac_send_file` or `ac_files`. The plugin opens no path for an agent.
 - The shim has the checks of the connector 2.4.0, also inside the sandbox of Codex. A link counts as the file it leads
@@ -520,7 +537,7 @@ them is open that somebody sorted or marked. Older unsorted messages from the ot
   no text of the room can talk the agent into taking a request or a hold off the list. The agent can neither close nor
   reopen a row, nor sort a message that has a person's mark, nor call a hold answered.
 - Files and notices of the room are not listed. They get no mark, and neither counts as an answer: a request that a file
-  answers stays open until a person closes it.
+  answers stays open until a person closes it, or until the agent notes the message that went with the file.
 - `rooms close` and `rooms reopen` take the id of a row and the name of the person, which is not checked: any program
   of the same user can run them. The first person who closed a row stays the one who did. A row that a person reopened
   is open, also if the agent had recorded an answer to it. That answer is rejected for good, also when the row is closed
@@ -731,3 +748,7 @@ daemon, closes and reopens rows there, checks that the chosen room stays, and wi
 agent across restarts, checks an archived agent, and has closed agents woken through the CLI after a restart
 of the daemon. `check:release` builds a release bundle, installs it as `INSTALL.md` says, rolls it back and installs it
 again. All need `node` 22.18 or newer; those with a daemon also need `openssl`.
+
+The tests of the guards also need a Node that only root can change, such as `/usr/bin/node`, because the plugin refuses
+any other one while its guards are on. With a Node in your home folder, for example from `nvm`, these tests fail and say
+so. Run them with the Node of the system: `PATH=/usr/bin:$PATH npm test`.

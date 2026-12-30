@@ -5,6 +5,7 @@ import { userInfo } from 'node:os';
 import path from 'node:path';
 import { healthFile, ROOT_OVERRIDE } from '../server/incidents.mjs';
 import { createPlugin } from '../server/plugin.mjs';
+import { cabinetPrograms } from '../server/programs.mjs';
 import { bind, bindingFile } from './cabinet-records.mjs';
 import { FakeRoom } from './fake-room.mjs';
 import { commandSource, connectorSource, saveSeat, shimSource, scratch, stopBeforeRemoval, until } from './storage.mjs';
@@ -61,6 +62,23 @@ export function fakePaseoBase(t, baseDir) {
   return { entry, execPath: '/usr/bin/node', electron: false, cli, base };
 }
 
+/** Why the guards refuse the Node that runs these tests, or undefined. Looked up before a test hides or changes a file. */
+const nodeRefusal = (({ interpreter, reason }) => interpreter ? undefined : reason)(cabinetPrograms());
+
+const withAnyNode = new WeakSet();
+/** For a test of the guards whose result does not depend on the Node: it also runs with one that the guards refuse. */
+export const anyNode = t => { withAnyNode.add(t); };
+
+/**
+ * With its guards on, the plugin gives its own Node to other programs, and only a Node that nobody but root can change.
+ * Run by another one, such as a Node in the home folder, a test of the guards would fail later for a reason that names no Node.
+ */
+export function needAllowedNode(lines) {
+  if (!nodeRefusal || !lines.some(line => line.startsWith(`node_not_found: ${process.execPath}: `))) return;
+  throw new Error(`This test needs a Node that only root can change, such as /usr/bin/node. It runs with ${process.execPath}, which the plugin refuses while its guards are on. `
+    + `Run the tests again with such a Node, for example: PATH=/usr/bin:$PATH npm test. The plugin's reason: ${nodeRefusal}`);
+}
+
 /** Runs the plugin as Paseo does: call it, keep the cleanup function. */
 export function start(t, root, room, { cabinet, fresh = false, cabinetHome = path.dirname(root), autoBind = true, openMs, settleMs = 10, patienceMs, disconnectMs, callOptions, wakeOptions, moveOptions, workerOptions, tieOptions, programOptions, workingOptions, ...options } = {}) {
   const lines = [], events = [], exits = [], hooks = {}, calls = {};
@@ -92,6 +110,7 @@ export function start(t, root, room, { cabinet, fresh = false, cabinetHome = pat
   });
   const cleanup = contribute({ addHook: (name, handler) => { hooks[name] = handler; }, handle: ({ name }, handler) => { calls[name] = async input => JSON.parse((await handler(input)).json); } });
   stopBeforeRemoval(t, cleanup);
+  if (!withAnyNode.has(t)) needAllowedNode(lines);
   return { cleanup, lines, events, exits, hooks, calls };
 }
 

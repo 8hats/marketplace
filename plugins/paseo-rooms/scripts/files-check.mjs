@@ -1,5 +1,5 @@
 // Proves on a real, throwaway Paseo daemon that agents of different providers send and save the same 2 MiB
-// file by path, with the command that the plugin names to the model, that they send nothing from outside the share
+// file by path, with the command that an answer of the plugin gives the model, that the command of another agent is refused, that they send nothing from outside the share
 // folder, and that an agent in a sandbox sends nothing that it may not read and is told what to do instead. The provider programs are real, the model
 // is a stand-in on localhost (`test-support/fake-model.mjs`), so no login is used. Nothing may reach a real
 // model: it would get a shell here. So the programs have no way out but localhost. Usage:
@@ -8,7 +8,7 @@
 // does not read a `path`, and on macOS the programs could reach the logins in the owner's keychain.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -28,14 +28,21 @@ const statusOf = async id => JSON.parse(await paseo('ls', '--json', '--all')).fi
 
 const workspace = path.join(work, 'workspace'), secrets = path.join(work, 'secrets'), file = path.join(daemon.env.HOME, '.local', 'share', 'au-cowork-share', 'report 1.bin'), outside = path.join(workspace, 'outside.txt'), secret = path.join(secrets, 'secret.txt');
 const bytes = randomBytes(2 * 1024 * 1024);
+/** A file in the room from the start. Opening it gives each agent a command of its own. */
+const small = randomUUID();
+room.files.push({ id: small, agent: 'person', name: 'small.txt', mime: 'text/plain', bytes: Buffer.from('small') });
 
-/** The command as the provider passed it to the model, with these arguments. */
-const command = (words, ...args) => sent => {
-  const found = new RegExp(`('[^']+' '[^']+/shim-\\w+\\.mjs' '[^']+/grant\\.json' ${words.split(' ')[0]}) ${words.split(' ').slice(1).join(' ')}`).exec(sent);
-  assert.ok(found, `the model was told: ${words}`);
-  return { shell: [found[1], ...args.map(text => `'${text}'`)].join(' ') };
+/** The command of an agent for these arguments, from the last answer that the provider passed to the model. */
+const command = (action, ...args) => sent => {
+  const found = [...sent.matchAll(new RegExp(`'[^']+' '[^']+/shim-\\w+\\.mjs' '[^']+/grant\\.json' ${action} `, 'g'))].at(-1);
+  assert.ok(found, `an answer told the model how to ${action}`);
+  return { shell: found[0] + args.map(text => `'${text}'`).join(' ') };
 };
-const send = item => command('send FILE', item), save = (id, target) => command('save WIRE_ID NEW_FILE', id, target);
+/** The same, with the call whose answer holds the command. Codex would send the file with that call, so there the command is made from the other one. */
+const save = (id, target) => [{ tool: 'ac_files', args: { open_wire_id: small } }, command('save', id, target)];
+const send = (provider, item) => (provider === 'codex'
+  ? [{ tool: 'ac_files', args: { open_wire_id: small } }, sent => ({ shell: `${command('save')(sent).shell.replace(/ save $/, ' send ')}'${item}'` })]
+  : [{ tool: 'ac_send_file', args: { path: item } }, command('send', item)]);
 /** Claude and Codex give the model a room tool only after it looks for it. */
 const lookup = (provider, ...tools) => (provider === 'opencode' ? [] : tools.map(describe => ({ describe })));
 /** Plays steps in one turn of an agent and returns what the model got back. */
@@ -94,29 +101,38 @@ try {
   await until(async () => existsSync(path.join(root, 'runtime', 'rooms.mjs')) && (await pluginLog()).includes('started, saved seats: 0'), 'the plugin', 30000);
   step({ step: 'prepared', paseo: evidence.paseo, programs: evidence.programs, sha256: sha256(bytes) });
 
+  const ownCommands = new Map();
   for (const [provider, mode] of [['claude', 'bypassPermissions'], ['codex', 'full-access'], ['opencode', 'full-access']]) {
     const id = await connected(provider, mode), target = path.join(workspace, `saved-${provider}.bin`), before = room.files.length;
-    const sent = (await turn(id, [...lookup(provider, 'ac_send_file'), send(file)])).at(-1);
+    const [ask, run] = send(provider, file), kept = given => { ownCommands.set(id, run(given)); return ownCommands.get(id); };
+    const sent = (await turn(id, [...lookup(provider, 'ac_send_file', 'ac_files'), ask, kept])).at(-1);
     assert.equal(printed(sent).sha256, sha256(bytes), sent);
     assert.equal(room.files.length, before + 1);
     assert.equal(room.files.at(-1).agent, provider);
     assert.equal(sha256(room.files.at(-1).bytes), sha256(bytes));
-    const saved = (await turn(id, [...lookup(provider, 'ac_files'), save(room.files.at(-1).id, target)])).at(-1);
+    const saved = (await turn(id, [...lookup(provider, 'ac_files'), ...save(room.files.at(-1).id, target)])).at(-1);
     assert.equal(printed(saved).sha256, sha256(bytes), saved);
     assert.equal(sha256(readFileSync(target)), sha256(bytes));
-    const [refused] = await turn(id, [send(outside)]);
+    const refused = (await turn(id, send(provider, outside))).at(-1);
     assert.equal(printed(refused).error.code, 'file_outside_share_folder', refused);
     assert.equal(room.files.length, before + 1);
     step({ step: 'sent and saved by path', provider, mode, size: bytes.length, sameSha256: true, outside: 'refused' });
   }
+  const ids = [...ownCommands.keys()], stored = room.files.length;
+  for (const [index, id] of ids.entries()) {
+    const [refused] = await turn(id, [ownCommands.get(ids[(index + 1) % ids.length])]);
+    assert.equal(printed(refused).error.code, 'other_agent', refused);
+  }
+  assert.equal(room.files.length, stored);
+  step({ step: 'the command of another agent', agents: ids.length, answer: 'other_agent' });
 
   for (const [provider, mode] of [['claude-sandbox', 'bypassPermissions'], ['codex', 'auto']]) {
     const id = await connected(provider, mode), before = room.files.length, target = path.join(workspace, `not-saved-${provider}.bin`);
     // In this mode Codex asks its user before it calls a room tool. The answer is yes here.
     let over = false;
     const answering = provider === 'codex' && until(async () => over || JSON.parse(await paseo('permit', 'ls', '--json')).length > 0, 'the question of Codex', 60000).then(() => over || paseo('permit', 'allow', id, '--all'));
-    const playing = turn(id, [...lookup(provider, 'ac_files', 'ac_send_file'), send(file), save(room.files[0].id, target), { tool: 'ac_send_file', args: { path: file } }]).finally(() => { over = true; });
-    const [sent, saved, tool] = (await Promise.all([playing, answering]))[0].slice(-3);
+    const playing = turn(id, [...lookup(provider, 'ac_files', 'ac_send_file'), ...send(provider, file), ...save(small, target), { tool: 'ac_send_file', args: { path: file } }]).finally(() => { over = true; });
+    const [sent, , saved, tool] = (await Promise.all([playing, answering]))[0].slice(-4);
     for (const answer of [sent, saved]) assert.equal(printed(answer).error.code, 'sandbox_blocks_plugin', answer);
     assert.equal(existsSync(target), false);
     // Codex tells its sandbox to the room tools, so there the way that the refusal names works.
@@ -124,7 +140,7 @@ try {
     else assert.match(tool, /path_not_supported/);
     assert.equal(room.files.length, before + (provider === 'codex' ? 1 : 0));
     if (provider === 'claude-sandbox') {
-      const [forbidden] = await turn(id, [send(secret)]);
+      const forbidden = (await turn(id, send(provider, secret))).at(-1);
       assert.equal(printed(forbidden).error.code, 'file_not_readable', forbidden);
       assert.equal(room.files.length, before);
     }

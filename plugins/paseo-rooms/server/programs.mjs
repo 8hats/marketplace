@@ -36,7 +36,7 @@ function formatSharedWrite(shared) {
   const mode = shared.some(item => item.mode & 0o002) ? 'go-w' : 'g-w';
   const advice = shared.some(item => item.admin) ? 'Ask the administrator to run' : 'To remove it run';
   const paths = shared.map(item => quoted(item.file)).join(' ');
-  return failure('unsafe_runtime', shared[0].file + ': Shared write access. ' + advice + ' chmod ' + mode + ' -- ' + paths + '.');
+  return failure('unsafe_runtime', shared[0].file + ': Shared write access. ' + advice + ' "chmod ' + mode + ' -- ' + paths + '".');
 }
 
 function requireAbsolutePath(file) {

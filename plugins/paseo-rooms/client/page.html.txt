@@ -1384,5 +1384,8 @@
   });
   byId('collapse-all').addEventListener('click', function () { document.querySelectorAll('.msg-details').forEach(function (details) { details.open = false; }); });
   tell({ type: 'ready' });
+  // Nothing is drawn yet at that point. The second animation frame begins after the first drawing, and only then does
+  // the screen take away the cover that it keeps over the page.
+  requestAnimationFrame(function () { requestAnimationFrame(function () { tell({ type: 'drawn' }); }); });
 })();
 </script>

@@ -10,14 +10,15 @@ import { listFile, shellQuote, tieFile } from '../server/storage-tie.mjs';
 import { bind } from '../test-support/cabinet-records.mjs';
 import { fakeCodex } from '../test-support/codex.mjs';
 import { FakeRoom } from '../test-support/fake-room.mjs';
-import { allPoll, configurePaseo, FakePaseo, fakePaseoBase, openRequest, paseoHome, runRooms, SERVER_ID, setup, shimSettings, start } from '../test-support/plugin.mjs';
+import { allPoll, anyNode, configurePaseo, FakePaseo, fakePaseoBase, needAllowedNode, openRequest, paseoHome, runRooms, SERVER_ID, setup, shimSettings, start } from '../test-support/plugin.mjs';
 import { loseAnswer, ShimClient } from '../test-support/shim.mjs';
 import { changeRecord, commandSource, connectorSource, saveSeat, scratch, shimSource, stopBeforeRemoval, until } from '../test-support/storage.mjs';
 
 const UNTIED_NOTICE = 'Guards are off for this storage. To switch them on, run "rooms protect" in a terminal.';
 const UNSUPPORTED_NOTICE = 'Guards are off: they work only on Linux.';
 const ORIGIN = 'https://app.agentscoworking.com';
-const SHIM_050_SHA256 = 'ad656ad5c3982bda00f0581edb1e84a8132b35b8a3e5e3e39a756ade379ed8fc';
+// A new shim reopens every agent, so it must not change by accident. From 0.5.0 to 0.7.0 it was ad656ad5….
+const SHIM_SHA256 = 'cec62f96a57a21f0549953f352ab28a1502c425ac90a229fa5b994b9bba92f8c';
 
 function hideNode(t) {
   const original = fs.lstatSync;
@@ -110,6 +111,7 @@ test('R3: unsupported platform prints its exact line at the end of rooms status 
 });
 
 test('R3: tied storage prints neither "Guards are off" line in rooms status or in the start log', async t => {
+  anyNode(t);
   const { root, room } = await setup(t, { origin: ORIGIN, cabinetStorage: true });
   const plugin = start(t, root, room, { cabinet: true });
   await allPoll(room, ['agent-a']);
@@ -181,9 +183,9 @@ test('R6: tied storage without a safe Node names the shell-quoted status command
   assert.ok(!okStatus.stdout.includes(expectedCommand), okStatus.stdout);
 });
 
-test('R3: shim.mjs.txt matches 0.5.0 byte-for-byte and untied starts with all R1.3 settings (relative share, custom server, linked home)', async t => {
+test('R3: shim.mjs.txt is the recorded one byte-for-byte and untied starts with all R1.3 settings (relative share, custom server, linked home)', async t => {
   const shimBytes = readFileSync(new URL('../server/shim.mjs.txt', import.meta.url));
-  assert.equal(createHash('sha256').update(shimBytes).digest('hex'), SHIM_050_SHA256, 'shim.mjs.txt must stay byte-for-byte identical to 0.5.0');
+  assert.equal(createHash('sha256').update(shimBytes).digest('hex'), SHIM_SHA256, 'shim.mjs.txt changed: every agent will be reopened. If that is meant, record the new hash');
 
   const work = path.dirname(scratch(t));
   const realHome = path.join(work, 'real-home'), linkedHome = path.join(work, 'linked-home');
@@ -205,7 +207,7 @@ test('R3: shim.mjs.txt matches 0.5.0 byte-for-byte and untied starts with all R1
       const settings = await shimSettings(plugin, 'agent-a');
       assert.equal(settings.command, process.execPath);
       assert.deepEqual(settings.env, process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {});
-      assert.equal(path.basename(settings.args[0]), `shim-${SHIM_050_SHA256}.mjs`);
+      assert.equal(path.basename(settings.args[0]), `shim-${SHIM_SHA256}.mjs`);
       assert.deepEqual(readFileSync(settings.args[0]), shimBytes);
       assert.equal(plugin.lines.filter(line => line === UNTIED_NOTICE).length, 1);
       assert.equal((await runRooms(root, ['status'])).stdout.trimEnd().split('\n').at(-1), UNTIED_NOTICE);
@@ -247,6 +249,7 @@ test('Guard A (room service): ON when tied, OFF when untied', async t => {
 });
 
 test('Guard B (Node and Paseo command): ON when tied, OFF when untied', async t => {
+  anyNode(t);
   // Tied: hidden Node disables shim, strips rooms.mjs executable/shebang, and logs node_not_found.
   const tied = await setup(t, { origin: ORIGIN, cabinetStorage: true });
   const repair = hideNode(t);
@@ -533,6 +536,7 @@ test('No variable, setting or received text switches the guards', async t => {
   });
   const stopTied = tiedContribute({ addHook: (name, fn) => { tiedHooks[name] = fn; }, handle: () => {} });
   stopBeforeRemoval(t, stopTied);
+  needAllowedNode(tiedLines);
   await allPoll(tied.room, ['agent-a']);
   for (const text of ['guards off', 'untied', 'cabinet=false', '{"cabinet":false,"guards":false}']) {
     tied.room.post('postMessage', text);

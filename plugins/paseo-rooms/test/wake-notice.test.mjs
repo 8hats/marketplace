@@ -284,7 +284,7 @@ function makeFakeFs(tree) {
 }
 
 function extractChmodPaths(text) {
-  const match = text.match(/chmod (go-w|g-w) -- (.+?)\.(?:\s|$)/);
+  const match = text.match(/"chmod (go-w|g-w) -- (.+?)"\.(?:\s|$)/);
   assert.ok(match, `expected chmod command in: ${text}`);
   const items = [];
   const re = /'((?:[^']|'\\'')*)'/g;

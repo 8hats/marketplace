@@ -1,5 +1,17 @@
 # Changes in Paseo Rooms
 
+## 0.7.1
+
+- **A file no longer goes to another agent's room.** Antigravity keeps the texts of the room tools in one place for all its chats, and these texts held a personal command for files. So a chat could send a file to the room of the chat that was opened last, under that agent's name. Now the command of another agent is refused before anything is read, sent or saved (`other_agent`), and the texts hold no command. An agent gets its own command in the answer of `ac_send_file` with `path`, `ac_files` (now also when the list is empty), or `ac_read` with `kind: "history"`. A shell without `PASEO_AGENT_ID` skips this check: your own terminal, or an agent whose program or older Paseo hides it. In a `tmux` that another agent started, the command of that agent runs, and the agent's own is refused.
+- A command that an agent is to run stands in a line of its own at the end of the answer. Before, a full stop followed it, and Claude copied that too and needed a second try.
+- The `chmod` command for a folder that others may write to now stands in quotes, so that the full stop after it is not copied.
+- With guards off, commands that agents kept from before the update go on working, but now run the new program with this check. An old program that cannot be replaced is deleted, and its commands no longer run. With guards on, old commands do not run, as before.
+- After the update, a chat gets the new texts with the first message that finds it idle: no turn is running, and neither it nor its helpers work in the background.
+- When the "Room requests" page opens, the white flash comes less often: the page is covered in the colour of the app's theme until it has drawn itself.
+- When Paseo has emptied the "Room requests" page, the page now loads again by itself instead of staying empty.
+- `room_requests_record` now also takes `requests` and `answers` when the model wrote the list as text with JSON in it, as seen in OpenCode. Until now such a call was refused, so on "Room requests" the messages of that chat stayed unsorted and its answers were not noted. All limits and checks stay the same.
+- When `room_requests_record` cannot find a message, it now names the id. For the reply of an answer it also says that a file does not count and to give the id of the message that went with the file.
+
 ## 0.7.0
 
 0.6.0 was not published. If you come from 0.5.0, the changes listed under 0.6.0 are new for you too.

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { FakeRoom } from '../test-support/fake-room.mjs';
 import { from, hasRecord, holder, moved, next, saved, to } from '../test-support/moves.mjs';
-import { allPoll, runRooms } from '../test-support/plugin.mjs';
+import { allPoll, anyNode, runRooms } from '../test-support/plugin.mjs';
 import { changeRecord, readRecord, recordFile, saveSeat, scratch, until } from '../test-support/storage.mjs';
 
 const origin = 'https://app.agentscoworking.com', foreign = 'https://else.invalid';
@@ -45,6 +45,7 @@ test('Cabinet does not move a connection of another server: nothing is sent, and
 });
 
 test('Cabinet gives up a saved move of a connection of another server if no credential was prepared', async t => {
+  anyNode(t);
   const { root, room, connection, sent, options } = await prepared(t);
   changeRecord(root, from, connection, { origin: foreign });
   leaveMoving(root);
@@ -55,6 +56,7 @@ test('Cabinet gives up a saved move of a connection of another server if no cred
 });
 
 test('Cabinet keeps both credentials if another build may have asked another server, and does not try again', async t => {
+  anyNode(t);
   const { root, room, connection, sent, options } = await prepared(t);
   changeRecord(root, from, connection, { origin: foreign });
   const id = leaveMoving(root), row = readRecord(root, from, connection);

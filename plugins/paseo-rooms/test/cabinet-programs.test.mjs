@@ -37,9 +37,10 @@ test('Cabinet pins the owner command, shim, file commands and refuses even a mat
   const codex = fakeCodex(root, root);
   const shim = new ShimClient(codex.start(settings), { PATH: root });
   stopBeforeRemoval(t, () => shim.close());
-  assert.ok((await shim.open()).instructions.includes("'" + settings.command + "'"));
+  await shim.open();
   const result = await shim.call('ac_send_file', { path: path.join(root, 'file') }, codex.meta);
   assert.equal(result.error?.code, 'sandbox_unavailable');
+  assert.ok(result.error.message.includes("The command:\n'" + settings.command + "' '"), result.error.message);
   assert.deepEqual(codex.calls(), []);
 });
 
