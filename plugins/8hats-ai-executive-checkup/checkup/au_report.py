@@ -805,8 +805,8 @@ COPY = """
         status.textContent = success;
       } else {
         status.textContent = buttonId === 'copy-scorecard'
-        ? 'Press Cmd+C / Ctrl+C to copy, then paste into your comment.'
-        : 'Press Cmd+C / Ctrl+C to copy, then paste into your AI session.';
+        ? 'Text selected. Use Copy on your device, then paste into your comment.'
+        : 'Text selected. Use Copy on your device, then paste into your AI chat.';
       }
     });
   }
@@ -899,7 +899,7 @@ def rework_said(pkg, counts):
     return '' if counts['limits'] else counts['rework'], ''
 
 
-def advice_text(pkg):
+def advice_text(pkg, runner='this chat'):
     """The one piece of advice in the chat: the same problem, line and prompt as on the local page."""
     counts = page_counts(pkg)
     if counts is None:
@@ -908,7 +908,9 @@ def advice_text(pkg):
     # The page has the finding as its headline. The chat says it beside the number.
     more = advice['headline']['text'] if advice['headline'] else '' if advice['named'] else advice['say']
     why = ' '.join(x for x in (counts['why'], more) if x)
-    return '\n'.join((advice['heading'], *(x for x in (why, counts.get('warning'), counts['check']) if x), advice['how'], '', advice['prompt'], '', 'What you get: ' + advice['benefit']))
+    how = advice['how']
+    return '\n'.join(('## ' + advice['heading'], *(x for x in (why, counts.get('warning'), counts['check']) if x),
+                      '', '### Prompt to try', how, '', '~~~', advice['prompt'], '~~~', '', 'What you get: ' + advice['benefit']))
 
 
 def no_chat_note(pkg):
@@ -951,11 +953,11 @@ def _sign_lines(pkg):
     return lines, lead
 
 
-def chat_summary(pkg):
+def chat_summary(pkg, runner='this chat'):
     """Summarize the short report using only fixed copy and aggregate numbers."""
     counts = page_counts(pkg)
     lines, lead = _sign_lines(pkg) if counts is None or SCORES_IN_CHAT else (list(counts['readings']), None)
-    advice = advice_text(pkg)
+    advice = advice_text(pkg, runner)
     if pkg.get('scan_reasons'):
         setup_only = pkg['scan_reasons'] == [SETUP_ONLY_REASON] and (pkg.get('counts') or {}).get('sessions') == 0
         return '\n'.join(x for x in (
@@ -1062,7 +1064,7 @@ def detailed_report_teaser(pkg):
         *first, last = findings[:most]
         joined = f"{', '.join(first)} and {last}" if first else last
         return (
-            f'This run spotted {joined} — open your Detailed Report to see the exact breakdown + 7 copy-paste fixes.{limits}'
+            f'This run spotted {joined}. Uploading lets you get the breakdown and 7 copy-paste fixes in your Detailed Report.{limits}'
         )
     return DETAILED_REPORT_TEASER_CLEAN + limits
 
@@ -1456,7 +1458,7 @@ def v2_benchmark_cta(pkg):
 
 def history_scope(pkg):
     names = [name for provider, name in (('claude', 'Claude Code'), ('codex', 'Codex'),
-                                        ('antigravity', 'Antigravity'), ('gemini', 'Gemini CLI'), ('kimi', 'Kimi Code'))
+                                        ('antigravity', 'Antigravity'), ('gemini', 'Gemini CLI'), ('opencode', 'OpenCode'), ('kimi', 'Kimi Code'))
              if ((pkg.get('assistant_history') or {}).get(provider) or {}).get('sessions')]
     scope = ', '.join(names)
     return f'Five signs from your {scope} history on this computer.' if scope else 'Five signs from your AI history on this computer.'
@@ -1465,7 +1467,7 @@ def history_scope(pkg):
 SETUP_ONLY_REASON = 'No AI sessions were found. This report records your setup.'   # written by flow.py
 SCAN_ONLY_REASON = ('No labelling model was available, so the estimates that need labels are not shown. '
                     'The other readings come from the scan.')                    # written by flow.py (7.25 scan-only)
-EMPTY_REPORT_LINE = 'No AI conversations were found on this computer, so the readings are empty. This report shows your setup only.'
+EMPTY_REPORT_LINE = 'No AI conversations were found in the last 14 full days across supported tools, including OpenCode. Today’s chats are not counted until tomorrow. Connect this computer at https://app.8hats.ai/connect and install 8Hats Base. You can run Checkup again after at least one full day of AI work.'
 
 
 def trace_note(pkg, unreadable):
@@ -1713,7 +1715,7 @@ def render(pkg, share_bytes=None, example=False, style=None):
     disclosure = 'Nothing is sent until you ask your AI assistant to send it: counts, dates, tool versions, setup details.'
     private = 'No project names, message text or ratings.' if ASK_SELF_RATINGS else 'No project names or message text.'
     if au_share.SHARE_EXTENDED:
-        disclosure = 'The file for 8Hats contains a summary of how you use AI and details about your setup. Skill, MCP server and plugin names are not included, only their counts. Your chats and file contents are never included in this file. Nothing is sent unless you say yes to uploading this file. The file includes results for five ways of working, activity counts and dates, your time zone, working durations, the share of work at night, usage and estimated cost, as precise figures and as ranges, and details about your AI agent setup (OS, shell, setup model families, the exact labeller model ID (or "other"), and counts of skills, MCP servers and plugins). It includes permission and sandbox settings, hooks, and readings on whether standing instructions reach your AI agents. It also includes how the readings were made and checked, work and handoff patterns, time-saving estimates, and the measure you chose to track, if any. We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer. No computer name, user name, file paths or serial numbers are included. The check removes values that look like keys, tokens or passwords, or hides them with [REDACTED]. It also hides email addresses and full file paths. Only authorized 8Hats staff can see the full contents. In your 8Hats account, you see only a short line (AI agent and OS) and your report. On the Reports page of your 8Hats account, you can delete Checkups one by one or all at once. Uploading saves your checked results file to your 8Hats account → Reports so you can see the available result and track changes across runs. Benchmark participation and visibility are separate explicit choices in your 8Hats account — uploading does not opt you in or assign a public rank. If you say no, you keep this report on your computer.'
+        disclosure = 'The file for 8Hats contains a summary of how you use AI and details about your setup. Skill, MCP server and plugin names are not included, only their counts. Your chats and file contents are never included in this file. Nothing is sent unless you say yes to uploading this file. The file includes results for five ways of working, activity counts and dates, your time zone, working durations, the share of work at night, usage and estimated cost, as precise figures and as ranges, and details about your AI agent setup (OS, shell, setup model families, the exact labeller model ID (or "other"), and counts of skills, MCP servers and plugins). It includes permission and sandbox settings, hooks, and readings on whether standing instructions reach your AI agents. It also includes how the readings were made and checked, work and handoff patterns, time-saving estimates, and the measure you chose to track, if any. We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer. No computer name, user name, file paths or serial numbers are included. The check removes values that look like keys, tokens or passwords, or hides them with [REDACTED]. It also hides email addresses and full file paths. Only authorized 8Hats staff can see the full contents. In your 8Hats account, you see only a short line (AI agent and OS) and your report. On the Reports page of your 8Hats account, you can delete Checkups one by one or all at once. Uploading saves your checked results file to your 8Hats account → Reports so you can see the available result and track changes across runs. Uploading does not opt you in. On a free account, opening the Detailed Report requires joining the 8Hats AI Executive Benchmark publicly or anonymously, sharing only aggregate metrics, never your chats. On a paid plan, you can keep your results private and still open the Detailed Report. If you say no, you keep this report on your computer.'
         private = ''
     method_content = (f'<p>{measured_intro}{esc(coverage)}</p>{method}'
                       f'<p class="cta-note">{disclosure} {private}</p>')

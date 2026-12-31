@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ASSISTANT_NAMES = {
     'claude': 'Claude Code', 'codex': 'Codex',
-    'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'kimi': 'Kimi Code', 'other': 'Another AI agent in Paseo',
+    'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'opencode': 'OpenCode', 'kimi': 'Kimi Code', 'other': 'Another AI agent in Paseo',
 }
 
 # «Average» and «Best performers»: totals of the diagnostic runs we hold (benchmarks.json). Average is the mean of the runs'
@@ -1151,7 +1151,7 @@ def build(pkg, lang='en', share_bytes=None, example=False):
     # «What to do this week» and the appendix live only in the account; the steps and the notes stay in the file inside <template>, which no browser shows, for the agent's first step,
     # NEXT-STEPS.txt and the reason a memo is provisional. The price leaves the memo.
     why_html = '<h2>' + esc(t['why']) + '</h2><p>' + esc(why) + '</p>' if why and not v6 else ''
-    tool = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini-cli': 'Gemini CLI', 'kimi-code': 'Kimi Code'}.get(pkg.get('logs'))
+    tool = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini-cli': 'Gemini CLI', 'opencode': 'OpenCode', 'kimi-code': 'Kimi Code'}.get(pkg.get('logs'))
     if sum(bool(row['sessions']) for row in pkg.get('assistant_history', {}).values()) > 1:
         tool = None  # Legacy exported log code is not the scope of a mixed memo.
     if v6:   # 7.13: the short screen leads; its rule is also the first suggested step (first_step, NEXT-STEPS.txt)

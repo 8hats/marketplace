@@ -156,7 +156,7 @@ def paseo_stores(home, errors=None):
 
 
 def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
-                  providers=('claude', 'codex', 'antigravity', 'gemini', 'kimi'), stats=None, keep_text=True, setup_counters=False, *,
+                  providers=('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'opencode'), stats=None, keep_text=True, setup_counters=False, *,
                   measurement=None, skip_empty=None, progress=None):
     """Return ordered events (time, role, text, tokens) with a provider tag on each session.
     Optional stats count eligible SDK sessions even if excluded. Without keep_text, events only keep whether they had text.
@@ -273,10 +273,16 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             ag_children = set()
         else:
             ag_children = None
-        for f in files:
+        entries = ((path, None, None) for path in files)
+        if prov == 'opencode':
+            entries = adapter.session_entries(files, errors)
+        previous_path = None
+        for f, session_id, connection in entries:
             if progress is not None and files_scanned:
                 progress(files_scanned, files_total, sessions_found, False)
-            files_scanned += 1
+            if previous_path != f:
+                files_scanned += 1
+                previous_path = f
             if prov == 'kimi':
                 import kimi_history
                 sid = kimi_history.session_id(f)
@@ -284,7 +290,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     continue            # the same session in the legacy store after Kimi Code (an import): read once
             st = None
             try:
-                if skip_empty and measurement is None:
+                if prov != 'opencode' and skip_empty and measurement is None:
                     cached = skip_empty.get(str(f))
                     if cached is not None:
                         try:
@@ -300,7 +306,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                             if native is not None:
                                 native.update(_native_ids_of(f, prov))
                             continue
-                if mtime_cutoff is not None:
+                if prov != 'opencode' and mtime_cutoff is not None:
                     if st is None:
                         st = os.lstat(f)
                     if (stat.S_ISREG(st.st_mode)
@@ -331,6 +337,9 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     health.prefilter_lo = prefilter_cutoff
                     health.prefilter_min_bytes = 0 if not keep_text else 4096
                 file = health.activity = agent_activity.Native(prov, f)
+                if session_id is not None:
+                    options.update(session_id=session_id, connection=connection)
+                    file.session = session_id
                 au_log = au_signs.LogEvidence(prov) if keep_text else None
                 _, interactive, ev = reader(f, lo, hi, counter, health, au_log=au_log, **options)
                 if au_log is not None:
@@ -387,7 +396,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 stats['automated_files'] = stats.get('automated_files', 0) + 1
             if interactive == 'sub':
                 if not file.child and native is not None and (ev or file.worker):
-                    native.update(_native_ids_of(f, prov))
+                    native.update({(prov, session_id)} if session_id else _native_ids_of(f, prov))
                     if file.session:
                         native.add((prov, file.session))
                 continue
@@ -404,7 +413,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             if prov == 'kimi':
                 kimi_seen.add(sid)
             if native is not None and (health.parsed or ev or prov not in ('claude', 'codex', 'antigravity')):
-                native.update(_native_ids_of(f, prov))
+                native.update({(prov, session_id)} if session_id else _native_ids_of(f, prov))
                 if counter is not None and isinstance(counter.root_id, str) and counter.root_id:
                     native.add((prov, counter.root_id))
                 if file.session:
@@ -469,7 +478,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                         session['root_id'] = counter.root_id     # in memory only: one-to-one session matching
                 if prov == 'antigravity' and not session.get('root_id') and isinstance(file.session, str) and file.session:
                     session['root_id'] = file.session
-                native_idents = {ident for _, ident in _native_ids_of(f, prov)}
+                native_idents = {session_id} if session_id else {ident for _, ident in _native_ids_of(f, prov)}
                 if 'root_id' in session:
                     native_idents.add(session['root_id'])
                 if file.session:

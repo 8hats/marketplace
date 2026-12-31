@@ -186,8 +186,8 @@ def _link_result(out, code, **kw):
         (Path(out) / LINK_FILE).unlink(missing_ok=True)      # a dead link: the next step makes a new one, with a new yes
 SHARE_TO = 'coach@8hats.ai'   # the 8Hats Coach mailbox
 LABELLER_RE = re.compile(r'^[A-Za-z0-9 ._:/()+-]{1,60}$')
-AGENTS = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'kimi': 'Kimi Code'}
-LOG_CODES = {'claude': 'claude-code', 'codex': 'codex', 'antigravity': 'antigravity', 'gemini': 'gemini-cli', 'kimi': 'kimi-code'}
+AGENTS = {'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'opencode': 'OpenCode', 'kimi': 'Kimi Code'}
+LOG_CODES = {'claude': 'claude-code', 'codex': 'codex', 'antigravity': 'antigravity', 'gemini': 'gemini-cli', 'opencode': 'opencode', 'kimi': 'kimi-code'}
 # Codex sets these for the commands it runs (thread id, sandbox flags), or its npm, bun or pnpm launcher does. CODEX_HOME is
 # not used: people set it in their shell profile. Claude Code sets CLAUDECODE=1 for the commands it runs.
 CODEX_ENV = ('CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_MANAGED_BY_NPM',
@@ -301,9 +301,11 @@ def _read_json(f):
 
 
 def detect_agent(env=None):
-    """'claude' or 'codex' when the environment shows which agent runs this command; None when it shows neither or both
+    """Detect OpenCode, Claude Code or Codex from their environment flags. Leave ambiguous hosts unknown
     (for example Codex started from a Claude Code terminal)."""
     env = os.environ if env is None else env
+    if env.get('OPENCODE') == '1':
+        return 'opencode'
     claude = env.get('CLAUDECODE') == '1'
     codex = any(env.get(k) for k in CODEX_ENV)
     return None if claude == codex else 'claude' if claude else 'codex'
@@ -906,11 +908,13 @@ def collect(a, keep_text=True, *, scan_index=None, progress=None):
                                    f"Found {_n(len(other_sessions), 'session')} for {AGENTS[other]} in that window. "
                                    f"To use that history, select it with --agent {other}.")
                     break
-        if details:          # E5: a problem report can still say what was found (run_report)
+        if details and not (sources.LAUNCH and older and not unreadable):          # E5: a problem report can still say what was found (run_report)
             _rr('failed', getattr(a, 'work', None), stage, 'history_outside_window' if older else 'other_provider_has_history')
             sys.exit(' '.join(details) + ('\n' + HISTORY_PARTIAL if unreadable else ''))
         if unreadable or importlib.util.find_spec('au_share') is None:     # E6
             _rr('failed', getattr(a, 'work', None), stage, 'history_unreadable' if unreadable else 'build_without_share4')
+            if unreadable and sources.LAUNCH:
+                sys.exit('AGENT: History unreadable. Run next to ask for the correct folder.')
             sys.exit(history_problem(unreadable))
         from au_share import SHARE_EXTENDED
 
@@ -1261,6 +1265,8 @@ def cmd_preview(a, work):
               assistant_history=assistant_history(sessions, a.agent, info['history_errors']))
     if sources.CURRENT.get() is not None:
         pv['source_scope'] = sources.digest(sources.CURRENT.get())
+    if sessions and not lines and all(s.get('structure_only') for s in sessions):
+        pv['structure_only_only'] = True
     if info.get('paseo_authors'):
         pv['paseo_authors'] = True
     if info.get('request'):
@@ -1497,7 +1503,7 @@ def cmd_prepare(a):
     (work / 'labels').mkdir(exist_ok=True)
     # The calibration pair of this run (balanced samples that 8Hats builds from its answer key); the control lines inside the batches
     # come only from the other items, so no item is shown twice in one run.
-    sets = [] if info.get('setup_only') else (gold_file.get('calibration_sets') or [])
+    sets = [] if info.get('setup_only') or (preview.get('structure_only_only') and not its) else (gold_file.get('calibration_sets') or [])
     pick = sets[int(_h('cal-set', window['start_date'], window['end_date'])[:8], 16) % len(sets)] if sets else None
     used = set(pick['a']) | set(pick['b']) if pick else set()
     pool = pick.get('pool') or [i for i in range(len(gold)) if i not in used] if pick else list(range(len(gold)))
@@ -1571,6 +1577,8 @@ def cmd_prepare(a):
         state['label_span_seconds'] = (latest - earliest).total_seconds()
     if info.get('setup_only'):
         state['setup_only'] = True
+    elif preview.get('structure_only_only') and not its:
+        state['structure_only_only'] = True
     if a.request:
         state['request'] = a.request
     if measurement:
@@ -1877,7 +1885,7 @@ def share_payload(pkg, labels, check, control_labels=()):
     proofs = {p.replace('/', ''): sum(1 for x in labels.values() if x['claims_done'] and x['proof'] == p) for p in sorted(d.PROOFS)}
     extra = {k: pkg[k] for k in ('calibration', 'control', 'quality') if k in pkg}
     version = pkg.get('tool_version') or TOOL_VERSION
-    shared_setup = setup.export_profile(pkg['setup']) if pkg.get('setup') else None
+    shared_setup = setup.export_profile(setup.wire_profile(pkg)) if pkg.get('setup') else None
     if shared_setup and version not in SHAPE_721:
         shared_setup.pop('delivery', None)          # 7.20's block
     if shared_setup and version not in (*SHAPE_721, VERSION_719):
@@ -1978,11 +1986,12 @@ def cmd_report(a):
     state = _state(work)
     # 7.25 scan-only: no labelling worker. The run still ends with a report from the scan; every reading that needs labels
     # stays unavailable (null, never a made-up zero) and the stage is recorded for our analysis.
-    scan_only = labeller_unavailable(work) and not state.get('setup_only')
+    scan_only = (state.get('structure_only_only') or labeller_unavailable(work)) and not state.get('setup_only')
     if scan_only:
         _rr('stage', work, 'label', 'skipped:no_worker')
         _rr('calibration', work, 'none')
-        print(NO_WORKER + ' The report shows the scan results.')
+        print('Paseo supplied structure and timing only.' if state.get('structure_only_only') else
+              NO_WORKER + ' The report shows the scan results.')
     if not (work / 'units').exists():
         if getattr(a, 'benchmark_role', None):
             import benchmark_daily
@@ -2102,7 +2111,7 @@ def cmd_report(a):
     if state.get('session_providers') or state.get('setup_only'):
         pkg['assistant_history'] = assistant_history(full_own, state.get('agent_limit'), state.get('history_errors', ()))
         pkg['sdk_excluded'] = state.get('sdk_excluded', 0)
-        pkg['mixed_history'] = len(set(state['session_providers'])) > 1
+        pkg['mixed_history'] = not scan_only and len(set(state['session_providers'])) > 1
         pkg['analysis_language'] = analysis_language(work)
     for key in setup.LOCAL_TELEMETRY_FIELDS:
         if key in state:
@@ -2149,7 +2158,7 @@ def cmd_report(a):
     if state.get('partial_dates'):
         reasons.append('The selected window or a session crosses a measurement boundary.')
     if scan_only:
-        reasons.append(SCAN_ONLY_REASON)
+        reasons.append('Paseo supplied session structure and timing only.' if state.get('structure_only_only') else SCAN_ONLY_REASON)
     elif missing:
         reasons.append('Some messages are missing labels.')
     # Coverage of the provider histories is separate from label completeness and the readable window.
@@ -2478,10 +2487,16 @@ def cmd_open(a):
         except Exception:
             teaser = None
     message = report_ready(f, opened, bool(pkg.get('au_signs')), teaser=teaser) if say else report_completion(f, status)
+    runner = 'this chat'
+    if pkg.get('au_signs') and getattr(a, 'work', None):
+        import run_report
+        rr = run_report.load(Path(a.work))['runner']
+        names = {**AGENTS, **{v.lower(): v for v in AGENTS.values()}, 'claude-code': 'Claude Code'}
+        runner = names.get(rr.get('harness')) or names.get(str(rr.get('declared')).lower(), runner)
     if say and browser and pkg.get('au_signs'):
         try:
             import au_report
-            advice = au_report.advice_text(pkg)
+            advice = au_report.advice_text(pkg, runner)
         except Exception:
             advice = ''
         if pkg.get('_automated_left_out'):
@@ -2492,7 +2507,7 @@ def cmd_open(a):
     if not browser:
         if pkg.get('au_signs'):
             import au_report
-            message += '\n\n' + au_report.chat_summary(pkg)
+            message += '\n\n' + au_report.chat_summary(pkg, runner)
     if say:
         import steps
         message = steps.show(steps._step('memo', steps._say(message)))
@@ -3089,15 +3104,25 @@ def cmd_share_check(a):
 OTHER_WAYS = ('You can upload it yourself in your 8Hats account → Reports at https://app.8hats.ai/dashboard/diagnostics.')
 
 
+def manual_location():
+    if has_browser() and sys.platform in ('darwin', 'win32'):
+        return 'I can reveal it in Finder or Explorer.'
+    return 'For manual upload, download diagnostic-share.json from this machine first, or ask me to retry in chat.'
+
+
 def manual_upload_file(out, lang='en'):
     path = Path(out).resolve() / 'diagnostic-share.json'
     return (f'File: {path}\n'
             'diagnostic-share.json is the single file your 8Hats account needs '
             '(summary counts and basic setup details — no chats or file contents). '
-            'I can reveal it in Finder or Explorer.')
+            + manual_location())
 
 
 def _print_upload_message(message, out):
+    if message.startswith(('8Hats did not accept the file', '8Hats rejected the upload')):
+        import next_step_state
+        print('AGENT: Do not resend this file.\nSAY: ' + next_step_state.REJECTED)
+        return
     print(message)
     if APP_UPLOAD in message and OTHER_WAYS in message:
         print(manual_upload_file(out))
@@ -3194,6 +3219,11 @@ def _call(method, url, body=None, secret=None, raw=None, headers=None, content_t
     if status == 429 and 'retry_after_seconds' not in obj and wait.strip().isdigit():   # the server may send a response header
         obj['retry_after_seconds'] = int(wait.strip())
     return status, obj
+
+
+def _ver(v):
+    """The receipt's tool_version of the payload sent; left out when unknown."""
+    return {'tool_version': v} if isinstance(v, str) and v else {}
 
 
 def _write_private(path, obj):
@@ -3376,40 +3406,29 @@ def _open(url, no_open=False):
 
 
 def _link_error(status, r, base, sent=False):
-    """One sentence per error value. sent: the file itself went out with this request (only the upload call sends it)."""
-    e, mine = r.get('error'), base + '/dashboard/diagnostics'
-    gone = '8Hats did not keep the file' if sent else 'nothing was sent'
-    if e == 'network':
-        if sent:
-            return (f'the connection failed ({r.get("detail")}); the file may or may not have arrived. Run link --check: it says '
-                    '«used» if it did. ' + OTHER_WAYS)
-        return f'could not reach 8Hats ({r.get("detail")}); nothing was sent. ' + OTHER_WAYS
-    if e == 'not_found':
-        return (f'8Hats does not know this link (a newer one may have replaced it); {gone}. Run link again if the person still '
-                'wants to share.')
-    if e == 'not_allowed_yet':
-        return (f'not allowed yet: the person has not clicked Allow on the 8Hats page; {gone}. Ask them to sign in and click '
-                'Allow, then ask them again before you upload.')
-    if e == 'cancelled':
-        return f'cancelled: the person clicked Cancel on the 8Hats page; {gone}. ' + OTHER_WAYS
-    if e == 'already_used':
-        return ('this link was already used; ' + ('8Hats did not keep this copy' if sent else 'nothing more was sent') +
-                f'. The results are in Reports: {mine}')
-    if e == 'expired':
-        return f'the link expired (it works for 30 minutes); {gone}. Run link again if the person still wants to share.'
-    if e == 'invalid_file':
-        code = _safe_error_code({'error': r.get('detail')})
-        detail = f' ({code})' if code else ''
-        return f'8Hats did not accept the file{detail}; nothing was saved. Do not edit the file by hand. ' + OTHER_WAYS
-    if status == 403 and e in FREE_LIMIT_ERRORS:
-        return _free_limit_message(r) + ' Nothing was saved. ' + OTHER_WAYS
-    if e == 'quota':
-        return 'this 8Hats account has reached its limit of Checkups for now; nothing was saved. ' + OTHER_WAYS
-    if e == 'rate_limited':
-        return f'8Hats is busy: wait {r.get("retry_after_seconds")} seconds, then run link again.'
-    code = _safe_error_code(r)
-    why = f'8Hats answered {status} ({code})' if code else f'8Hats answered {status}'
-    return f'{why}; ' + ('nothing is known to have been saved. ' if sent else 'nothing was sent. ') + OTHER_WAYS
+    import next_step_state
+    error = r.get('error')
+    check = 'Check Reports at ' + base + '/dashboard/diagnostics before trying again.'
+    retry = 'Run link again only with approval.'
+    cases = {
+        'network': ('The connection dropped. ' + check, 'Run link --check before any retry.') if sent else
+                   ('I could not reach 8Hats. Shall I try again?', retry),
+        'not_found': ('This link is no longer valid. Would you like a new one?', retry),
+        'not_allowed_yet': ('Sign in and click Allow to continue.', 'Wait for approval, then run link --check.'),
+        'cancelled': ('Nothing was sent to 8Hats. ' + next_step_state.declined(), 'Stop. Do not retry.'),
+        'already_used': ('This link has already been used. ' + check, 'Do not resend.'),
+        'expired': ('This link expired. Would you like a new code?', retry),
+        'invalid_file': (next_step_state.REJECTED, 'Do not resend this file.'),
+        'quota': ('You reached the Checkup limit. Try again when your limit resets.', 'Stop this upload.'),
+        'rate_limited': ('8Hats is busy. Shall I try again in a minute?', retry),
+    }
+    if status == 403 and error in FREE_LIMIT_ERRORS:
+        return 'SAY: ' + _free_limit_message(r) + '\nAGENT: Stop this upload.'
+    default = ((next_step_state.REJECTED, 'Do not resend this file.') if status == 400 else
+               ('I could not confirm the upload. ' + check, 'Do not resend.') if sent else
+               ('I could not finish connecting. Shall I try again?', retry))
+    say, action = cases.get(error, default)
+    return 'SAY: ' + say + '\nAGENT: ' + action
 
 
 ASK = '«You are signed in. May I upload the checked file to your account now?»'
@@ -3558,7 +3577,7 @@ def _replace_wait(a, out, st, *, first=False):
             return 0
         if outcome != 'replace_required':
             (Path(out) / REPLACE_FILE).unlink(missing_ok=True)
-            print('this computer could not be registered with 8Hats; nothing was sent. Run link again later. ' + OTHER_WAYS)
+            print('SAY: I could not connect this computer. Shall I try again?\nAGENT: Run link again only with approval.')
             bstatus = info.get('status') if isinstance(info, dict) else None
             _link_result(out, code, error='bind_failed', route='agent-device', **_http_error_fields(bstatus, info))
             return 1
@@ -3764,15 +3783,16 @@ def _device_poll(out, base, st, *, wait=False):
 
 
 def link_say(url, code, expires_at):
-    """T10: the two lines the agent shows as a separate short
-    message, link first, nothing else: the real URL, the code, and its lifetime with the local end time."""
-    try:
-        expiry = dt.datetime.fromisoformat(str(expires_at).replace('Z', '+00:00'))
-        minutes = max(1, round((expiry - dt.datetime.now(dt.timezone.utc)).total_seconds() / 60))
-    except (TypeError, ValueError):
-        return f'Open this link: {url}\nSign in to your 8Hats account and click Allow.'
-    return (f'Open this link: {url}\nSign in to your 8Hats account and click Allow. The code {code} is valid for '
-            f'{minutes} minutes, until {_local_time(expires_at)}.')
+    text = f'Open this link in your browser: {url}\nSign in to your 8Hats account and click Allow.'
+    if isinstance(code, str) and DEVICE_USER_CODE_RE.fullmatch(code) and isinstance(expires_at, str):
+        try:
+            expiry = dt.datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
+            minutes = math.ceil((expiry - dt.datetime.now(dt.timezone.utc)).total_seconds() / 60)
+            if minutes > 0:
+                text += f'\nThe code {code} is valid for {minutes} minutes, until {_local_time(expires_at)}.'
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    return text
 
 
 def _print_link_say(url, code, expires_at, work=None):
@@ -3804,11 +3824,10 @@ def _start_device_link(a, out, obj, base):
     url = st['verification_uri_complete']
     opened = _open(url, getattr(a, 'no_open', False))
     until = _local_time(st['expires_at'])
-    print(('opened in the browser: ' if opened else 'give the person this link: ' if getattr(a, 'no_open', False) else
-           'could not open a browser from here; give the person this link: ') + url)
-    print(f'verification code: {st["user_code"]}' + (f' (expires at {until})' if until else ''))
+    print('AGENT: Browser opened.' if opened else 'AGENT: Show the link in chat.')
+    print(f'AGENT: verification code: {st["user_code"]}' + (f' (expires at {until})' if until else ''))
     _print_link_say(url, st['user_code'], st['expires_at'], a.work)
-    print(f'next: while the person signs in and approves, run {_cmd(a.work, out, "link", "--wait")} '
+    print(f'AGENT: next: while the person signs in and approves, run {_cmd(a.work, out, "link", "--wait")} '
           f'(or {_cmd(a.work, out, "link", "--check")}); when approved, run {_cmd(a.work, out, "upload")}')
     return 0
 
@@ -3822,8 +3841,7 @@ def _link_remaining(st):
 
 
 def _print_next_steps(base):
-    import device_status
-    print(device_status.next_steps(base))
+    print('AGENT: Computer connected. Continue the Checkup.')
 
 
 def cmd_link(a):
@@ -3859,11 +3877,11 @@ def cmd_link(a):
                 _link_result(out, dst['user_code'], state='waiting', route='agent-device')
                 return 0
             if outcome == 'denied':
-                _print_upload_message('cancelled: the person denied the device request on the page; nothing was sent. ' + OTHER_WAYS, out)
+                print('AGENT: Connection cancelled. Run next for the closing message.')
                 _link_result(out, dst['user_code'], state='cancelled', route='agent-device')
                 return 1
             if outcome == 'expired':
-                print('expired: the device code expired. Run link again if the person still wants to share.')
+                print(_link_error(410, {'error': 'expired'}, base))
                 _link_result(out, dst['user_code'], state='expired', route='agent-device')
                 return 1
             if outcome == 'replace_required':       # wait for Replace with the same token, no new sign-in
@@ -3872,12 +3890,12 @@ def cmd_link(a):
                 _write_private(out / REPLACE_FILE, rst)
                 return _replace_wait(a, out, rst, first=True)
             if outcome == 'failed':
-                print(f'this computer could not be registered with 8Hats; nothing was sent. Run link again later. ' + OTHER_WAYS)
+                print('SAY: I could not connect this computer. Shall I try again?\nAGENT: Run link again only with approval.')
                 bstatus = info.get('status') if isinstance(info, dict) else None
                 _link_result(out, dst['user_code'], error='bind_failed', route='agent-device', **_http_error_fields(bstatus, info))
                 return 1
             if outcome == 'limit_reached':
-                print(f'device limit reached: revoke an old device at {base}/dashboard/account, then run link again.')
+                print(f'SAY: You reached the computer limit. Review your devices at {base}/dashboard/account.\nAGENT: Wait for approval before running link again.')
                 _link_result(out, dst['user_code'], error='device_limit_reached', route='agent-device', **_http_error_fields(403, info, retryable=False))
                 return 1
             status = info.get('status') if isinstance(info, dict) else None
@@ -3906,17 +3924,17 @@ def cmd_link(a):
             'waiting': ('waiting: the person has not clicked Allow yet. Repeat link --wait within the original 30-minute lifetime; do not ask them '
                         'and do not end your turn: their click is detected here.'),
             'allowed': f'allowed: the person signed in and clicked Allow, which is their yes to this upload. Run {_cmd(a.work, out, "upload")}',
-            'cancelled': 'cancelled: the person clicked Cancel on the page; nothing was sent. ' + OTHER_WAYS,
+            'cancelled': 'AGENT: Connection cancelled. Run next for the closing message.',
             'used': ('used: the file was already uploaded with this link. The results: ' +
                      (_result_receipt(r, base)['results_url'] or (base + '/dashboard/diagnostics'))
                      if state == 'used' else ''),
-            'expired': 'expired: the link works for 30 minutes. Run link again if the person still wants to share.'}
+            'expired': _link_error(410, {'error': 'expired'}, base)}
         if state in said:
             _print_upload_message(said[state], out)
             _link_result(out, st['code'], state=state)
             if state == 'used':
                 _write_private(out / UPLOADED_FILE, {'measurement': r.get('measurement') if isinstance(r.get('measurement'), int) else None,
-                                                     **_result_receipt(r, base)})
+                                                     **_result_receipt(r, base), **_ver(st.get('sent_version'))})
                 (out / LINK_RESULT_FILE).unlink(missing_ok=True)
                 refresh_uploaded_report(out, a.work)
                 import steps
@@ -3962,12 +3980,11 @@ def cmd_link(a):
     (out / LINK_RESULT_FILE).unlink(missing_ok=True)
     opened = _open(url, a.no_open)
     until = _local_time(expiry.isoformat())
-    print(('opened in the browser: ' if opened else 'give the person this link: ' if a.no_open else
-           'could not open a browser from here; give the person this link: ') + url)
+    print('AGENT: Browser opened.' if opened else 'AGENT: Show the link in chat.')
     print('the link works once' + (f', until {until}' if until else '') + ' (30 minutes). The person signs in there (the first '
           'sign-in creates the account) and clicks Allow; the file is not sent until then.')
     _print_link_say(url, code, expiry.isoformat(), a.work)
-    print(f'next: while the person signs in and clicks Allow, run {_cmd(a.work, out, "link", "--check")} every 15 seconds (do not '
+    print(f'AGENT: next: while the person signs in and clicks Allow, run {_cmd(a.work, out, "link", "--check")} every 15 seconds (do not '
           f'ask them); when it prints allowed, run {_cmd(a.work, out, "upload")}')
     return 0
 
@@ -4156,7 +4173,7 @@ def _upload_by_device(a, out, data, obj):
         if status in (200, 201) and isinstance(r.get('result_id'), str) and r.get('result_id'):
             n = r.get('measurement_number') if isinstance(r.get('measurement_number'), int) else r.get('measurement')
             receipt = _result_receipt(r, base)
-            dir_synced = _write_private(out / UPLOADED_FILE, {'measurement': n if isinstance(n, int) else None, **receipt, 'route': 'agent-device'})
+            dir_synced = _write_private(out / UPLOADED_FILE, {'measurement': n if isinstance(n, int) else None, **receipt, 'route': 'agent-device', **_ver(obj.get('tool_version'))})
             if dir_synced:
                 (out / DEVICE_PUSH_KEY_FILE).unlink(missing_ok=True)
             (out / UNCERTAIN_FILE).unlink(missing_ok=True)
@@ -4166,9 +4183,9 @@ def _upload_by_device(a, out, data, obj):
             import steps
             steps.write_next_steps(out)
             if receipt.get('results_url'):
-                print('Your results were received. Open your 8Hats account → Reports to see the available result: ' + receipt['results_url'])
+                print('AGENT: Upload complete. Run next for the receipt.')
             else:
-                print('Your results were received, but no verified 8Hats receipt link was returned. Check your 8Hats account → Reports: ' + base + '/dashboard/diagnostics')
+                print('AGENT: No verified receipt link. Run next.')
             device_status.after_upload(me, base, lambda: _cmd(a.work, out, 'link'), last_link)
             return 0
         if (status == 401 and err == 'invalid_machine_proof') or (status == 403 and err == 'machine_binding_mismatch') \
@@ -4192,8 +4209,8 @@ def _upload_by_device(a, out, data, obj):
                 print(f'Run {_cmd(a.work, out, "link")} to sign in via browser.')
             return 1
         if status == 403 and err == 'insufficient_scope':
-            print('The device lacks permission to upload Checkups. Nothing was saved. '
-                  f'Run {_cmd(a.work, out, "link")} and approve the Checkup permission before uploading again.')
+            print('SAY: This computer needs permission to upload Checkups. Would you like to reconnect?'
+                  f'\nAGENT: If approved, run {_cmd(a.work, out, "link")}.')
             _link_result(out, None, route='agent-device', error='insufficient_scope')
             return 1
         if status == 403 and err in FREE_LIMIT_ERRORS:
@@ -4213,7 +4230,7 @@ def _upload_by_device(a, out, data, obj):
         if status == 429:
             wait_s = r.get('retry_after_seconds')
             wait_s = wait_s if isinstance(wait_s, int) else 60
-            print(f'8Hats is busy: wait {wait_s} seconds, then run upload again; nothing was saved.')
+            print(f'SAY: 8Hats is busy. Shall I try again in {wait_s} seconds?\nAGENT: Run upload only after approval.')
             _link_result(out, None, route='agent-device', error='rate_limited', **_http_error_fields(status, r, retryable=True))
             return 1
         if isinstance(status, int) and 400 <= status < 500 and status not in (408, 429):
@@ -4223,15 +4240,13 @@ def _upload_by_device(a, out, data, obj):
             _link_result(out, None, route='agent-device', error=fields.get('error_code') or f'http {status}', **fields)
             return 1
         if status is None and r.get('before_send'):
-            _print_upload_message(f'could not reach 8Hats ({r.get("detail")}); nothing was sent. ' + OTHER_WAYS, out)
+            _print_upload_message(_link_error(None, {'error': 'network'}, base), out)
             _link_result(out, None, route='agent-device', error='network', **_http_error_fields(None, r, retryable=True))
             return 1
         _write_private(out / UNCERTAIN_FILE, {'at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'),
-                                              'sha256': payload_sha256})
+                                              'sha256': payload_sha256, **_ver(obj.get('tool_version'))})
         _link_result(out, None, route='agent-device', error='uncertain')
-        detail = r.get('detail') if status is None else f'http {status}'
-        print(f'the upload outcome is uncertain ({detail}); it may or may not have arrived. Nothing more is sent until you check '
-              f'Reports: {base}/dashboard/diagnostics')
+        print('AGENT: Upload outcome unknown. Do not resend. Run next to ask the person to check Reports.')
         return 1
 
 
@@ -4296,6 +4311,8 @@ def cmd_upload(a):
     if state == 'used':
         uploaded = False                                                  # a rerun after a lost answer: nothing is sent again
     elif state == 'allowed':
+        v = obj.get('tool_version')     # kept before sending, for a lost answer; None: sends of two versions
+        _write_private(out / LINK_FILE, {**st, 'sent_version': v if st.get('sent_version', v) == v else None})
         status, r = _call('POST', link + '/upload', {'payload': obj, 'payloadText': text}, secret=st['secret'])
         sent = True
         if status == 201:
@@ -4323,7 +4340,8 @@ def cmd_upload(a):
     n = r.get('measurement')
     receipt = _result_receipt(r, base)
     res = receipt['results_url']
-    _write_private(out / UPLOADED_FILE, {'measurement': n if isinstance(n, int) else None, **receipt})
+    v = obj.get('tool_version') if sent and uploaded else st.get('sent_version')
+    _write_private(out / UPLOADED_FILE, {'measurement': n if isinstance(n, int) else None, **receipt, **_ver(v)})
     refresh_uploaded_report(out, a.work)
     import steps
     steps.write_next_steps(out)
@@ -4337,7 +4355,7 @@ def cmd_upload(a):
     if isinstance(res, str) and _same_origin(res, base):
         opened = _open(res, a.no_open)
         print(('opened their results page: ' if opened else 'give the person this link: ' if a.no_open else
-               'could not open a browser from here; give the person this link: ') + res)
+               'Open this link in your browser: ') + res)
     else:
         print(f'no verified 8Hats receipt link was returned; check your 8Hats account → Reports: {base}/dashboard/diagnostics')
     return 0
@@ -4371,7 +4389,7 @@ def main(argv):
             p.add_argument('--run-kind', choices=('baseline', 'health_check'))
             p.add_argument('--setup-health-file', help='screened setup health JSON from Base')
         if name in ('prepare', 'collect', 'health-check'):
-            p.add_argument('--agent', choices=sorted(AGENTS), help='whose logs to read: claude (Claude Code), codex, antigravity, gemini, or kimi (Kimi Code CLI, also under Paseo); by default all supported histories')
+            p.add_argument('--agent', choices=sorted(AGENTS), help='whose logs to read: claude (Claude Code), codex, antigravity, gemini, opencode, or kimi (Kimi Code CLI, also under Paseo); by default all supported histories')
             p.add_argument('--tz', help='the person\'s time zone if this computer\'s clock is in another one: a name such as '
                            'Europe/London or an offset such as +08:00')
             p.add_argument('--include-sdk', action='store_true', default=None)

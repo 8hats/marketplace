@@ -14,6 +14,7 @@ NAMES = registry_loader.history_names(default={
     'claude': 'Claude Code', 'codex': 'Codex', 'paseo': 'Paseo',
     'gemini': 'Gemini CLI', 'antigravity': 'Antigravity', 'kimi': 'Kimi Code', 'unknown': 'Unknown',
 })
+NAMES['opencode'] = 'OpenCode'
 TREES = registry_loader.neighbor_trees(default={
     'claude': ('projects',), 'codex': ('sessions', 'archived_sessions'), 'paseo': ('paseo.db',),
 })
@@ -77,7 +78,10 @@ def _add(doc, provider, folder, *, kind=None, store=None, explicit=False):
         candidate = folder / name
         try:
             path = candidate.resolve(strict=True)
-            if provider == 'paseo':
+            if provider == 'opencode' and name == 'opencode.db':
+                if path != candidate or not _accessible(path, file=True):
+                    raise PermissionError
+            elif provider == 'paseo':
                 if path != folder / name or not _accessible(path, file=True):
                     raise PermissionError
                 path = folder
@@ -145,6 +149,12 @@ def discover(home, env=None):
     roots = delivery_roots(home, env)
     for provider, name in (('gemini', 'tmp'), ('antigravity', 'brain')):
         _add(doc, provider, roots[provider], kind=name)
+    from readers import opencode
+    for root in opencode._candidate_roots(home, env):
+        # _candidate_roots resolves the configured base and rejects links below it.
+        _add(doc, 'opencode', root, kind='opencode.db')
+        if not link(root / 'storage') and not link(root / 'storage/session'):
+            _add(doc, 'opencode', root, kind='storage/session')
     for store, root in kimi_history.roots(home, env):
         for name in (('sessions',) if store == kimi_history.CODE else ('sessions', 'imported_sessions')):
             _add(doc, 'kimi', root, kind=name, store=store)
@@ -210,7 +220,9 @@ def edit(doc, action, paths):
                 _issue(doc, folder, reason='no matching folder to exclude')
             continue
         doc['rows'] = [r for r in doc['rows'] if r['status'] == 'available' or r['path'] not in (raw, str(folder))]
-        found = False
+        found = _add(doc, 'opencode', folder, kind='opencode.db')
+        if not link(folder / 'storage') and not link(folder / 'storage/session'):
+            found |= _add(doc, 'opencode', folder, kind='storage/session')
         for provider, names in TREES.items():
             if provider != 'paseo' and folder.name in names:
                 found |= _add(doc, provider, folder.parent, kind=folder.name, explicit=True)
@@ -227,7 +239,7 @@ def question(doc):
     for available in (True, False):
         rows = [r for r in doc['rows'] if (r['status'] == 'available') == available]
         if not rows and available:
-            lines.append('No readable history folders found. You can add folders or continue with setup only.')
+            lines.append('No readable history folders found.')
         if rows and not available:
             lines.append('Skipped locations')
         for r in rows:
@@ -239,10 +251,18 @@ def question(doc):
         lines += ['• ' + ''.join(c if c.isprintable() else ascii(c)[1:-1] for c in p) for p in doc['excluded']]
     if doc['limited']:
         lines.append('I could only check some nearby folders.')
-    lines += ['You can add or exclude folders by sending their paths here, one per line.',
-              'Once you confirm, I’ll read short excerpts from the available folders. Your report stays on this '
-              'computer unless you separately approve sending results to 8Hats. You can stop at any time.',
-              'Is this the complete list?']
+    available = {r['provider'] for r in doc['rows'] if r['status'] == 'available'}
+    lines += ['To add or exclude folders, send their paths here, one per line.',
+              'I also check locally which 8Hats packages are installed here and whether your first training round is done, '
+              'only to pick the right next step. Nothing from this is uploaded.',
+              'Results stay here unless you approve an upload. You can stop at any time.']
+    if not available:
+        lines.append('May I finish the local check to suggest your next step?')
+    elif available == {'paseo'}:
+        lines.append('May I use Paseo session structure and timing only, without message text, to measure your activity?')
+    else:
+        lines.append('May I read short excerpts from the listed histories to measure your AI work?')
+
     return '\n'.join(lines)
 
 

@@ -1,6 +1,7 @@
 """Private run locations and offline artwork for the full Git checkout."""
 import hashlib
 import json
+import os
 from pathlib import Path
 
 IMAGE_SHA256 = '406603678d4b82139fd64f22b2b8e8412476ca8ce3efa4f41ee30118c150f5cd'
@@ -12,9 +13,17 @@ def run_folders(args, here):
     # Separate checkouts must never resume one another's source or upload decisions.
     key = hashlib.sha256(str(here).encode()).hexdigest()[:16]
     base = Path.home() / '.8hats' / 'checkup' / key
+    private = Path.home() / '.8hats'
     for name in ('work', 'out'):
         supplied = getattr(args, name)
-        path = Path(supplied or base / ('checkup-' + name)).resolve()
+        raw = Path(supplied or base / ('checkup-' + name))
+        if private in raw.absolute().parents:
+            if private.is_symlink():
+                raise SystemExit('Choose private --work and --out folders outside linked folders.')
+            private.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if os.name == 'posix':
+                private.chmod(0o700)
+        path = raw.resolve()
         git = (p / '.git' for p in (path, *path.parents))
         if here == path or here in path.parents or any(p.is_file() or (p / 'HEAD').is_file() for p in git):
             raise SystemExit('Choose private --work and --out folders outside Git.')

@@ -10,11 +10,8 @@ NAME_LIMIT = 80
 
 
 def next_steps(base):
-    """The four lines that are also true right after a new connection."""
-    return ('One entry in your 8Hats Cabinet stands for this computer, whether you use Claude Code, Codex or both on it.\n'
-            'A Checkup reads the Claude Code and Codex history it finds here. If you use only one of them, it covers that one.\n'
-            f'To use a package, open {base}/dashboard/packages\n'
-            'In Codex: choose a package that says it installs for Codex, then paste its prompt into a new Codex session.')
+    return ('One entry in your 8Hats account covers this computer across supported AI tools.\n'
+            f'To use a package, open {base}/dashboard/packages')
 
 
 def connected_block(base, name):
@@ -64,13 +61,13 @@ def before_link(base, token, proof_fn, call_fn, required_scopes, upload_cmd):
     """Before a code is asked for: the exit code when there is nothing to start, or None to go on and ask for one."""
     state, info = check_device(base, token, proof_fn, call_fn, required_scopes)
     if state == 'complete':
-        print(connected_block(base, info['name']) + '\nNo code was needed and nothing was changed.')
+        print('AGENT: ALREADY CONNECTED. No code was needed and nothing was changed.')
         print(f'Run {upload_cmd}')
         return 0
     if state == 'busy':
         why = f'answered {info["status"]}' if info['status'] else 'could not be reached'
-        print(f'8Hats is busy or unreachable (it {why}); no code was started and nothing was changed. Run link again in a '
-              'minute.')
+        print('SAY: I could not reach 8Hats. Shall I try again in a minute?\n'
+              f'AGENT: 8Hats {why}, no code was started and nothing was changed. Run link again only with approval.')
         return 1
     if state == 'missing_scopes':
         print(partial_line(info) + ' Asking for it now.')
@@ -88,12 +85,12 @@ def needs_allow(checked):
 
 def after_upload(checked, base, link_cmd, last_link):
     """After the report arrived. link_cmd is a function; last_link is what the last sign-in of this run recorded: a
-    computer connected just now was not 'already connected', and its next steps were printed then."""
+    computer connected just now needs no repeat status."""
     state, info = checked
     if state == 'missing_scopes':
-        print(partial_line(info) + f'\nRun {link_cmd()} to add the missing permissions.')
+        print('AGENT: Connected. Other permissions are unchanged.')
     elif state == 'complete' and (last_link.get('route'), last_link.get('state')) != ('agent-device', 'allowed'):
-        print(connected_block(base, info['name']))
+        print('AGENT: This computer is connected.')
 
 
 def _names_withheld(payload_obj):

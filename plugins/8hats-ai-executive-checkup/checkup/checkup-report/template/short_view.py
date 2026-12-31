@@ -177,13 +177,14 @@ def readings(a):
 
 def output_reading(a, v, jobs):
     tasks, summary = a.get('all_tasks_v1', ALL_TASKS_ABSENT), a.get('task_summary')
-    out = dict(key='Output', head='Output · AI reports', text=None, desc='Business job count unavailable.', notes=[], how='', count=None)
-    if tasks is None:
-        out.update(desc='Task count unavailable.')
-    elif tasks is not ALL_TASKS_ABSENT:
+    out = dict(key='Output', head='Output · AI reports', text=None,
+               desc='Tasks AI reported completing across all types of work', notes=[], how='', count=None)
+    if tasks is None or (tasks is ALL_TASKS_ABSENT and not jobs and not summary):
+        out['notes'].append('Task count unavailable.')
+        return out
+    if tasks is not ALL_TASKS_ABSENT:
         n = tasks['claimed_tasks']
-        out.update(desc='Tasks AI reported completing across all types of work', count=n,
-                   how='Each top-level task counts once. A claim alone does not verify delivery.')
+        out.update(count=n, how='Each top-level task counts once. A claim alone does not verify delivery.')
         if n or tasks['coverage'] == 'complete':
             out['text'] = f(n)
             if jobs:
@@ -276,8 +277,8 @@ def share_text(share, sample):
     return f"{'Sample, illustrative data: ' if sample else ''}{' '.join(parts)} How does your AI setup compare? https://8hats.ai/checkup"
 
 
-def case_of(a, fx, rs):
-    """Which first screen: problem (tasks or requests), gap (messages without evidence), clean, none_done, limited or unavailable."""
+def case_of(a, fx, rs, status_html=""):
+    """Which first screen: problem (tasks or requests), gap (messages without evidence), clean, none_done, limited, empty or unavailable."""
     ev = fx['done_evidence']
     if fx['advice']['headline']:
         return 'problem'
@@ -288,6 +289,8 @@ def case_of(a, fx, rs):
             return 'clean'
     act = (a.get('agent_activity_v2') or {}).get('activity')
     worked = bool(act and act['occupied_minutes']) or bool(rs[2]['count'])
+    if status_html and not worked and not a.get('chats'):
+        return 'empty'
     if not a.get('partial') and not worked and (a.get('chats') or 0) < FEW_CHATS:
         # Only the kit's own statement of no activity makes the history too short. Never a guess from a missing reading.
         idle = bool(act) and a['agent_activity_v2']['activity_coverage'] == 'complete'
@@ -307,7 +310,7 @@ def headline(case, ev, chats):
         return f'We found {found_chats(chats)} in {REPEAT_DAYS} days. Too few for a fair reading.'
     if case == 'none_done':
         return 'We found no “done” messages on business work'
-    if case == 'unavailable':
+    if case in ('unavailable', 'empty'):
         return 'Here is what we measured'
     m, n = ev['messages'], ev['without_evidence']
     said = 'AI said “done” once.' if m == 1 else f'AI said “done” {f(m)} times.'
@@ -488,10 +491,12 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html):
         status_html = ''
     asks = a['href'] == '#detail-prompt'
     compare = f'ave today’s result to compare in {REPEAT_DAYS} days.'
-    if case in ('problem', 'gap', 'clean'):
+    if case == 'empty':
+        ask = 'Keep this setup check, or run Checkup again after a full day of AI work.'
+    elif case in ('problem', 'gap', 'clean'):
         ask = 'See what happened next, and s' + compare
-    else:                        # no finding to follow up: name the tasks only when a task count was measured
-        ask = 'See your tasks in detail, and s' + compare if rs[2]['text'] is not None else 'S' + compare
+    else:                        # no finding to follow up: name the tasks only when there are some
+        ask = 'See your tasks in detail, and s' + compare if rs[2]['count'] else 'S' + compare
     lead = f'<p class="big">{ask}</p>' if asks else ''
     note = f'<p class="nt">Copies a prompt for your {html.escape(tool)} chat. You approve what is uploaded.</p>' if asks else ''
     body += f'<div class="act">{lead}{detail_link(a, "btn xl")}{note}{slot}{status_html}</div>'
@@ -655,7 +660,11 @@ def comeback(case, fx, window):
             text = last_result(advice)
         kept = 'The reminder includes today’s result, so choose a private calendar.'
     else:
-        panel = '<p class="big mt12">Try the prompt above. Then run another Checkup on the same setup and compare the two reports.</p>'
+        if case == 'empty':
+            panel = ('<p class="big mt12">Work with your AI agent for at least one full day (today is not counted until tomorrow), '
+                     'then run Checkup again to get your first readings.</p>')
+        else:
+            panel = '<p class="big mt12">Try the prompt above. Then run another Checkup on the same setup and compare the two reports.</p>'
         text = 'Run Checkup again on the same setup and compare.' if whole else 'Run Checkup again and compare.'      # no result from a restricted reading
         kept = 'The reminder stays in your calendar.'
     return (f'<section class="sec w back" aria-labelledby="back-h"><div class="two mid"><div><h2 id="back-h">{title}</h2>{panel}'
@@ -704,6 +713,7 @@ def how_we_count(a, rs, chat_note):
 
 def more(a, case, rs, chat_note, local, findings_html, image):
     href = html.escape(a['href'])
+    opens = ' data-detail' if href == '#detail-prompt' else ''
 
     def to(part):
         return href + part if href == 'detailed.html' or href[0] == '/' and '#' not in href else href
@@ -721,7 +731,7 @@ def more(a, case, rs, chat_note, local, findings_html, image):
     if insight and profile and (page.get('limits') or {}).get('labels'):
         insight += f'<p class="nt">{LESS_CERTAIN}</p>'
     body += insight + evidence + how_we_count(a, rs, chat_note)
-    body += f'<p><a class="quiet" href="{to("#prompts")}">Explore the prompts in your free detailed report →</a></p>'      # no second prompt here
+    body += f'<p><a class="quiet" href="{to("#prompts")}"{opens}>Explore the prompts in your free detailed report →</a></p>'      # no second prompt here
     if local:
         body += setup_change(a, to)
     d = a['driver']
@@ -731,7 +741,7 @@ def more(a, case, rs, chat_note, local, findings_html, image):
         button = f'<div class="tr">{CARD_BUTTON}</div>' if image else ''
         body += (f'<details class="tap driver-link"><summary>Discover your AI driver style</summary><div class="in" id="driver">'
                  f'<p class="nt">What kind of AI driver are you?</p><h3>{d["title"]}</h3><p>{d["teaser"]}</p>{caveat}'
-                 f'<a class="quiet" href="{to("#driver")}">{opened} →</a>{button}{im("r-" + d["key"], ALT["r-" + d["key"]], "pic")}</div></details>')
+                 f'<a class="quiet" href="{to("#driver")}"{opens}>{opened} →</a>{button}{im("r-" + d["key"], ALT["r-" + d["key"]], "pic")}</div></details>')
     if not evidence:
         body += retention(a, active, tasks)
     body += invite(a)      # the LinkedIn card and post, where this report has them
@@ -761,7 +771,7 @@ def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI ag
     """slot, findings_html, about_html and status_html are trusted HTML from the caller. slot holds the upload instruction."""
     fx, window = facts(a, upload), window_of(a)
     rs, chat_note = readings(a)
-    case = case_of(a, fx, rs)
+    case = case_of(a, fx, rs, status_html)
     limited = case == 'limited'
     share = {} if limited else share_fields(a)
     image = local_card(a) if local else None
@@ -788,6 +798,6 @@ def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI ag
             request = f'<details class="fold send"><summary>Get the detailed report</summary><div class="in">{slot}{action}</div></details>'
     about = f'<details class="fold" id="upload"><summary>What is uploaded</summary><div class="in">{ABOUT if about_html is None else about_html}</div></details>'
     rest = f'<section class="sec w" aria-label="More">{why}{request}{more(a, case, rs, chat_note, local, findings_html, image)}{about}</section>'
-    footer = f'<footer><span>8Hats AI Executive Checkup. Your detailed report stays private.</span>{method("footer")}</footer>'
+    footer = f'<footer><span>8Hats AI Executive Checkup. Your chats stay private. Free accounts join the Benchmark to open the Detailed Report. Paid accounts can keep results private.</span>{method("footer")}</footer>'
     return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, fx['advice'], fx['where'], fx['limits']['labels']) + comeback(case, fx, window) + rest + '</main>' + footer
             + result_dialog(share, a['ex']) + (share_preview(image) if image else '') + dialogs(a))

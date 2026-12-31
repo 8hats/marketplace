@@ -46,7 +46,20 @@ if(pv){id('postcopy').onclick=()=>copy('post','posthint','Post copied. Paste it 
 id('imagecopy').onclick=async()=>{try{await navigator.clipboard.write([new ClipboardItem({'image/png':fetch(img.src).then(r=>r.blob())})]);id('imagehint').textContent='Image copied. Paste it into LinkedIn before copying the text.'}catch{id('imagehint').textContent='Image copy is unavailable here. Download the PNG and add it as a photo.'}}}
 const copyFallback=(t,title)=>{const d=id('fallback'),box=d.querySelector('textarea');d.querySelector('h2').textContent=title;box.value=t;if(!d.open)d.showModal();box.select()};
 $('[data-prompt]').forEach(b=>b.onclick=async()=>{const t=id(b.dataset.prompt).innerText,status=b.closest('.tr')?.querySelector('.prompt-copy-status');try{await navigator.clipboard.writeText(t);b.textContent='Copied';if(status)status.textContent='Prompt copied.'}catch{copyFallback(t,'Copy this prompt');if(status)status.textContent='Prompt selected. Use Copy on your device.'}});
-$('[data-copy-cmd]').forEach(b=>b.onclick=async()=>{const t=id(b.dataset.copyCmd).textContent,status=b.closest('.bt-cmd-row').querySelector('.bt-copy-status');try{await navigator.clipboard.writeText(t);status.textContent='Command copied.'}catch{copyFallback(t,'Copy this command');status.textContent='Command selected. Use Copy on your device.'}});
+const copyCommand=async text=>{
+ try{await navigator.clipboard.writeText(text);return true}catch{}
+ const field=document.createElement('textarea');
+ field.value=text;
+ field.readOnly=true;
+ field.style.cssText='position:fixed;top:0;opacity:0';
+ document.body.appendChild(field);
+ try{field.select();return document.execCommand('copy')}catch{return false}finally{field.remove()}
+};
+$('[data-copy-cmd]').forEach(b=>b.onclick=async()=>{
+ const t=id(b.dataset.copyCmd).textContent,status=b.closest('.bt-cmd-row').querySelector('.bt-copy-status');
+ if(await copyCommand(t)){status.textContent='Command copied.';b.focus()}
+ else{copyFallback(t,'Copy this command');status.textContent='Command selected. Use Copy on your device.'}
+});
 $('[data-feedback]').forEach(b=>b.onclick=()=>{id('draft').value=b.dataset.draft||'I think a Checkup result may be incorrect. Here’s what I noticed: ';id('draftstatus').textContent='';id('response').showModal()});id('copydraft').onclick=()=>copy('draft','draftstatus','Note copied. Open Feedback to paste and send.');
 const v=$('[data-vote]');v.forEach(b=>b.onclick=()=>{v.forEach(e=>e.setAttribute('aria-pressed',e===b));root.querySelector('.votestatus').textContent='Selected for this preview. No feedback sent.'});
 $('[data-pause]').forEach(b=>b.onclick=()=>{$('[data-pause]').forEach(x=>x.setAttribute('aria-pressed',x===b));$('[data-pd]').forEach(d=>d.hidden=d.dataset.pd!==b.dataset.pause)});
