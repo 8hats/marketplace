@@ -26,19 +26,40 @@ export function installShim(root, source) {
   return filename;
 }
 
-/**
- * Deletes the shims of other versions, so that a command which an agent kept from one does not run any more. A shim
- * that is already running goes on. Only for Cabinet: an ordinary shim makes no check that an older one lacks, so there
- * this would only break the commands that agents still have.
- */
-export function retireShims(shim, log) {
-  const directory = path.dirname(shim), report = error => log(`could not delete an old shim code=${codeOf(error)}`);
+/** Runs `change` for the shim of each other version. What fails is logged and stops nothing. */
+function eachOther(shim, log, what, change) {
+  const directory = path.dirname(shim), report = error => log(`could not ${what} an old shim code=${codeOf(error)}`);
   let entries = [];
   try { entries = readdirSync(directory, { withFileTypes: true }); } catch (error) { report(error); }
   for (const entry of entries) {
     if (!entry.isFile() || !/^shim-[a-f0-9]{64}\.mjs$/.test(entry.name) || entry.name === path.basename(shim)) continue;
-    try { rmSync(path.join(directory, entry.name), { force: true }); } catch (error) { report(error); }
+    try { change(path.join(directory, entry.name)); } catch (error) { report(error); }
   }
+}
+
+/**
+ * Deletes the shims of other versions, so that a command which an agent kept from one does not run any more. A shim
+ * that is already running goes on. Only for Cabinet: elsewhere this would break the commands that agents still have.
+ */
+export function retireShims(shim, log) {
+  eachOther(shim, log, 'delete', file => rmSync(file, { force: true }));
+}
+
+/**
+ * Puts the current program in the place of the shims of other versions. So a command that an agent kept from before an
+ * update goes on working, with the checks of now: until 0.7.0 the shim also ran for another agent. One that cannot be
+ * replaced is deleted, so that it does not run without them. A version that is installed again writes its own shim anew.
+ */
+export function renewShims(shim, source, log) {
+  eachOther(shim, log, 'renew', file => {
+    try {
+      const current = readRegularFile(file);
+      if (current && current.toString('utf8') !== source) writeFileAtomically(file, source);
+    } catch (error) {
+      // Often still possible, for example on a full disk.
+      try { rmSync(file, { force: true }); } catch { throw error; }
+    }
+  });
 }
 
 /** The folder with an agent's token and saved answers, checked. Ask for it again before each use. */

@@ -141,6 +141,8 @@ test('shared storage runtime folder itself is refused', () => {
   const stat = options.io.lstatSync;
   options.io.lstatSync = file => file === runtime ? { ...stat(file), mode: 0o775 } : stat(file);
   assert.throws(() => checkRuntime(root, options), error => error.code === 'unsafe_runtime' && error.message.includes("chmod g-w -- '" + runtime + "'"));
+  // The quotes show where the command ends, as in the other texts for the owner.
+  assert.throws(() => checkRuntime(root, options), error => error.message.endsWith(` run "chmod g-w -- '${runtime}'".`));
 });
 
 test('Cabinet reports a shared CLI parent without trying a replacement', () => {
@@ -394,7 +396,8 @@ os.setxattr(sys.argv[1], 'system.posix_acl_access', struct.pack('<I',2) + b''.jo
 });
 
 test('saved seats poll and API hooks work when no interpreter can be launched', async t => {
-  const { setup, start, allPoll, shimSettings, FakePaseo } = await import('../test-support/plugin.mjs');
+  const { anyNode, setup, start, allPoll, shimSettings, FakePaseo } = await import('../test-support/plugin.mjs');
+  anyNode(t);
   const { root, room } = await setup(t, { origin: 'https://app.agentscoworking.com', cabinetStorage: true });
   const original = fs.lstatSync;
   t.mock.method(fs, 'lstatSync', (file, options) => [process.execPath, '/usr/bin/node', '/usr/local/bin/node'].includes(file) ? undefined : original(file, options));

@@ -207,10 +207,10 @@ test('a file named by its path is not sent on to a shell command that does not h
   stopBeforeRemoval(t, () => shim.close());
   await shim.open();
   const send = async () => (await shim.call('ac_send_file', { path: '/tmp/x.txt' })).error;
-  assert.match((await send()).message, /Run this in your shell/);
+  assert.match((await send()).message, /Run the command at the end of this answer in your shell.*The command:\n/s);
   const repair = hideNode(t), unsafe = await send();
   assert.equal(unsafe.code, 'path_not_supported');
-  assert.doesNotMatch(unsafe.message, /Run this in your shell/);
+  assert.doesNotMatch(unsafe.message, /Run the command|The command:/);
   assert.ok(unsafe.message.includes(process.execPath + ': Not found.'), unsafe.message);
   assert.match(unsafe.message, /Ask the owner to repair this.* pass data_base64 and filename/);
   assert.equal((await shim.call('ac_send_file', { filename: 'x.txt', data_base64: 'eA==' })).isError, undefined, 'the way that it names works');
@@ -219,7 +219,7 @@ test('a file named by its path is not sent on to a shell command that does not h
   start(t, root, room, { cabinet: true });
   await allPoll(room, ['agent-a'], since);
   const started = await send();
-  assert.doesNotMatch(started.message, /Run this in your shell|data_base64/);
+  assert.doesNotMatch(started.message, /Run the command|The command:|data_base64/);
   assert.match(started.message, /reload the plugin, and then send the file again\. Do not have this agent opened again/);
   repair();
 });
@@ -264,7 +264,7 @@ test('an outdated shim names the repair before it lets the agent be opened again
   for (const { message } of unsafe) {
     assert.ok(message.includes(process.execPath + ': Not found.'), message);
     assert.match(message, /Ask the owner to repair this.* Do not have this agent opened again before that/);
-    assert.doesNotMatch(message, /data_base64|Run this in your shell|reload the plugin/);
+    assert.doesNotMatch(message, /data_base64|Run the command|The command:|reload the plugin/);
   }
   assert.equal(await shimSettings(second, 'agent-a'), undefined, 'opened now, the agent has no room tools');
   assert.equal((await shim.call('ac_message', { text: 'Still sent' })).sent, true);
@@ -273,7 +273,7 @@ test('an outdated shim names the repair before it lets the agent be opened again
   assert.deepEqual(safe.map(error => error?.code), ['path_not_supported', 'outdated_shim']);
   for (const { message } of safe) {
     assert.match(message, /Open the agent again/);
-    assert.doesNotMatch(message, /data_base64|Run this in your shell/);
+    assert.doesNotMatch(message, /data_base64|Run the command|The command:/);
   }
   assert.equal(room.files.length, 0);
   const current = new ShimClient(await shimSettings(second, 'agent-a'));

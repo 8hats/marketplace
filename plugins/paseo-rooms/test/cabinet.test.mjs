@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agents, allPoll, FakePaseo, runRooms, setup, start } from '../test-support/plugin.mjs';
+import { agents, allPoll, anyNode, FakePaseo, runRooms, setup, start } from '../test-support/plugin.mjs';
 import { changeRecord, expiresSoon, scratch, until } from '../test-support/storage.mjs';
 
 const origin = 'https://app.agentscoworking.com';
@@ -15,6 +15,7 @@ test('Cabinet rejects a daemon override before opening any seat', async t => {
 });
 
 test('Cabinet refuses foreign saved seats before polling or renewal, other seats still poll without redirects', async t => {
+  anyNode(t);
   const { root, room, ids } = await setup(t, { origin, cabinetStorage: true });
   changeRecord(root, agents[0], ids[agents[0]], { origin: 'https://else.invalid', ...expiresSoon() });
   changeRecord(root, agents[1], ids[agents[1]], { origin: origin + ':444' });

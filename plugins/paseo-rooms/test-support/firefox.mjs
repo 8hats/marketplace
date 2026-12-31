@@ -74,8 +74,11 @@ export class Firefox {
     return answer.promise.finally(() => clearTimeout(timer));
   }
   get processes() { return family(this.child.pid).length; }
-  open(url) { return this.send('browsingContext.navigate', { context: this.tab, url, wait: 'complete' }); }
+  open(url, wait = 'complete') { return this.send('browsingContext.navigate', { context: this.tab, url, wait }); }
   size(width, height) { return this.send('browsingContext.setViewport', { context: this.tab, viewport: { width, height } }); }
+  /** Installs a function that Firefox runs in every new page and frame before its own scripts. Returns its id. */
+  async addPreloadScript(functionDeclaration) { return (await this.send('script.addPreloadScript', { functionDeclaration })).script; }
+  removePreloadScript(script) { return this.send('script.removePreloadScript', { script }); }
   /** The frames inside the tab, from the outside in. */
   async frames() {
     const all = [], walk = items => { for (const item of items ?? []) { all.push(item); walk(item.children); } };
@@ -108,7 +111,8 @@ export class Firefox {
   async type(text, context = this.tab) {
     await this.send('input.performActions', { context, actions: [{ type: 'key', id: 'keys', actions: [...text].flatMap(value => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] });
   }
-  async picture(file) { writeFileSync(file, Buffer.from((await this.send('browsingContext.captureScreenshot', { context: this.tab, origin: 'viewport' })).data, 'base64')); }
+  async screenshot() { return Buffer.from((await this.send('browsingContext.captureScreenshot', { context: this.tab, origin: 'viewport' })).data, 'base64'); }
+  async picture(file) { writeFileSync(file, await this.screenshot()); }
 
   async stop() {
     await this.send('browser.close', {}).catch(() => {});

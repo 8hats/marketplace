@@ -894,7 +894,7 @@ test('T11: after yes before reload status & second protect; after reload all gua
   const tiedSettings = await shimSettings(reloaded, 'agent-a');
   assert.equal(tiedSettings.env.PATH, '/dev/null');
   assert.equal(tiedSettings.env.NODE_OPTIONS, '');
-  assert.equal(fs.readFileSync(path.join(a.storage, 'runtime', 'rooms.mjs'), 'utf8').split('\n')[0], '#!' + process.execPath);
+  assert.equal(fs.readFileSync(path.join(a.storage, 'runtime', 'rooms.mjs'), 'utf8').split('\n')[0], '#!/usr/bin/node', 'the Node of the Paseo that the test gave the plugin');
 
   // Unread message from before protect is still there!
   const shim = new ShimClient(tiedSettings);

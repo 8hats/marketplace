@@ -14,10 +14,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { FRAME_COVER_MS, FRAME_GIVE_UP_MESSAGE, isDark } from '../client/view.mjs';
 import { ThrowawayDaemon } from '../test-support/daemon.mjs';
 import { talk } from '../test-support/example-talk.mjs';
 import { fakeAuthor, FakeRoom } from '../test-support/fake-room.mjs';
 import { Firefox } from '../test-support/firefox.mjs';
+import { makeLateReadyPreload } from '../test-support/late-ready.mjs';
+import { createOpeningPictureJudge } from '../test-support/png-light.mjs';
 import { readRecord, until } from '../test-support/storage.mjs';
 
 const daemon = new ThrowawayDaemon(), { work, root, paseo } = daemon, room = new FakeRoom({ pollMs: 300, joinEvents: true });
@@ -42,7 +45,95 @@ async function rooms(args, link) {
   return { code, text: Buffer.concat(parts).toString().trim() };
 }
 
-let firefox, release;
+let firefox, release, step3bOpenings = null;
+
+/** Collects diagnostics for every child frame in the current tab, including the app's own `srcdoc` length. */
+async function inspectAllFrames(browser) {
+  const bidiFrames = await browser.frames().catch(() => []);
+  const appIframes = await browser.run(`(() => [...document.querySelectorAll('iframe')].map((el, index) => {
+    const rect = el.getBoundingClientRect();
+    const rawSrcdoc = el.hasAttribute('srcdoc') ? el.getAttribute('srcdoc') : (el.srcdoc || null);
+    return {
+      index,
+      title: el.title ?? '',
+      testId: el.getAttribute('data-testid'),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      srcdocLength: rawSrcdoc === null ? null : rawSrcdoc.length,
+    };
+  }))()`).catch(() => []);
+  const details = [];
+  for (let index = 0; index < bidiFrames.length; index++) {
+    const frame = bidiFrames[index];
+    const appIframe = appIframes[index] ?? null;
+    const inner = await browser.run(`(() => {
+      const root = document.documentElement, body = document.body;
+      const recorder = window.__paseoThemeRecorder ?? null;
+      const scripts = document.scripts ? document.scripts.length : 0;
+      const rows = document.querySelectorAll('.msg-card').length;
+      const notice = document.getElementById('notice')?.textContent ?? null;
+      const paseoStartRan = Boolean(root && root.dataset && root.dataset.paseoPlatform);
+      const ourScriptRan = recorder
+        ? recorder.messageListenersAdded > 0
+        : (rows > 0 || (notice !== null && notice !== 'Loading…') ? true : (document.getElementById('groups') ? null : false));
+      return {
+        address: location.href,
+        title: document.title,
+        readyState: document.readyState,
+        width: innerWidth,
+        height: innerHeight,
+        bodyElements: body ? body.querySelectorAll('*').length : null,
+        scripts,
+        paseoStartRan,
+        paseoPlatform: root?.dataset?.paseoPlatform ?? null,
+        ourScriptRan,
+        openingTheme: root?.dataset?.theme ?? null,
+        rows,
+        notes: recorder?.notes ?? [],
+        hold: recorder?.hold ?? null,
+      };
+    })()`, frame.context).catch(error => ({ error: String(error) }));
+    details.push({
+      context: frame.context,
+      address: inner.address ?? frame.url ?? null,
+      title: inner.title ?? null,
+      readyState: inner.readyState ?? null,
+      width: inner.width ?? appIframe?.width ?? null,
+      height: inner.height ?? appIframe?.height ?? null,
+      bodyElements: inner.bodyElements ?? null,
+      paseoStartRan: inner.paseoStartRan ?? null,
+      ourScriptRan: inner.ourScriptRan ?? null,
+      notes: inner.notes ?? [],
+      hold: inner.hold ?? null,
+      srcdocLength: appIframe?.srcdocLength ?? null,
+      ...(inner.paseoPlatform !== undefined && { paseoPlatform: inner.paseoPlatform }),
+      ...(inner.openingTheme !== undefined && { openingTheme: inner.openingTheme }),
+      ...(inner.scripts !== undefined && { scripts: inner.scripts }),
+      ...(inner.rows !== undefined && { rows: inner.rows }),
+      ...(inner.error && { error: inner.error }),
+      ...(appIframe && { appIframe }),
+    });
+  }
+  for (let index = bidiFrames.length; index < appIframes.length; index++) {
+    const appIframe = appIframes[index];
+    details.push({
+      context: null,
+      address: null,
+      title: appIframe.title ?? null,
+      readyState: null,
+      width: appIframe.width ?? null,
+      height: appIframe.height ?? null,
+      bodyElements: null,
+      paseoStartRan: null,
+      ourScriptRan: null,
+      notes: [],
+      hold: null,
+      srcdocLength: appIframe.srcdocLength ?? null,
+      appIframe,
+    });
+  }
+  return details;
+}
 try {
   // 1. The bundle as an operator gets it, installed in a daemon that serves the web app.
   release = mkdtempSync('/var/tmp/paseo-rooms-release-');
@@ -137,6 +228,635 @@ try {
     }
   }
   step({ step: 'light and dark, three widths', looks });
+
+  // 3b. Opening theme from the very first animation frame: dark must never paint light first, light must stay light.
+  // In Paseo 0.22.4 (HtmlFrame, modules 2281/2287), the frame bootstrap sends `{ __paseoHtmlFrame: { type: 'ready', token } }`
+  // OUT to the parent on load and never waits for any message from the app. Holding back messages sent INTO our frame for
+  // 700 ms from the first one keeps the opening state visible across animation frames and pictures without disturbing Paseo.
+  const THEME_RECORDER = `function () {
+    let isFrame = false;
+    try { isFrame = window !== window.top; } catch { isFrame = true; }
+    if (!isFrame || window.__paseoThemeRecorder || typeof requestAnimationFrame !== 'function') return;
+    const HOLD_MS = 700;
+    const installedAt = performance.now();
+    const readyStateAtInstall = document.readyState;
+    const hadBodyAtInstall = Boolean(document.body);
+    const scriptsAtInstall = document.scripts?.length ?? 0;
+    const notes = [];
+    const hold = {
+      holdMs: HOLD_MS,
+      active: false,
+      startedAt: null,
+      releasedAt: null,
+      heldCount: 0,
+      deliveredCount: 0,
+    };
+    const recorder = {
+      installedAt,
+      readyStateAtInstall,
+      hadBodyAtInstall,
+      scriptsAtInstall,
+      messageListenersAdded: 0,
+      hold,
+      notes,
+    };
+    const queued = [];
+    const heldEvents = new WeakSet();
+    const wrappedMap = new WeakMap();
+    const invokeListener = (listener, ctx, event) => {
+      if (typeof listener === 'function') listener.call(ctx, event);
+      else if (listener && typeof listener.handleEvent === 'function') listener.handleEvent(event);
+    };
+    const flushHeld = () => {
+      hold.active = false;
+      hold.releasedAt = performance.now();
+      const items = queued.splice(0);
+      for (const item of items) {
+        hold.deliveredCount += 1;
+        try {
+          invokeListener(item.listener, item.ctx, item.event);
+        } catch (error) {
+          setTimeout(() => { throw error; }, 0);
+        }
+      }
+    };
+    const isOurFrame = () => document.title === 'Open in this room' || Boolean(document.getElementById('groups'));
+    const isPaseoInternal = data => Boolean(data && typeof data === 'object' && '__paseoHtmlFrame' in data);
+    const origAdd = window.addEventListener;
+    const origRemove = window.removeEventListener;
+    window.addEventListener = function (type, listener, options) {
+      if (type !== 'message' || !listener || (typeof listener !== 'function' && typeof listener.handleEvent !== 'function')) {
+        return origAdd.call(this, type, listener, options);
+      }
+      recorder.messageListenersAdded += 1;
+      const wrapped = function (event) {
+        if (
+          hold.releasedAt === null &&
+          event &&
+          event.source === window.parent &&
+          isOurFrame() &&
+          !isPaseoInternal(event.data)
+        ) {
+          if (hold.startedAt === null) {
+            hold.startedAt = performance.now();
+            hold.active = true;
+            setTimeout(flushHeld, HOLD_MS);
+          }
+          if (!heldEvents.has(event)) {
+            heldEvents.add(event);
+            hold.heldCount += 1;
+          }
+          void event.data;
+          void event.source;
+          queued.push({ ctx: this, listener, event });
+          return;
+        }
+        invokeListener(listener, this, event);
+      };
+      let list = wrappedMap.get(listener);
+      if (!list) { list = []; wrappedMap.set(listener, list); }
+      const capture = typeof options === 'boolean' ? options : Boolean(options && options.capture);
+      list.push({ capture, wrapped });
+      return origAdd.call(this, type, wrapped, options);
+    };
+    window.removeEventListener = function (type, listener, options) {
+      if (type === 'message' && listener) {
+        const list = wrappedMap.get(listener);
+        if (list) {
+          const capture = typeof options === 'boolean' ? options : Boolean(options && options.capture);
+          const idx = list.findIndex(entry => entry.capture === capture);
+          if (idx !== -1) {
+            const [{ wrapped }] = list.splice(idx, 1);
+            return origRemove.call(this, type, wrapped, options);
+          }
+        }
+      }
+      return origRemove.call(this, type, listener, options);
+    };
+    let firstAt = null;
+    const note = rafTime => {
+      const time = performance.now();
+      if (firstAt === null) firstAt = time;
+      const root = document.documentElement, body = document.body;
+      notes.push({
+        time,
+        rafTime,
+        elapsed: Math.round(time - firstAt),
+        holding: hold.active,
+        theme: root?.dataset?.theme ?? null,
+        colorScheme: root ? getComputedStyle(root).colorScheme : null,
+        bodyBg: body ? getComputedStyle(body).backgroundColor : null,
+        hasBody: Boolean(body),
+      });
+      if (time - firstAt < 5000 || hold.active) requestAnimationFrame(note);
+    };
+    window.__paseoThemeRecorder = recorder;
+    requestAnimationFrame(note);
+  }`;
+  const isOpaque = colour => {
+    if (!colour || colour === 'transparent') return false;
+    const rgba = /^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i.exec(colour.trim());
+    if (rgba) return Number(rgba[1]) > 0;
+    const slash = /\/\s*([\d.]+)%?\s*\)$/.exec(colour.trim());
+    if (slash) return Number(slash[1]) > 0;
+    return true;
+  };
+  const isLightNote = note => (Boolean(note.bodyBg) && isOpaque(note.bodyBg) && !isDark(note.bodyBg)) || note.colorScheme === 'light';
+  const isDarkNote = note => (Boolean(note.bodyBg) && isOpaque(note.bodyBg) && isDark(note.bodyBg)) || note.colorScheme === 'dark';
+  const measureLight = notes => {
+    let lightCount = 0, lightMs = 0;
+    for (let i = 0; i < notes.length; i++) {
+      if (!isLightNote(notes[i])) continue;
+      lightCount++;
+      if (i + 1 < notes.length) lightMs += Math.max(0, notes[i + 1].time - notes[i].time);
+    }
+    return { total: notes.length, lightCount, lightMs: Math.round(lightMs) };
+  };
+  const inspectPageFrame = async (rows = 18) => {
+    for (const { context } of await firefox.frames().catch(() => [])) {
+      const state = await firefox.run(
+        `innerWidth > 0 && (document.title === 'Open in this room' || Boolean(document.getElementById('groups'))) ? { rows: document.querySelectorAll('.msg-card').length, holding: Boolean(window.__paseoThemeRecorder?.hold?.active) } : null`,
+        context,
+      ).catch(() => null);
+      if (state) return { context, hasRows: state.rows === rows, holding: state.holding };
+    }
+    return null;
+  };
+  const findVisiblePage = async (rows = 18) => {
+    const state = await inspectPageFrame(rows);
+    return state?.hasRows ? state.context : null;
+  };
+  const hasVisibleMenuButton = () => firefox.run(`(() => {
+    for (const old of document.querySelectorAll('[data-check="menu-button"]')) old.removeAttribute('data-check');
+    for (const element of document.querySelectorAll('[data-testid="menu-button"]')) {
+      const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+      if (box.width <= 0 || box.height <= 0) continue;
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) <= 0) continue;
+      const cx = Math.round(box.x + box.width / 2), cy = Math.round(box.y + box.height / 2);
+      if (cx < 0 || cx >= innerWidth || cy < 0 || cy >= innerHeight) continue;
+      const top = document.elementFromPoint(cx, cy);
+      if (!top || !(top === element || element.contains(top) || top.contains(element) || element.parentElement?.contains(top))) continue;
+      element.setAttribute('data-check', 'menu-button');
+      return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
+    }
+    return null;
+  })()`);
+  const hasVisibleItem = () => firefox.run(`(() => {
+    for (const old of document.querySelectorAll('[data-check="item"]')) old.removeAttribute('data-check');
+    for (const element of document.querySelectorAll('*')) {
+      if (element.childElementCount !== 0 || element.textContent !== 'Room requests') continue;
+      const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+      if (box.width <= 0 || box.height <= 0) continue;
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) <= 0) continue;
+      if (box.left < 0 || box.right > innerWidth || box.top < 0 || box.bottom > innerHeight) continue;
+      const cx = Math.round(box.x + box.width / 2), cy = Math.round(box.y + box.height / 2);
+      const top = document.elementFromPoint(cx, cy);
+      if (!top || !(top === element || element.contains(top) || top.contains(element) || element.parentElement?.parentElement?.contains(top))) continue;
+      element.setAttribute('data-check', 'item');
+      return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
+    }
+    return null;
+  })()`);
+  const MAX_PICTURES = 40, EXTRA_AFTER_ROWS = 3, SERIES_TIMEOUT_MS = 20000;
+  const preload = await firefox.addPreloadScript(THEME_RECORDER);
+  const openings = [], openingProblems = [];
+  step3bOpenings = openings;
+  try {
+    const checkOpening = async ({ theme, width, height, how, takePictures }) => {
+      const label = `${theme} ${width} ${how}`;
+      await firefox.size(width, height);
+      // Leave any previous Room requests frame so we never read notes from an older iframe.
+      await firefox.open(`${app}/favicon.ico`);
+      await setTheme(theme);
+      let openedAt;
+      if (how === 'click') {
+        await firefox.open(app);
+        if (width < 600) {
+          await firefox.until(hasVisibleMenuButton, `the side bar button (${label})`, 60000);
+          assert.notEqual(await firefox.run('location.pathname'), address, 'must start on another screen before opening the side bar');
+          await firefox.click('[data-check="menu-button"]');
+          let previousSpot = null;
+          await firefox.until(async () => {
+            const spot = await hasVisibleItem();
+            const settled = Boolean(spot && previousSpot && spot.x === previousSpot.x && spot.y === previousSpot.y);
+            previousSpot = spot;
+            return settled;
+          }, `the item in the opened side bar (${label})`, 60000);
+        } else {
+          await firefox.until(hasItem, 'the item in the side bar', 60000);
+        }
+        assert.notEqual(await firefox.run('location.pathname'), address, 'must start on another screen before clicking the side bar item');
+        openedAt = Date.now();
+        await firefox.click('[data-check="item"]');
+      } else {
+        openedAt = Date.now();
+        await firefox.open(`${app}${address}`, takePictures ? 'none' : 'complete');
+      }
+      const pictures = [];
+      const pictureJudge = theme === 'dark' && takePictures ? createOpeningPictureJudge({ how }) : null;
+      let found = null, picturesTaken = 0, differentPictures = 0, picturesKept = 0, picturesWhileHeld = 0, pictureWhileFrameWithoutRows = false, seriesTimedOut = false;
+      if (takePictures) {
+        const seriesDeadline = openedAt + SERIES_TIMEOUT_MS;
+        let previousBytes = null, afterRows = 0, frameWithoutRowsBefore = false, holdingBefore = false;
+        while (true) {
+          if (Date.now() >= seriesDeadline) {
+            seriesTimedOut = true;
+            break;
+          }
+          const elapsedMs = Math.max(0, Date.now() - openedAt);
+          const bytes = await firefox.screenshot().catch(() => null);
+          if (!bytes) {
+            await delay(25);
+            continue;
+          }
+          picturesTaken++;
+          if (!previousBytes || !bytes.equals(previousBytes)) {
+            previousBytes = bytes;
+            differentPictures++;
+            if (pictureJudge) pictureJudge.add(bytes, { number: differentPictures, elapsedMs });
+            if (picturesKept < MAX_PICTURES) {
+              picturesKept++;
+              if (out) {
+                const file = `open-${theme}-${width}-${how}-${String(picturesKept).padStart(2, '0')}-${elapsedMs}ms.png`;
+                writeFileSync(path.join(out, file), bytes);
+                pictures.push(file);
+              }
+            }
+          }
+          if (found) {
+            afterRows++;
+            if (afterRows >= EXTRA_AFTER_ROWS) break;
+          } else {
+            if (frameWithoutRowsBefore) pictureWhileFrameWithoutRows = true;
+            const state = await inspectPageFrame();
+            if (holdingBefore && state?.holding) picturesWhileHeld++;
+            holdingBefore = Boolean(state?.holding);
+            if (state?.hasRows) {
+              found = state.context;
+              frameWithoutRowsBefore = false;
+              holdingBefore = false;
+            } else {
+              frameWithoutRowsBefore = Boolean(state && !state.hasRows);
+            }
+          }
+        }
+        if (seriesTimedOut) {
+          openingProblems.push(`${label}: picture series ended after ${SERIES_TIMEOUT_MS / 1000} seconds (${found ? `only ${afterRows} of ${EXTRA_AFTER_ROWS} pictures taken after rows` : 'our page with its rows did not appear'})`);
+        }
+      }
+      const pictureLight = pictureJudge ? pictureJudge.summary() : null;
+      if (pictureJudge) {
+        for (const line of pictureJudge.problemLines(label)) openingProblems.push(line);
+        if (pictureLight.judged === 0) openingProblems.push(`${label}: no non-blank opening picture was judged`);
+      }
+      const pictureLightFields = pictureLight
+        ? { picturesJudged: pictureLight.judged, blankPicturesSkipped: pictureLight.blankSkipped, highestLightPercent: pictureLight.highestLightPercent }
+        : { picturesJudged: 0, blankPicturesSkipped: 0, highestLightPercent: null };
+      if (!found && seriesTimedOut) {
+        const frames = await inspectAllFrames(firefox);
+        const entry = {
+          theme, window: width, how, notes: 0, notesWhileHeld: 0, heldMessages: 0, deliveredHeldMessages: 0, heldMs: null,
+          light: 0, lightMs: 0, dark: 0, withoutBody: 0,
+          installedBeforePage: false, firstNoteBeforePaint: false, earliestPaint: null, firstNote: null,
+          picturesTaken, picturesKept, picturesWhileHeld, pictureWhileHeld: picturesWhileHeld > 0,
+          pictureWhileFrameWithoutRows, ...pictureLightFields, seriesTimedOut: true, pictures, frames,
+        };
+        openings.push(entry);
+        console.log(`opening ${label}: picture series timed out after ${SERIES_TIMEOUT_MS / 1000}s, ${picturesTaken} pictures (${picturesKept} kept, whileHeld=${picturesWhileHeld}, frameWithoutRows=${pictureWhileFrameWithoutRows}, maxLight=${pictureLightFields.highestLightPercent}%, skipped=${pictureLightFields.blankPicturesSkipped})`);
+        return;
+      }
+      page = found ?? await firefox.until(findVisiblePage, `the page with its rows (${label})`, 60000);
+      // Let at least two animation frames complete in the page frame so the recorder has sampled it even on a fast render.
+      await firefox.run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', page);
+      const { recorder, paints } = await firefox.run(`(() => ({
+        recorder: window.__paseoThemeRecorder ?? null,
+        paints: typeof performance.getEntriesByType === 'function' ? performance.getEntriesByType('paint').map(entry => ({ name: entry.name, startTime: entry.startTime })) : [],
+      }))()`, page);
+      const notes = recorder?.notes ?? [];
+      const hold = recorder?.hold ?? null;
+      const heldMessages = hold?.heldCount ?? 0;
+      const deliveredHeldMessages = hold?.deliveredCount ?? 0;
+      const heldMs = hold?.startedAt != null && hold?.releasedAt != null ? Math.round(hold.releasedAt - hold.startedAt) : null;
+      const notesWhileHeld = notes.filter(note => note.holding).length;
+      const { total, lightCount, lightMs } = measureLight(notes);
+      const darkCount = notes.filter(note => isDarkNote(note) || note.theme === 'dark').length;
+      const withoutBody = notes.filter(note => !note.hasBody).length;
+      // How we know the first note did not come later than the page's own first script could have painted:
+      // 1) BiDi script.addPreloadScript runs at realm creation before the HTML parser creates <body> or runs any <script>,
+      //    checked directly via readyStateAtInstall === 'loading', !hadBodyAtInstall, and scriptsAtInstall === 0.
+      //    Because the preload script queues requestAnimationFrame(note) right then, and the browser always runs queued
+      //    requestAnimationFrame callbacks before painting a frame, notes[0] runs before any paint after the page's scripts.
+      // 2) Whenever Firefox reports Paint Timing entries (first-paint / first-contentful-paint) on the frame, we also
+      //    require notes[0].rafTime <= earliestPaint + 2 (2 ms covers timer precision rounding, well under one 16 ms frame).
+      const earliestPaint = paints.reduce((min, entry) => (min === null || entry.startTime < min ? entry.startTime : min), null);
+      const installedBeforePage = Boolean(recorder && recorder.readyStateAtInstall === 'loading' && !recorder.hadBodyAtInstall && recorder.scriptsAtInstall === 0);
+      const firstNoteBeforePaint = notes.length > 0 && (earliestPaint === null || notes[0].rafTime <= earliestPaint + 2);
+      const entry = {
+        theme, window: width, how, notes: total, notesWhileHeld, heldMessages, deliveredHeldMessages, heldMs,
+        light: lightCount, lightMs, dark: darkCount, withoutBody,
+        installedBeforePage, firstNoteBeforePaint, earliestPaint, firstNote: notes[0] ?? null,
+        picturesTaken, picturesKept, picturesWhileHeld, pictureWhileHeld: picturesWhileHeld > 0,
+        pictureWhileFrameWithoutRows, ...pictureLightFields, ...(seriesTimedOut && { seriesTimedOut: true }), pictures,
+      };
+      openings.push(entry);
+      console.log(`opening ${label}: ${total} notes (${notesWhileHeld} while held, held=${heldMessages} for ${heldMs}ms), ${lightCount} light, ${lightMs} ms light, ${picturesTaken} pictures (${picturesKept} kept, whileHeld=${picturesWhileHeld}, frameWithoutRows=${pictureWhileFrameWithoutRows}, maxLight=${pictureLightFields.highestLightPercent}%, skipped=${pictureLightFields.blankPicturesSkipped})`);
+      if (total === 0) openingProblems.push(`${label}: no animation-frame notes recorded`);
+      else if (!installedBeforePage || !firstNoteBeforePaint) openingProblems.push(`${label}: first note came too late (${JSON.stringify({ readyStateAtInstall: recorder?.readyStateAtInstall, hadBodyAtInstall: recorder?.hadBodyAtInstall, scriptsAtInstall: recorder?.scriptsAtInstall, firstRafTime: notes[0]?.rafTime, earliestPaint })})`);
+      if (heldMessages < 1) openingProblems.push(`${label}: no message from the app was held back`);
+      if (notesWhileHeld < 5) openingProblems.push(`${label}: only ${notesWhileHeld} notes were taken while messages were held (need at least 5)`);
+      if (theme === 'dark' && takePictures && picturesWhileHeld < 1) openingProblems.push(`${label}: no picture was taken while messages were held`);
+      if (theme === 'dark') {
+        if (lightCount > 0) openingProblems.push(`${label}: ${lightCount} of ${total} notes were light (${lightMs} ms light)`);
+        if (!notes.some(note => note.hasBody && isOpaque(note.bodyBg) && isDark(note.bodyBg) && note.colorScheme === 'dark')) {
+          openingProblems.push(`${label}: never observed a painted dark frame`);
+        }
+      } else {
+        if (darkCount > 0) openingProblems.push(`${label}: ${darkCount} of ${total} notes were dark`);
+        const nonLightBody = notes.filter(note => note.hasBody && !(isOpaque(note.bodyBg) && !isDark(note.bodyBg) && note.colorScheme === 'light'));
+        if (nonLightBody.length > 0) openingProblems.push(`${label}: ${nonLightBody.length} notes with body were not light`);
+        if (!notes.some(note => note.hasBody)) openingProblems.push(`${label}: never observed a painted light body`);
+      }
+    };
+    await checkOpening({ theme: 'dark', width: 1440, height: 1000, how: 'click', takePictures: true });
+    await checkOpening({ theme: 'dark', width: 1440, height: 1000, how: 'address', takePictures: true });
+    await checkOpening({ theme: 'dark', width: 390, height: 844, how: 'address', takePictures: true });
+    await checkOpening({ theme: 'dark', width: 390, height: 844, how: 'click', takePictures: true });
+    await checkOpening({ theme: 'light', width: 390, height: 844, how: 'address', takePictures: false });
+  } finally {
+    await firefox.removePreloadScript(preload).catch(() => {});
+  }
+  step({ step: 'opening theme from the first picture', openings });
+  step3bOpenings = null;
+  assert.deepEqual(openingProblems, [], `opening theme check failed:\n${openingProblems.join('\n')}`);
+
+  // 3c. Late Paseo first message (`{ __paseoHtmlFrame: { type: "ready" } }`, held by 200 ms), light theme, 1440 wide:
+  // 1) Late on every load -> readable give-up sentence after exactly 3 reloads, no frame on screen, no 4th reload in 2 s.
+  // 2) Late on the first load only -> close and reopen from the side bar, all rows after 1..3 reloads, no sentence,
+  //    and the same frame stays through the next reading of the list.
+  const LATE_READY_DELAY_MS = 200;
+  // Tells a message that was really held from one let through or dropped at once (0 to 1 ms). Not the 50 ms that Paseo
+  // 0.22.4 waits after the load of its frame: the hold begins at the message, not at the load, so a right run can measure
+  // about that or less. Measured in three runs: 57 57 64 52, 75 86 93 50, 60 64 55 52 ms.
+  const HELD_AT_LEAST_MS = 25;
+  const latePreload = await firefox.addPreloadScript(makeLateReadyPreload({ delayMs: LATE_READY_DELAY_MS, mode: 'none' }));
+  try {
+    await firefox.size(1440, 1000);
+    await firefox.open(`${app}/favicon.ico`);
+    await setTheme('light');
+    await firefox.open(app);
+    await firefox.until(hasItem, 'late first message (every load): Room requests item in the side bar', 60000);
+
+    // Part 1: late on every load.
+    await firefox.run(`window.__lateReady.beginOpening(${JSON.stringify({ delayMs: LATE_READY_DELAY_MS, mode: 'every' })})`);
+    await firefox.click('[data-check="item"]');
+    try {
+      await firefox.until(
+        () => firefox.run(`window.__lateReady.findGiveUp(${JSON.stringify(FRAME_GIVE_UP_MESSAGE)})`),
+        'late first message (every load): give-up sentence to appear',
+        20000,
+      );
+    } catch (error) {
+      // Without the sentence, say what was held: a message of Paseo that is no longer recognised is not a broken repair.
+      const snap = await firefox.run(`window.__lateReady.snapshot()`).catch(() => null);
+      if (!snap) throw error;
+      assert.ok(snap.heldCount >= 1, `late first message (every load): no Paseo ready message was held back (${error.message}; ${JSON.stringify(snap)})`);
+      throw new Error(`${error.message} (${JSON.stringify(snap)})`, { cause: error });
+    }
+    const snapAtGiveUp = await firefox.run(`window.__lateReady.snapshot()`);
+    await delay(2000);
+    const snapAfter2s = await firefox.run(`window.__lateReady.snapshot()`);
+    const readability = await firefox.run(`window.__lateReady.measureGiveUp(${JSON.stringify(FRAME_GIVE_UP_MESSAGE)})`);
+
+    assert.ok(snapAfter2s.heldCount >= 1, 'late first message (every load): no Paseo ready message was held back');
+    assert.ok(snapAfter2s.heldDurationsMs.every(ms => ms >= HELD_AT_LEAST_MS), `late first message (every load): expected every message held for at least ${HELD_AT_LEAST_MS} ms, got ${JSON.stringify(snapAfter2s.heldDurationsMs)}`);
+    assert.equal(snapAfter2s.heldCount, snapAfter2s.loads.length, `late first message (every load): expected one held message for each load, got ${snapAfter2s.heldCount} held and ${snapAfter2s.loads.length} loads`);
+    assert.equal(snapAtGiveUp.reloads, 3, `late first message (every load): expected exactly 3 reloads before giving up, got ${snapAtGiveUp.reloads}`);
+    assert.equal(snapAfter2s.reloads, 3, `late first message (every load): expected no fourth reload in the 2 seconds after giving up, got ${snapAfter2s.reloads}`);
+    assert.equal(snapAfter2s.activeFrames, 0, `late first message (every load): expected no frame of ours mounted after giving up, got ${snapAfter2s.activeFrames}`);
+    assert.equal(snapAfter2s.visibleFrames, 0, `late first message (every load): expected no visible frame on screen after giving up, got ${snapAfter2s.visibleFrames}`);
+    assert.equal(readability.found, true, 'late first message (every load): give-up sentence was not found');
+    assert.equal(readability.text, FRAME_GIVE_UP_MESSAGE, `late first message (every load): unexpected give-up sentence text (${JSON.stringify(readability.text)})`);
+    assert.equal(readability.visible, true, `late first message (every load): give-up sentence is not visible (${JSON.stringify(readability)})`);
+    assert.equal(readability.insideWindow, true, `late first message (every load): give-up sentence lies outside the window (${JSON.stringify(readability)})`);
+    assert.ok(readability.contrast >= 4.5, `late first message (every load): give-up sentence contrast ${readability.contrast} is below 4.5 (${JSON.stringify(readability)})`);
+
+    // Part 2: late on the first load only -> close and reopen from the side bar.
+    const closeBtn = '[data-testid="plugin-surface-close"]';
+    await firefox.until(
+      () => firefox.run(`Boolean(document.querySelector(${JSON.stringify(closeBtn)}))`),
+      'late first message (first load only): close button on the give-up page',
+      10000,
+    );
+    await firefox.click(closeBtn);
+    await firefox.until(
+      () => firefox.run(`!document.querySelector('[data-testid="plugin-surface-title"]') && !document.querySelector('[data-testid="rooms-frame-give-up"]')`),
+      'late first message (first load only): Room requests page to close',
+      15000,
+    );
+    await firefox.until(hasItem, 'late first message (first load only): Room requests item in the side bar after close', 30000);
+    await firefox.run(`window.__lateReady.beginOpening(${JSON.stringify({ delayMs: LATE_READY_DELAY_MS, mode: 'first' })})`);
+    await firefox.click('[data-check="item"]');
+
+    const recoveredPage = await firefox.until(async () => {
+      for (const { context } of await firefox.frames().catch(() => [])) {
+        if (await firefox.run(`document.querySelectorAll('.msg-card').length === 18`, context).catch(() => false)) return context;
+      }
+      return null;
+    }, 'late first message (first load only): all 18 rows to appear after reload', 30000);
+
+    const marker = 'late-ready-part2-frame';
+    await firefox.run(`(window.__lateReadyFrameMarker = ${JSON.stringify(marker)})`, recoveredPage);
+    await delay(500);
+    const snapAtRows = await firefox.run(`window.__lateReady.snapshot()`);
+    const sentenceAtRows = await firefox.run(`window.__lateReady.findGiveUp(${JSON.stringify(FRAME_GIVE_UP_MESSAGE)})`);
+    assert.equal(sentenceAtRows, false, 'late first message (first load only): give-up sentence was shown when rows should have loaded');
+    assert.ok(snapAtRows.heldCount >= 1, 'late first message (first load only): no Paseo ready message was held back');
+    assert.ok(snapAtRows.heldDurationsMs.every(ms => ms >= HELD_AT_LEAST_MS), `late first message (first load only): expected every message held for at least ${HELD_AT_LEAST_MS} ms, got ${JSON.stringify(snapAtRows.heldDurationsMs)}`);
+    assert.ok(snapAtRows.reloads >= 1 && snapAtRows.reloads <= 3, `late first message (first load only): expected 1 to 3 reloads, got ${snapAtRows.reloads}`);
+    assert.equal(snapAtRows.activeFrames, 1, `late first message (first load only): expected 1 active frame after recovery, got ${snapAtRows.activeFrames}`);
+
+    const loadsAtRows = snapAtRows.loads.length;
+    const viewsAtRows = Math.max(1, snapAtRows.loads.at(-1)?.viewCount ?? 0);
+
+    const snapAfterNextRead = await firefox.until(async () => {
+      const snap = await firefox.run(`window.__lateReady.snapshot()`);
+      const lastLoad = snap.loads.at(-1);
+      if (snap.loads.length > loadsAtRows || lastLoad?.wentAtMs !== null) {
+        throw new Error(`late first message (first load only): frame was replaced before the next reading of the list (${JSON.stringify(snap)})`);
+      }
+      return (lastLoad?.viewCount ?? 0) >= viewsAtRows + 1 ? snap : null;
+    }, 'late first message (first load only): next reading of the list on the same frame', 45000);
+
+    const afterNextRead = await firefox.run(
+      `({ marker: window.__lateReadyFrameMarker ?? null, rows: document.querySelectorAll('.msg-card').length })`,
+      recoveredPage,
+    );
+    const sentenceAfterNextRead = await firefox.run(`window.__lateReady.findGiveUp(${JSON.stringify(FRAME_GIVE_UP_MESSAGE)})`);
+    assert.equal(snapAfterNextRead.loads.length, loadsAtRows, `late first message (first load only): frame load count changed during next reading (${loadsAtRows} -> ${snapAfterNextRead.loads.length})`);
+    assert.equal(snapAfterNextRead.activeFrames, 1, `late first message (first load only): expected 1 active frame after next reading, got ${snapAfterNextRead.activeFrames}`);
+    assert.equal(afterNextRead.marker, marker, `late first message (first load only): frame marker lost after next reading (${JSON.stringify(afterNextRead)})`);
+    assert.equal(afterNextRead.rows, 18, `late first message (first load only): expected 18 rows after next reading, got ${afterNextRead.rows}`);
+    assert.equal(sentenceAfterNextRead, false, 'late first message (first load only): give-up sentence appeared after next reading');
+
+    step({
+      step: 'page loaded again after a late first message',
+      everyLoad: {
+        configuredDelayMs: LATE_READY_DELAY_MS,
+        heldCount: snapAfter2s.heldCount,
+        heldDurationsMs: snapAfter2s.heldDurationsMs,
+        heldMessages: snapAfter2s.heldMessages,
+        loads: snapAfter2s.loads.length,
+        reloads: snapAfter2s.reloads,
+        reloadsAtGiveUp: snapAtGiveUp.reloads,
+        activeFrames: snapAfter2s.activeFrames,
+        visibleFrames: snapAfter2s.visibleFrames,
+        readability,
+      },
+      firstLoadOnly: {
+        configuredDelayMs: LATE_READY_DELAY_MS,
+        heldCount: snapAfterNextRead.heldCount,
+        heldDurationsMs: snapAfterNextRead.heldDurationsMs,
+        heldMessages: snapAfterNextRead.heldMessages,
+        loads: snapAfterNextRead.loads.length,
+        reloads: snapAfterNextRead.reloads,
+        viewsAtRows,
+        viewsAfterNextRead: snapAfterNextRead.loads.at(-1)?.viewCount ?? null,
+        sameFrame: true,
+        rows: afterNextRead.rows,
+      },
+    });
+  } finally {
+    await firefox.run(`window.__lateReady?.disable?.()`).catch(() => {});
+    await firefox.removePreloadScript(latePreload).catch(() => {});
+  }
+
+  // 3d. The cover over the frame, light theme, 1440 wide: it goes away when our page says it is drawn; a click passes through
+  // it; when that word never comes, it goes away by its time; and there is none beside the give-up sentence.
+  const COVER = '[data-testid="rooms-frame-cover"]', COVER_MARGIN_MS = 2000;
+  // After the word of the page the screen only has to draw itself once: in two runs the whole time from the coming of the
+  // cover to its going, the word included, was 50 and 52 ms. A cover that goes only by its time was there 2963 and 2979 ms.
+  // 500 ms leaves a slow computer about ten times what was measured and still tells the two apart.
+  const COVER_WORD_MARGIN_MS = 500, COVER_OPENINGS = 3;
+  // In the top window, before the app's own listeners: notes when a cover comes and goes and when the page's second message
+  // comes, and holds that message back for good when `hold` is set.
+  const COVER_RECORDER = `function () {
+    let isTop = false;
+    try { isTop = window === window.top; } catch {}
+    if (!isTop || window.__cover) return;
+    const state = window.__cover = { hold: false, held: 0, said: 0, came: 0, cameAt: null, saidAt: null, goneAt: null };
+    window.addEventListener('message', event => {
+      if (event.data?.type !== 'drawn') return;
+      state.said++;
+      state.saidAt = Date.now();
+      if (state.hold) { state.held++; event.stopImmediatePropagation(); }
+    }, true);
+    const hasCover = node => node.nodeType === 1 && (node.matches(${JSON.stringify(COVER)}) || Boolean(node.querySelector(${JSON.stringify(COVER)})));
+    new MutationObserver(records => {
+      for (const { addedNodes, removedNodes } of records) {
+        for (const node of addedNodes) if (hasCover(node)) { state.came++; state.cameAt = Date.now(); state.saidAt = null; state.goneAt = null; }
+        for (const node of removedNodes) if (hasCover(node)) state.goneAt = Date.now();
+      }
+    }).observe(document, { childList: true, subtree: true });
+  }`;
+  const covers = () => firefox.run(`document.querySelectorAll(${JSON.stringify(COVER)}).length`);
+  const coverRecord = () => firefox.run('window.__cover');
+  const coverGone = (what, timeoutMs) => firefox.until(async () => await covers() === 0, what, timeoutMs);
+  const summary = `[data-row="${ids.pump}/2"] summary`, isOpen = `document.querySelector('[data-row="${ids.pump}/2"] .msg-details').open`;
+  // A click at a place in the window, as a mouse makes it: whatever lies over the frame gets it first.
+  const clickThroughWindow = async context => {
+    const inFrame = await firefox.run(`(() => { const element = document.querySelector(${JSON.stringify(summary)}); element.scrollIntoView({ block: 'nearest' }); const box = element.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`, context);
+    const frameAt = await firefox.run(`(() => { const box = [...document.querySelectorAll('iframe:not([inert]):not([aria-hidden="true"])')].map(item => item.getBoundingClientRect()).find(item => item.width > 0 && item.height > 0); return { x: box.x, y: box.y }; })()`);
+    const spot = { x: Math.round(frameAt.x + inFrame.x), y: Math.round(frameAt.y + inFrame.y) };
+    await firefox.send('input.performActions', { context: firefox.tab, actions: [{ type: 'pointer', id: 'mouse', actions: [{ type: 'pointerMove', ...spot }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
+  };
+  const openFromSideBar = async (hold = false) => {
+    await firefox.open(`${app}/favicon.ico`);
+    await setTheme('light');
+    await firefox.open(app);
+    await firefox.until(hasItem, 'cover goes away: Room requests item in the side bar', 60000);
+    await firefox.run(`(window.__cover.hold = ${hold})`);
+    await firefox.click('[data-check="item"]');
+  };
+  const coverPreload = await firefox.addPreloadScript(COVER_RECORDER);
+  let coverLatePreload = null;
+  try {
+    await firefox.size(1440, 1000);
+
+    // The page says it is drawn.
+    await openFromSideBar();
+    let shown = await findPage();
+    await coverGone('cover goes away: cover gone after the rows came', FRAME_COVER_MS + COVER_MARGIN_MS);
+    // On a slow computer the cover can go by its time before the word comes, so the word is waited for.
+    const drawn = await firefox.until(async () => { const record = await coverRecord(); return record.saidAt !== null && record; }, 'cover goes away: the page to say that it is drawn', 30000);
+    assert.ok(drawn.came >= 1, 'cover goes away: there was never a cover over the frame');
+    for (const time of ['cameAt', 'saidAt', 'goneAt']) assert.equal(typeof drawn[time], 'number', `cover goes away: ${time} was not noted (${JSON.stringify(drawn)})`);
+    const wordAfterMs = drawn.saidAt - drawn.cameAt, goneAfterWordMs = drawn.goneAt - drawn.saidAt, drawnAfterMs = drawn.goneAt - drawn.cameAt;
+    assert.ok(wordAfterMs < FRAME_COVER_MS - 2 * COVER_WORD_MARGIN_MS, `cover goes away: this computer is too slow to tell what took the cover away: the page said that it is drawn ${wordAfterMs} ms after the cover came, too near or past the limit of ${FRAME_COVER_MS} ms`);
+    assert.ok(goneAfterWordMs >= 0, `cover goes away: the cover went before the page said that it is drawn (${JSON.stringify(drawn)})`);
+    assert.ok(goneAfterWordMs <= COVER_WORD_MARGIN_MS, `cover goes away: the cover went only by its time, not by the word of the page: ${goneAfterWordMs} ms after the word (${JSON.stringify(drawn)})`);
+    assert.ok(drawnAfterMs < FRAME_COVER_MS - COVER_WORD_MARGIN_MS, `cover goes away: the cover went ${drawnAfterMs} ms after it came, too near its limit of ${FRAME_COVER_MS} ms`);
+    await clickThroughWindow(shown);
+    await firefox.until(() => firefox.run(isOpen, shown), 'cover goes away: a mouse click on a row to work', 5000);
+
+    // Its second message is held back for good. A click counts when it reached the page before the cover went; where the
+    // cover had gone first, the computer was too slow and the page is opened again.
+    let openings = 0, under = false;
+    const tooSlow = [];
+    while (!under) {
+      assert.ok(openings < COVER_OPENINGS, `cover goes away: this computer is too slow to click under the cover: at each of ${COVER_OPENINGS} openings the cover had gone first (${JSON.stringify(tooSlow)})`);
+      openings++;
+      await openFromSideBar(true);
+      shown = await findPage();
+      await firefox.run(`(() => { window.__clickedAt = null; document.addEventListener('click', () => { window.__clickedAt = Date.now(); }, { capture: true, once: true }); })()`, shown);
+      // Read in one go, so that the cover cannot go between the questions.
+      const seen = await firefox.run(`(() => {
+        const cover = document.querySelector(${JSON.stringify(COVER)});
+        if (!cover) return null;
+        const box = element => { const { left, top, right, bottom, width, height } = element.getBoundingClientRect(); return { left, top, right, bottom, width, height }; };
+        const style = getComputedStyle(cover);
+        const frame = [...document.querySelectorAll('iframe:not([inert]):not([aria-hidden="true"])')].map(box).find(item => item.width > 0 && item.height > 0) ?? null;
+        return { cover: box(cover), frame, background: style.backgroundColor, opacity: style.opacity, visibility: style.visibility, behind: getComputedStyle(cover.parentElement).backgroundColor };
+      })()`);
+      if (!seen) { tooSlow.push(await coverRecord()); continue; }
+      assert.ok(seen.frame && seen.cover.left <= seen.frame.left + 1 && seen.cover.top <= seen.frame.top + 1 && seen.cover.right >= seen.frame.right - 1 && seen.cover.bottom >= seen.frame.bottom - 1,
+        `cover goes away: the cover does not cover the frame (${JSON.stringify(seen)})`);
+      assert.ok(/^rgb\(\d+, \d+, \d+\)$/.test(seen.background) && seen.opacity === '1' && seen.visibility === 'visible' && seen.background === seen.behind,
+        `cover goes away: the cover is not opaque in the colour of the screen behind it (${JSON.stringify(seen)})`);
+      await clickThroughWindow(shown);
+      // A cover that takes the click keeps it from the page for good, however fast the computer is.
+      const clickedAt = await firefox.until(() => firefox.run('window.__clickedAt', shown), 'cover goes away: a click under the cover to reach the page', 2000);
+      assert.equal(typeof clickedAt, 'number', 'cover goes away: the time of the click was not noted');
+      const record = await coverRecord();
+      under = record.goneAt === null || clickedAt < record.goneAt;
+      if (!under) tooSlow.push({ clickedAt, ...record });
+    }
+    await firefox.until(() => firefox.run(isOpen, shown), 'cover goes away: a click under the cover to reach the page', 2000);
+    await coverGone('cover goes away: a page that never says it is drawn to become free', FRAME_COVER_MS + COVER_MARGIN_MS);
+    const held = await coverRecord();
+    assert.ok(held.held >= 1, 'cover goes away: no second message of the page was held back');
+    for (const time of ['cameAt', 'goneAt']) assert.equal(typeof held[time], 'number', `cover goes away: ${time} was not noted (${JSON.stringify(held)})`);
+    const freeAfterMs = held.goneAt - held.cameAt;
+    assert.ok(freeAfterMs <= FRAME_COVER_MS + COVER_MARGIN_MS, `cover goes away: the page became free only after ${freeAfterMs} ms`);
+    await clickThroughWindow(shown);
+    await firefox.until(async () => !await firefox.run(isOpen, shown), 'cover goes away: a click to work after the time of the cover', 5000);
+
+    // Giving up: every first message of Paseo comes late.
+    coverLatePreload = await firefox.addPreloadScript(makeLateReadyPreload({ delayMs: LATE_READY_DELAY_MS, mode: 'none' }));
+    await firefox.open(`${app}/favicon.ico`);
+    await firefox.open(app);
+    await firefox.until(hasItem, 'cover goes away: Room requests item in the side bar before giving up', 60000);
+    await firefox.run(`window.__lateReady.beginOpening(${JSON.stringify({ delayMs: LATE_READY_DELAY_MS, mode: 'every' })})`);
+    await firefox.click('[data-check="item"]');
+    await firefox.until(() => firefox.run(`window.__lateReady.findGiveUp(${JSON.stringify(FRAME_GIVE_UP_MESSAGE)})`), 'cover goes away: give-up sentence to appear', 20000);
+    assert.ok((await coverRecord()).came >= 1, 'cover goes away: there was no cover before the give-up sentence');
+    assert.equal(await covers(), 0, 'cover goes away: a cover stands beside the give-up sentence');
+
+    step({ step: 'cover goes away', wordAfterMs, goneAfterWordMs, drawnAfterMs, heldBackFreeAfterMs: freeAfterMs, openingsForClickUnderCover: openings, coverLimitMs: FRAME_COVER_MS, wordMarginMs: COVER_WORD_MARGIN_MS });
+  } finally {
+    await firefox.run(`window.__lateReady?.disable?.()`).catch(() => {});
+    if (coverLatePreload) await firefox.removePreloadScript(coverLatePreload).catch(() => {});
+    await firefox.removePreloadScript(coverPreload).catch(() => {});
+  }
 
   // 4. Close, reopen and "No longer applies" with real clicks. The `rooms` command sees the same, and the page sees the command.
   await setTheme('light');
@@ -391,7 +1111,16 @@ try {
   evidence.result = 'fail';
   evidence.error = String(error?.stack ?? error);
   if (firefox && out) await firefox.picture(path.join(out, 'failure.png')).catch(() => {});
-  if (firefox) Object.assign(evidence, { page: await firefox.run('({ address: location.href, text: document.body.innerText.slice(0, 3000) })').catch(String), frames: (await firefox.frames().catch(() => [])).length, console: firefox.logs.slice(0, 40), firefox: { closed: firefox.closed ?? null, last: firefox.last, stderr: firefox.stderr } });
+  if (firefox) {
+    const frames = await inspectAllFrames(firefox).catch(() => []);
+    Object.assign(evidence, {
+      page: await firefox.run('({ address: location.href, text: document.body.innerText.slice(0, 3000) })').catch(String),
+      frames,
+      ...(step3bOpenings && { openings: step3bOpenings }),
+      console: firefox.logs.slice(0, 40),
+      firefox: { closed: firefox.closed ?? null, last: firefox.last, stderr: firefox.stderr },
+    });
+  }
   evidence.events = events().slice(-30);
   evidence.log = await pluginLog();
   process.exitCode = 1;

@@ -121,7 +121,7 @@ export class Calls {
     try { this.checkTools?.(); } catch (error) {
       return repair(`the room tools were updated and cannot start now. ${error.message}`, '. After the repair, have this agent opened again and send the file again.');
     }
-    return failure('outdated_shim', 'The room tools were updated after this file command was given out, so this request sent nothing. Open the agent again, and send the file with the command that the description of ac_send_file names then.');
+    return failure('outdated_shim', 'The room tools were updated after this file command was given out, so this request sent nothing. Open the agent again, and then call ac_send_file with the full path of the file as path. If that sends nothing, the answer holds the new command.');
   }
 
   /**

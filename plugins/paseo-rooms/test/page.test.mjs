@@ -9,7 +9,7 @@ import { Rooms } from '../server/rooms.mjs';
 import { Bindings, SEAT_DISCONNECTING } from '../server/storage.mjs';
 import * as choice from '../client/choice.mjs';
 const { askedAgent, clearChosen, isChosen, keepPicked, markChosen, paramsOf, remember } = choice;
-import { isDark, partsOf, viewOf } from '../client/view.mjs';
+import { coverTimer, decideFrameError, FRAME_COVER_MS, FRAME_GIVE_UP_MESSAGE, FRAME_RELOAD_LIMIT, isCovered, isDark, isDrawn, openingPage, partsOf, uncovered, viewOf } from '../client/view.mjs';
 import { fakeAuthor } from '../test-support/fake-room.mjs';
 import { agents, allPoll, FakePaseo, openRequest, runRooms, setup, start, withPaseo } from '../test-support/plugin.mjs';
 import { ShimClient } from '../test-support/shim.mjs';
@@ -172,6 +172,89 @@ test('a long view arrives whole in parts that Paseo takes', () => {
 
 test('the page follows the colours of the app', () => {
   assert.deepEqual(['#101319', '#fff', '#171c25ff', 'rgb(250, 250, 250)', 'rgba(16, 19, 25, 1)', undefined].map(isDark), [true, false, true, false, true, false]);
+});
+
+test('openingPage puts only dark or light in front of the page, before its styles', () => {
+  const page = readFileSync(new URL('../client/page.html.txt', import.meta.url), 'utf8');
+  const darkPage = openingPage(page, true);
+  const lightPage = openingPage(page, false);
+  assert.equal(darkPage, `<script>document.documentElement.dataset.theme = "dark"</script>\n${page}`);
+  assert.equal(lightPage, `<script>document.documentElement.dataset.theme = "light"</script>\n${page}`);
+  assert.ok(darkPage.indexOf('<script>') < darkPage.indexOf('<style>'));
+  assert.ok(lightPage.indexOf('<script>') < lightPage.indexOf('<style>'));
+
+  // Only the two fixed words can enter; strings from a room or colour never pass through.
+  for (const raw of ['dark"</script><img src=x>', '#101319', 'room name']) {
+    const built = openingPage('<style></style>', raw);
+    assert.equal(built, '<script>document.documentElement.dataset.theme = "dark"</script>\n<style></style>');
+    assert.ok(!built.includes(raw));
+  }
+  for (const raw of ['', 0, null, undefined]) {
+    assert.equal(openingPage('<style></style>', raw), '<script>document.documentElement.dataset.theme = "light"</script>\n<style></style>');
+  }
+
+  // Running the prepended script sets document.documentElement.dataset.theme to the chosen word.
+  for (const [dark, expected] of [[true, 'dark'], [false, 'light']]) {
+    const match = /^<script>([^<]+)<\/script>\n/.exec(openingPage(page, dark));
+    assert.ok(match);
+    const document = { documentElement: { dataset: {} } };
+    vm.runInNewContext(match[1], { document });
+    assert.equal(document.documentElement.dataset.theme, expected);
+  }
+});
+
+test('each frame has its own cover, which its page or its time takes away', t => {
+  assert.equal(FRAME_COVER_MS, 3000);
+  assert.deepEqual([{ type: 'drawn' }, { type: 'ready' }, { type: 'mark' }, 'drawn', null, undefined].map(isDrawn), [true, false, false, false, false, false]);
+
+  const first = { reloads: 0, givenUp: false }, second = { reloads: 1, givenUp: false };
+  assert.equal(isCovered(first, -1), true, 'from the first drawing of the screen');
+  assert.equal(isCovered(first, uncovered(-1, 0)), false);
+  assert.equal(isCovered(second, uncovered(-1, 0)), true, 'a reload has its own cover');
+  assert.equal(isCovered(second, uncovered(uncovered(-1, 0), 0)), true, 'a late word of the earlier frame');
+  assert.equal(isCovered(second, uncovered(-1, 1)), false);
+  assert.equal(uncovered(uncovered(-1, 1), 0), 1, 'an earlier frame brings no cover back');
+  assert.equal(isCovered({ reloads: 3, givenUp: true }, -1), false, 'no cover beside the give-up sentence');
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let timesUp = 0;
+  coverTimer(() => timesUp++);
+  t.mock.timers.tick(FRAME_COVER_MS - 1);
+  assert.equal(timesUp, 0);
+  t.mock.timers.tick(1);
+  assert.equal(timesUp, 1);
+  const stop = coverTimer(() => timesUp++);
+  stop();
+  t.mock.timers.tick(FRAME_COVER_MS);
+  assert.equal(timesUp, 1, 'a timer that was stopped on leaving');
+});
+
+test('the page says "ready" at once and, once, "drawn" after two animation frames', () => {
+  const page = readFileSync(new URL('../client/page.html.txt', import.meta.url), 'utf8');
+  const [, script] = /<script>\n([\s\S]*)<\/script>\s*$/.exec(page);
+  const said = [], frames = [], element = { addEventListener() {} };
+  vm.runInNewContext(script, {
+    window: { parent: { postMessage: message => said.push(message.type) }, addEventListener() {} },
+    document: { getElementById: () => element },
+    requestAnimationFrame: callback => frames.push(callback),
+  });
+  assert.deepEqual([said, frames.length], [['ready'], 1]);
+  frames.shift()();
+  assert.deepEqual([said, frames.length], [['ready'], 1], 'one frame comes before the first drawing');
+  frames.shift()();
+  assert.deepEqual([said, frames.length], [['ready', 'drawn'], 0]);
+});
+
+test('the screen lays the cover over the frame and takes clicks past it', () => {
+  const code = readFileSync(new URL('../client/screen.tsx', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const [cover] = /<View testID="rooms-frame-cover"[^>]*\/>/.exec(code) ?? [''];
+  assert.match(cover, /pointerEvents="none"/);
+  assert.match(cover, /\baria-hidden\b/);
+  assert.match(code, /<HtmlFrame\b[^>]*\bonMessage=\{onFrameMessage\}[^>]*\/>\s*\{covered \? <View testID="rooms-frame-cover"/, 'the cover lies over the frame');
+  assert.match(code, /backgroundColor: theme\.colors\.surface0 \}\), \[theme\.colors\.surface0\]\);\s*const giveUpStyle/);
+  assert.match(code, /const covered = isCovered\(frameState, bare\);/);
+  assert.match(code, /useEffect\(\(\) => covered \? coverTimer\([^;]*uncovered\(newest, frameState\.reloads\)[^;]*: undefined, \[covered, frameState\.reloads\]\);/);
+  assert.match(code, /if \(isDrawn\(message\)\) setBare\(newest => uncovered\(newest, shownReload\)\);/);
 });
 
 test('the page file loads nothing from elsewhere and never makes HTML of a text', () => {
@@ -1524,7 +1607,8 @@ test('real plugin counts unread files with event time, clears on ac_files wire_i
   assert.deepEqual([clearedConn.handover.unread, clearedConn.not_read], [0, { messages: 0, files: 0, commands: 0, oldest_at: null }]);
 
   // 3. One id that is both unread (in wakes.failed) and unconfirmed (in handover) counts once, keeping the oldest time.
-  const msgAt = '2026-12-25T08:00:00.000Z';
+  // The plugin drops such a note after 7 days, so these times count back from now.
+  const daysAgo = days => new Date(Date.now() - days * 864e5).toISOString(), msgAt = daysAgo(2);
   const msgId = room.post('postMessage', 'Unread and unconfirmed', { at: msgAt });
   const beforeCount = toA().length;
   await until(() => toA().length >= beforeCount + 1, 'initial message wake');
@@ -1539,7 +1623,7 @@ test('real plugin counts unread files with event time, clears on ac_files wire_i
   }, 'unread message after reminder');
 
   const handoverFile = path.join(root, 'handover', `${ids[a]}.json`);
-  writeFileSync(handoverFile, `${JSON.stringify({ version: 1, messages: [{ id: msgId, sha256: null, unproven: 3, since: '2026-12-26T09:00:00.000Z', seq: 1 }] })}\n`, { mode: 0o600 });
+  writeFileSync(handoverFile, `${JSON.stringify({ version: 1, messages: [{ id: msgId, sha256: null, unproven: 3, since: daysAgo(1), seq: 1 }] })}\n`, { mode: 0o600 });
   const both = await plugin.calls.read({ agent: a });
   const bothConn = both.connections.find(item => item.agent_id === a);
   assert.equal(bothConn.handover.unread, 1);
@@ -1547,7 +1631,7 @@ test('real plugin counts unread files with event time, clears on ac_files wire_i
   assert.deepEqual(bothConn.not_read, { messages: 1, files: 0, commands: 0, oldest_at: msgAt });
 
   // Older unconfirmed `since` wins as oldest_at while still counting once.
-  const olderSince = '2026-12-24T07:00:00.000Z';
+  const olderSince = daysAgo(3);
   writeFileSync(handoverFile, `${JSON.stringify({ version: 1, messages: [{ id: msgId, sha256: null, unproven: 3, since: olderSince, seq: 1 }] })}\n`, { mode: 0o600 });
   const bothOlder = await plugin.calls.read({ agent: a });
   assert.deepEqual(bothOlder.connections.find(item => item.agent_id === a).not_read, { messages: 1, files: 0, commands: 0, oldest_at: olderSince });
@@ -1626,7 +1710,7 @@ test('real plugin counts a given message never proven read after reminder when n
 
 test('real plugin counts a message that is only unconfirmed in handover while handover.unread stays 0', async t => {
   const { root, ids, plugin } = await withPaseo(t);
-  const unconfSince = '2026-12-23T09:15:00.000Z';
+  const unconfSince = new Date(Date.now() - 864e5).toISOString(); // Such a note is dropped after 7 days, so no fixed date.
   mkdirSync(path.join(root, 'handover'), { recursive: true, mode: 0o700 });
   writeFileSync(path.join(root, 'handover', `${ids[a]}.json`), `${JSON.stringify({
     version: 1,
@@ -1705,4 +1789,66 @@ test('real plugin ignores a time that is not a time in staged events, both alone
     return mixed.connections.find(item => item.agent_id === a)?.handover?.unread === 3;
   }, 'mixed-time commands unread after reminder');
   assert.deepEqual(mixed.connections.find(item => item.agent_id === a).not_read, { messages: 0, files: 0, commands: 3, oldest_at: goodAt });
+});
+
+test('decideFrameError reloads at most three times on navigation errors only, then gives up without a fourth reload', () => {
+  assert.equal(FRAME_RELOAD_LIMIT, 3);
+  assert.equal(FRAME_GIVE_UP_MESSAGE, 'This page could not be opened. Close it and open Room requests again.');
+
+  // Every non-navigation error type (and missing/invalid values) changes nothing at every count.
+  for (const other of ['csp', 'script', 'message', 'load', '', 'NAVIGATION', null, undefined, { type: 'script' }, { type: 'csp' }, {}]) {
+    for (const count of [0, 1, 2, 3, 4]) {
+      assert.deepEqual(decideFrameError(other, count), { action: 'nothing', reloads: count }, `other=${JSON.stringify(other)} count=${count}`);
+    }
+  }
+
+  // Each count for navigation errors: 0 -> reload(1), 1 -> reload(2), 2 -> reload(3), 3 -> give_up(3), 4 -> give_up(4) (never reloads a fourth time).
+  assert.deepEqual(decideFrameError('navigation', 0), { action: 'reload', reloads: 1 });
+  assert.deepEqual(decideFrameError('navigation', 1), { action: 'reload', reloads: 2 });
+  assert.deepEqual(decideFrameError('navigation', 2), { action: 'reload', reloads: 3 });
+  assert.deepEqual(decideFrameError('navigation', 3), { action: 'give_up', reloads: 3 });
+  assert.deepEqual(decideFrameError('navigation', 4), { action: 'give_up', reloads: 4 });
+  // Event object form and negative/non-integer count handling.
+  assert.deepEqual(decideFrameError({ type: 'navigation', message: 'The page tried to navigate and was stopped' }, 0), { action: 'reload', reloads: 1 });
+  assert.deepEqual(decideFrameError({ type: 'navigation', message: 'stopped' }, 3), { action: 'give_up', reloads: 3 });
+  assert.deepEqual(decideFrameError('navigation', -1), { action: 'reload', reloads: 1 });
+  assert.deepEqual(decideFrameError('navigation', Number.NaN), { action: 'reload', reloads: 1 });
+
+  // Stepping from 0 through five navigation errors reloads exactly three times and then stays given up.
+  let reloads = 0;
+  const actions = [];
+  for (let i = 0; i < 5; i += 1) {
+    const step = decideFrameError('navigation', reloads);
+    actions.push(step);
+    reloads = step.reloads;
+  }
+  assert.deepEqual(actions, [
+    { action: 'reload', reloads: 1 },
+    { action: 'reload', reloads: 2 },
+    { action: 'reload', reloads: 3 },
+    { action: 'give_up', reloads: 3 },
+    { action: 'give_up', reloads: 3 },
+  ]);
+
+  // client/screen.tsx wires HtmlFrame onError through decideFrameError, builds opening html once in useState from
+  // openingPage(html, dark) (and only again in onFrameError with darkNow.current), passes html={frameState.html},
+  // computes dark from isDark(theme.colors.surface0), shows the sentence without HtmlFrame on give-up, and never
+  // rebuilds html via useMemo, useEffect, or timers when the theme changes.
+  const screen = readFileSync(new URL('../client/screen.tsx', import.meta.url), 'utf8');
+  const code = screen.replace(/^\s*\/\/.*$/gm, '');
+  assert.match(code, /\bconst\s+dark\s*=\s*isDark\(theme\.colors\.surface0\)\s*;/);
+  assert.match(code, /\bconst\s+darkNow\s*=\s*useRef\(dark\)\s*;[\s\S]*?\bdarkNow\.current\s*=\s*dark\s*;/);
+  assert.match(code, /\bconst\s*\[\s*frameState\s*,\s*setFrameState\s*\]\s*=\s*useState\(\(\)\s*=>\s*\(\{[^}]*\bhtml:\s*openingPage\(html,\s*dark\)\s*\}\)\)\s*;/);
+  assert.equal([...code.matchAll(/\bopeningPage\s*\(/g)].length, 2);
+  assert.equal([...code.matchAll(/\bsetFrameState\s*\(/g)].length, 1);
+  const onFrameErrorBlock = /\bconst\s+onFrameError\s*=\s*useCallback\([\s\S]*?\},\s*\[\]\)\s*;/.exec(code)?.[0] ?? '';
+  assert.ok(onFrameErrorBlock, 'onFrameError callback');
+  assert.equal([...onFrameErrorBlock.matchAll(/\bopeningPage\s*\(/g)].length, 1);
+  assert.match(onFrameErrorBlock, /openingPage\(html,\s*darkNow\.current\)/);
+  assert.equal([...onFrameErrorBlock.matchAll(/\bsetFrameState\s*\(/g)].length, 1);
+  assert.match(onFrameErrorBlock, /decideFrameError\(event\?\.type,\s*current\.reloads\)/);
+  assert.doesNotMatch(code, /\buseMemo\s*\([^;]*\b(?:openingPage|frameState\.html)\b/);
+  assert.match(code, /<HtmlFrame\b[^>]*\bkey=\{frameState\.reloads\}[^>]*\bhtml=\{frameState\.html\}[^>]*\bonError=\{onFrameError\}/);
+  assert.match(code, /if\s*\(frameState\.givenUp\)[\s\S]*FRAME_GIVE_UP_MESSAGE/);
+  assert.doesNotMatch(code, /setTimeout|setInterval/);
 });

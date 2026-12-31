@@ -469,7 +469,7 @@ try {
   step('an agent waiting for its room tools is shown as a fault with its repair, wide and narrow, light and dark');
 
   // An untied storage whose Paseo command would be refused shows a calm notice while keeping the connection healthy.
-  const guardNotice = 'Guards are off for this storage because Paseo cannot be started with guards on: unsafe_runtime: /home/owner/.local/lib/node_modules/@getpaseo/server: Shared write access. To remove it run chmod g-w -- \'/home/owner/.local/lib/node_modules/@getpaseo/server\' \'/home/owner/.local/lib/node_modules/@getpaseo/cli\'. After the repair, run "rooms protect" in a terminal.';
+  const guardNotice = 'Guards are off for this storage because Paseo cannot be started with guards on: unsafe_runtime: /home/owner/.local/lib/node_modules/@getpaseo/server: Shared write access. To remove it run "chmod g-w -- \'/home/owner/.local/lib/node_modules/@getpaseo/server\' \'/home/owner/.local/lib/node_modules/@getpaseo/cli\'". After the repair, run "rooms protect" in a terminal.';
   const pageGuardNotice = 'Extra protection (guards) is off. Rooms works without it, and there is nothing you need to do. If you want it one day, run "rooms protect" in a terminal: it checks first and tells you what is missing.';
   for (const theme of ['light', 'dark']) {
     dark = theme === 'dark';

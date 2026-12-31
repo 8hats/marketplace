@@ -13,7 +13,7 @@ import { createProtect } from './protect.mjs';
 import { Requests } from './requests.mjs';
 import { installCommand, Rooms } from './rooms.mjs';
 import { hasLeft, Seats } from './seats.mjs';
-import { checkShim, installShim, retireShims, SERVER_NAME, shareFolder, shimSettings, socketFile, storageFolders } from './shims.mjs';
+import { checkShim, installShim, renewShims, retireShims, SERVER_NAME, shareFolder, shimSettings, socketFile, storageFolders } from './shims.mjs';
 import { ShimSocket } from './socket.mjs';
 import { createZeroLinkBudget, inspectStorageTie, shellQuote, tieStorage } from './storage-tie.mjs';
 import { Bindings, prepareStorage, SEAT_DISCONNECTING, storageRoot } from './storage.mjs';
@@ -104,7 +104,8 @@ export function createPlugin({ cabinetHome, connectorSource, shimSource, command
     const bindings = new Bindings(root);
     const filename = installConnector(root, connectorSource);
     const shim = guarded && !programs.node ? null : installShim(root, guarded ? cabinetShim(shimSource, programs) : shimSource);
-    if (guarded && shim) retireShims(shim, log);
+    if (shim && guarded) retireShims(shim, log);
+    else if (shim) renewShims(shim, shimSource, log);
     // A program or a folder can become unsafe, or be repaired, while the plugin runs. Each change is logged once.
     const watched = (check, broken, repaired, known = null) => () => {
       try { check(); } catch (error) {
