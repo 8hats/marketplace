@@ -45,6 +45,9 @@ function runNode(args, { env = {}, timeout = 15000 } = {}) {
   });
 }
 
+// The status of one agent names its position; in a room without events that is 0.
+const POSITION_ZERO = '  Position in the room: 0. A service that starts behind this number misses nothing.';
+
 test('R3: untied storage prints the exact R3 line at the end of rooms status and logs it once per start, from one source', async t => {
   assert.equal(pluginModule.GUARD_NOTICES?.untied, UNTIED_NOTICE, 'GUARD_NOTICES.untied must be exported as the single source');
   const root = scratch(t), room = new FakeRoom();
@@ -69,7 +72,7 @@ test('R3: untied storage prints the exact R3 line at the end of rooms status and
   const statusAll = await runRooms(root, ['status']);
   assert.equal(statusAll.stdout, `${id}  "Fake room"  connected\n${UNTIED_NOTICE}\n`);
   const statusOne = await runRooms(root, ['status', id]);
-  assert.equal(statusOne.stdout, `${id}  "Fake room"  connected\n${UNTIED_NOTICE}\n`);
+  assert.equal(statusOne.stdout, `${id}  "Fake room"  connected\n${POSITION_ZERO}\n${UNTIED_NOTICE}\n`);
   assert.equal(first.lines.filter(line => line === UNTIED_NOTICE).length, 1, 'still logged only once for this start');
 
   await first.cleanup();
@@ -103,7 +106,7 @@ test('R3: unsupported platform prints its exact line at the end of rooms status 
       await allPoll(room, [`Paseo agent ${id.slice(0, 8)}`]);
 
       assert.equal((await runRooms(root, ['status'])).stdout, `${id}  "Fake room"  connected\n${UNSUPPORTED_NOTICE}\n`);
-      assert.equal((await runRooms(root, ['status', id])).stdout, `${id}  "Fake room"  connected\n${UNSUPPORTED_NOTICE}\n`);
+      assert.equal((await runRooms(root, ['status', id])).stdout, `${id}  "Fake room"  connected\n${POSITION_ZERO}\n${UNSUPPORTED_NOTICE}\n`);
       assert.equal(existsSync(tieFile(root)), false);
       assert.equal(existsSync(listFile(cabinetHome, root)), false);
     });
@@ -603,13 +606,14 @@ test('R3 + R5: after yes to rooms protect before reload, rooms status shows only
   assert.equal(statusJson.result.protect_notice, 'Guards are switched on at the next start.');
   assert.equal(Object.hasOwn(statusJson.result, 'guard_notice'), false, `guard_notice must be omitted when protect_notice is present: ${JSON.stringify(statusJson.result)}`);
 
-  // Whole output of `rooms status` (and single-agent `rooms status agent-a`) prints ONLY the pending-reload notice.
+  // Whole output of `rooms status` (and single-agent `rooms status agent-a`) prints ONLY the pending-reload notice
+  // (for one agent after the line with its position).
   const expected = 'agent-a  "Fake room"  connected\nGuards are switched on at the next start.\n';
   const afterStatus = await runRooms(root, ['status']);
   assert.equal(afterStatus.code, 0, afterStatus.stderr);
   assert.equal(afterStatus.stdout, expected);
   const singleStatus = await runRooms(root, ['status', 'agent-a']);
   assert.equal(singleStatus.code, 0, singleStatus.stderr);
-  assert.equal(singleStatus.stdout, expected);
+  assert.equal(singleStatus.stdout, `agent-a  "Fake room"  connected\n${POSITION_ZERO}\nGuards are switched on at the next start.\n`);
   await plugin.cleanup();
 });

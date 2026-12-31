@@ -35,7 +35,7 @@ Keep every share folder separate from every tied storage folder, including those
 kept after a change. Neither can contain the other. The plugin checks this at startup
 and checks the records again before the shell command or a room tool reads a file to send.
 An unreadable tie or list file blocks the send. The shim makes this check, so the plugin sends files only for its current shim.
-After an update, a shim that is still open from before is refused (`outdated_shim`) until the agent is opened again;
+After an update that changed the shim, one that is still open from before is refused (`outdated_shim`) until the agent is opened again;
 its other calls go on. While the launcher is unsafe, the refusal is `launcher_unavailable` instead and names the repair
 that comes first. With guards on, a `send` or `save` command that an agent kept from before the update ends with Node's
 `Cannot find module` and does nothing. Look at `rooms status` first: while it names a problem of the launcher, repair
@@ -106,6 +106,7 @@ The plugin writes the command to its storage folder at each start. Run it as the
 ~/.local/share/paseo-rooms/runtime/rooms.mjs status [<agent>]
 ~/.local/share/paseo-rooms/runtime/rooms.mjs move <agent> <new agent>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs disconnect <agent>
+~/.local/share/paseo-rooms/runtime/rooms.mjs wake-delay <agent> <seconds>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs requests <agent>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs close <agent> <row> --by <your name>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs reopen <agent> <row> --by <your name>
@@ -135,8 +136,10 @@ plugin writes the link to no file and no log.
   agent is idle. A running turn is not interrupted: the agent is reopened when no turn follows. The
   same holds for work that the agent runs in the background, as far as its provider reports it.
 - Paseo cannot check and reopen in one step. A turn that starts in the moment between is interrupted.
-- Open a closed agent before you connect it, for example with any message. Paseo 0.21.4 reports a closed agent as one
-  without MCP support, so `connect` refuses it (`tools_not_supported`) and does not use the link.
+- A closed agent only has to be opened first: send it any message, wait until it is idle, and run the command again.
+  Paseo reports a closed agent as one without MCP support, so `connect` and `move` refuse it (`tools_not_supported`), and
+  the link is not used or nothing is moved. If Paseo does not say that the agent is closed, the answer names both reasons:
+  the agent may be closed all the same, for example after Paseo was killed, or its provider takes no tools.
 - A new connection starts with what comes after the agent joined; see "History".
 - If guards are off because the Paseo command would be refused, or if guards are on and the launcher has a fault, `connect` still connects and prints the notice or repair on a third line.
 
@@ -144,6 +147,29 @@ plugin writes the link to no file and no log.
 got, and what the agent still waits for before it has its tools. It also shows what keeps messages from reaching
 the agent (see "Handover" and "Faults"), how many messages are not proven read after a reminder, and whether the
 agent is working or waits for a permission, which is no fault.
+
+With one agent, `status <agent>` also prints its **position in the room**: the number of a room event. Use it when the
+agent goes from this plugin to another service that asks the room with `/events?after=<number>`. A service that starts
+behind this number misses nothing.
+
+- If the agent has read everything, it is the number of the last event that the plugin has fetched.
+- Otherwise it is the number before the oldest event that is unread, or that no finished turn proves read (see
+  "Handover"), and the line says how many there are. The service then also repeats what the agent has read after it. So
+  let the agent read first, and run `status` again. The agent's own messages do not count as unread here, once the
+  plugin has looked up their author.
+- A file counts as read once the agent has taken it with `ac_files`. The plugin asks for no proof there. If it saw that the
+  answer did not reach the agent, the file holds the number, also after `rooms move`. If the room had not told of the file
+  yet when the agent took it, or 0.7.1 saved the answer, the line gives the reason instead of a number. Both end when the same call returns the answer
+  (see "Lost answers"), when the agent opens the file, after seven days, or with `disconnect`. **So let the agent open the
+  file**: with `ac_files` and `open_wire_id`, or with its command that saves a file. Nothing tells the agent of this file
+  again by itself. The agent's own files do not hold the number.
+- The plugin cannot know that a file is missing if the call that took it ended with an error, if the plugin ended before it
+  had saved the answer, or if the command that saves a file could not write it. Then the number is behind that file.
+- There is no number, but the reason, while the connection is not open, or while the list of given messages cannot be
+  read or saved, is damaged, or does not say where a message stands.
+- Run `disconnect` right after it. What the plugin still gives the agent in between comes again from the service.
+- What was written before the agent joined through this plugin is not covered, nor is a message that was never proven read,
+  or a file whose answer was lost, for more than seven days. Nor are the results of room commands once the agent has confirmed them.
 
 **move** gives the connection of one agent to another agent of the same Paseo. The new one is the same member of the
 room, with the same name, and gets every message that the old one had not read. No invitation link is needed. The old
@@ -180,6 +206,10 @@ room still lists the agent as a member. The agent is not reopened; until it is, 
 
 If an agent leaves the room by itself with `disconnect_from_room`, `status` says so and the seat is
 not tried again. Run `disconnect`, then `connect` with a new link.
+
+**wake-delay** sets a pause before a wake, for this connection only: 0 to 300 seconds, at once and without a restart.
+Several messages in a row then make one wake. `0` removes the pause. `status` shows it only while it is set (`wake delay: 30 s`).
+See "Wakes".
 
 **requests**, **close** and **reopen** show and mark what is still open in the room; see "Open requests".
 
@@ -227,6 +257,11 @@ made and checked at each use too: if it is a link or open to others, only the li
 - `wake` is the last wake, `{ "id", "text" }`. `text` is `null` once Paseo has accepted it. Until then
   `cli` tells when the CLI began to send it. `wakes` counts the wakes and reminders, without the withdrawn ones.
   `reminder` says that nothing in it is new. `from` and `reminded_from` are the two numbers from before this wake.
+- `wake_delay` is the pause before a wake in seconds, and is there only if you set one. `first_waiting`,
+  `{ "seq", "at" }`, is the event from which a running pause counts. Version 0.7.1 and older ignore both and wake at once.
+- `refused`, `{ "count", "since", "at", "wakes" }`, is there while the agent's model refuses its turns (see "Wakes"): how many wakes in a
+  row were lost that way, since when, when the next one may go out, and the number `wakes` to which this belongs. Version 0.7.1
+  and older ignore it and wake at once. Such a wake raises only the other `wakes`. If the two differ at a start, this version deletes `refused`.
 - `cleared` holds the `id` and these two numbers of the wake that an agent had when its seat was paused. The numbers
   count again if the agent's history shows no turn of that wake.
 - A file of another version, or one that breaks these rules, is never changed. The plugin then fails
@@ -242,6 +277,12 @@ repeats what was written.
 - A running turn is not interrupted: the wake waits in Paseo's queue. At most one wake of an agent waits
   there. Later events join it, because the agent reads everything when its turn starts. The number in the
   wake can therefore be too low.
+- With `rooms wake-delay` the wake comes that long after the first new message from others, and names all that have
+  come by then. Later messages do not put it off. If the agent reads everything by itself in the pause, there is no wake,
+  and the next message starts a new pause. A restart does not start the pause anew. A changed setting counts from the
+  same first message. `rooms move` takes the setting along; `rooms disconnect` ends it with the connection. A wake that
+  already waits in the queue takes later messages along at once. A reminder without news does not wait; with news, one
+  wake at the end of the pause names both.
 - Events that arrive during the wake's own turn cause a new wake when that turn ends, unless the agent has
   read them by then.
 - If an agent reads everything in its busy turn, the wake that already waits is withdrawn. `rooms disconnect`
@@ -275,7 +316,7 @@ shows that the agent has read it. The agent may have read it all the same.
   given messages could not be saved, and messages that were read in a turn that does not prove it (see "Handover").
 - A wake for something new is also the reminder for what is older, and names it (`Also waiting: …`). Constant news
   therefore does not put off a fault.
-- It does not matter how the turn ended: a turn that a person stopped is followed by the reminder too.
+- It does not matter how the turn ended: a turn that a person stopped is followed by the reminder too. The one exception is a refused turn, see below.
 - If a person's prompt cuts off a room wake turn and then fails before the agent answers or calls a tool, Rooms normally adds one sentence to the next notice (or sends one short standalone automatic notice if none follows and the agent is free with an empty queue and no newer turn) asking the agent to answer that prompt. This does not always happen: for example not after Rooms was restarted in between, and not a second time if that notice is cut off too.
 - A reminder never goes to an agent that is working, waits for a permission or has messages in its queue. An
   agent that goes from one turn straight to the next gets it when it is idle for the first time.
@@ -287,6 +328,29 @@ shows that the agent has read it. The agent may have read it all the same.
   messages that it has read, and then a fault, until it confirms them by their ids (see "Handover").
 - Paseo has 60 seconds to show what a turn read. After that the turn proves nothing.
 
+**A refused turn.** If the turn of a wake or reminder failed before the agent did anything, for example at a usage limit,
+the agent was told nothing. So that message counts neither as told nor as reminded, and it comes again later.
+
+- The pauses before the next tries are 1, 5, 15, 30 and 60 minutes, and then twelve times 2 hours. After the last try, almost 26 hours after
+  the first, the plugin gives up, and what is unread is a fault as after a reminder.
+- `rooms status` says it from the first refused wake on: that the agent's model or app refused it, how many in a row, and when the next
+  try comes. The third in a row, about 6 minutes after the first, is a fault while the tries go on: `status` and "Room requests" say so,
+  and the incident record gets the cause `local.wake_refused` (see "Faults"). A short disturbance is over by then. All this ends when
+  the pause is over as described below, when nothing waits for the agent any more, when the connection moves to another agent, or
+  when it ends.
+- None of these lines gives the text of the error, because it could hold names or an address. The agent's chat shows it.
+- A new message in a pause makes no extra try, because it changes nothing about the model. The next wake names it too.
+- As soon as the agent finishes any turn, or reads with `ac_messages` or `ac_files`, the pause is over and the count starts
+  anew. Other room tools do not end it before the turn is finished. So if you know that the limit has ended, send the agent any message.
+- A pause that you set with `rooms wake-delay` does not come on top of these.
+- What the agent reads by itself in the pause gets no second wake.
+- A turn that a person or another program stopped is never taken for a refused one. Nor is one whose app was ended or killed, one that
+  failed without any text, one with an answer or a tool call, one that began within a second after a stopped turn, one that failed as
+  the daemon ended, or one whose content cannot be looked at. After these, the one reminder follows as described above.
+- A restart keeps the pause. `rooms move` does not take it along: the new agent gets its wake at once, or after the pause that you
+  set with `rooms wake-delay`.
+- `wakes` in `status` counts the refused ones too, because they stand in the agent's chat.
+
 **An archived agent** is not sent anything, because a message would unarchive it. Its seat stops polling,
 releases its lease and keeps its credential, also across restarts. When the agent is opened for work again,
 the seat resumes. Archiving clears Paseo's queue, so a wake that was still in it is sent anew. What the agent was
@@ -297,6 +361,26 @@ the check waits for the first hook.
 **A deleted agent**, one that Paseo no longer knows, pauses its seat in the same way. No hook tells this, so the
 plugin looks up every agent each five minutes, through the API or the CLI. The CLI must say it for a
 minute, because it answers also while the daemon still starts. A lookup that fails pauses nothing. `rooms disconnect` ends the connection.
+
+### Agents in Antigravity
+
+While an Antigravity agent waits for a command that runs in the background, its turn stays open, so a wake waits until
+the command has ended. Nothing is lost, but the agent answers late. A command that the agent starts as a daemon does not
+hold the turn. Two things to know:
+
+- **Do not write to the agent yourself while such a command runs.** `paseo send` from a person's terminal interrupts the
+  running turn by default. That ends the turn and kills the command, and so does `--behavior steer`. Paseo does not warn
+  you: with `--no-wait` it says only that the message was sent. The plugin never does this: its wakes wait. Write in the
+  room instead.
+- **The agent can look into the room meanwhile.** Give it this rule together with the task:
+
+> Before a command that runs long, set `NotificationTimeoutSeconds` in `run_command`, for example 20. At each notice that
+> the command is still running, read the room once with `ac_messages`, set the next notice with `schedule`, and go on
+> waiting for the command.
+
+This was tried with Antigravity 1.6.6, Paseo 0.22.3 and commands of 75 seconds. Three of three agents that had a rule of
+this content in their task read the first message 22 to 29 seconds after it was written, and every command ran to its
+end. If the agent sets the next notice too late or not at all, later messages wait for the end of the command.
 
 ## Room tools
 
@@ -367,10 +451,10 @@ description of a tool only when the model looks for it. So the instructions begi
   answer says how the agent gets its own command. A shell without `PASEO_AGENT_ID` skips the check: your own terminal,
   or an agent whose program or older Paseo hides the variable. In a `tmux` that another agent started, the command of
   that agent runs, and the agent's own is refused. This prevents mix-ups, not an agent that changes the variable.
-- After an update to 0.7.1, Paseo opens an agent again with the first message that finds it idle: no turn is
-  running, and neither it nor its helpers work in the background. Until then it keeps its old texts. An old command runs
-  the current program, so another agent's command is refused there too. If the old program cannot be replaced, it is
-  deleted, and its commands no longer run; with guards on, that is always so.
+- After an update from a version before 0.7.1, Paseo opens an agent again with the first message that finds it idle:
+  no turn is running, and neither it nor its helpers work in the background. Until then it keeps its old texts. An old
+  command runs the current program, so another agent's command is refused there too. If the old program cannot be
+  replaced, it is deleted, and its commands no longer run; with guards on, that is always so.
 - The command opens the file with the rights of the agent's shell, passes the bytes to the plugin and makes the
   same tool call as `ac_send_file` or `ac_files`. The plugin opens no path for an agent.
 - The shim has the checks of the connector 2.4.0, also inside the sandbox of Codex. A link counts as the file it leads
@@ -607,7 +691,9 @@ The shim confirms each answer after it has passed it on. Without this confirmati
 - A tool that changes something: the plugin keeps the answer. The next call of the same tool with the
   same arguments returns it with a `saved_answer` notice and does not act again. The call after that
   acts as usual. This works also while the room connection is closed, for example after a lost
-  `disconnect_from_room` and a reload. Only the last lost answer of an agent is kept.
+  `disconnect_from_room` and a reload. Only the last lost answer of an agent is kept, and beside it each one with a file
+  that holds the position (see "status"). `rooms disconnect` deletes them all. `rooms move` gives those with such a file to
+  the new agent and deletes the others.
 - Other tools read again.
 
 An answer that arrived is removed at once, also when the room does not accept a confirmation of
@@ -653,6 +739,14 @@ in one step and returns the new one once, so an answer that is never saved costs
   still works, the seat goes on, and the plugin waits before the next renewal: one second at first, then twice
   as long each time, at most five minutes, and shorter again just before the credential expires. The seat polls
   meanwhile.
+- If no renewal has succeeded two hours after the last 24 hours began, this is a fault: `rooms status` says "the
+  connection has not been renewed", how much time is left and what to do, "Room requests" says it too, and the
+  incident record below gets the cause `local.renewal_overdue`. By then more than twenty tries have failed, and
+  22 hours are left to ask for a new invitation. The fault goes away after a renewal that succeeds. If the plugin was
+  off when the last 24 hours began, it first has ten minutes to renew.
+- The room service alone decides how long a credential is valid: the plugin uses the end that the service gave with it.
+  If the plugin is off, or the agent is archived, until that end, nothing renews the credential. It has expired then, the
+  seat stops, and only a new invitation helps. If the plugin starts again before the end, it renews after its first poll.
 
 ## Incident files
 
@@ -683,12 +777,22 @@ A record is a file in `records/` next to the health file. An agent has at most o
 | `not-receiving` | `local.polling_stopped` | No successful poll for ten minutes |
 | | `local.seat_stopped` | The connector stopped for good, for example after the credential was revoked |
 | | `local.inbox_full` | The unread events are at their limit, so nothing new arrives |
+| | `local.renewal_overdue` | The credential ends in less than 22 hours and could not be renewed. The seat still receives until then |
 | `handover-failed` | `local.wake_failed` | A message is not handed over after its reminder, or it cannot be proven, saved or found in a damaged list |
+| | `local.wake_refused` | The agent's model or app refused at least three wakes in a row. The tries go on (see "A refused turn") |
 | | `local.body_missing` | The room no longer gives a message, before or after the agent was told. Nobody can tell then whose it is, so it can be the agent's own |
 
 - The causes of `not-receiving` need no message: a seat is checked also when nobody writes.
 - The ten minutes count only while the plugin runs. After a start, or a gap of more than two ticks as in a
   computer's sleep, they begin again, and the poll must be seen to fail after the gap.
+- `local.renewal_overdue` needs a new invitation in time, not a repair of the polling. While it lasts, the card of the
+  record has two more fields: `expires_at`, the end of the credential, and `needed`, which is `new_invitation`. If the
+  credential then expires, `local.seat_stopped` joins the same record, and a reader that alerts once per record does not
+  alert again. The contract has no kind of its own for a fault that is still to come, so this uses the nearest one.
+- `local.wake_refused` is about the agent, so it ends when the agent finishes a turn or reads with `ac_messages` or `ac_files`,
+  although its messages may still be unread.
+  After the last try `local.wake_failed` takes its place in the same record. If that record was open already for another
+  message, a reader that alerts once per record does not alert again.
 - A busy agent, one that waits for a permission and a paused seat are no faults.
 - A record is closed when its faults have been gone for ten minutes of good checks, and at once when the agent
   leaves the room or the plugin is removed or disabled. A pause closes `not-receiving` at once. `handover-failed`

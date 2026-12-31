@@ -6,8 +6,8 @@ import { failure } from './failure.mjs';
 // without an answer the connector asks whether the old credential still works, and if so, tries again.
 
 export const isRenewal = url => new URL(url).pathname.endsWith('/credentials/rotate');
-// Match CentralClient.renewCredential in the pinned connector.
-const renewalWindowMs = 24 * 60 * 60 * 1000;
+/** How long before its end a credential is renewed. Match CentralClient.renewCredential in the pinned connector. */
+export const renewalWindowMs = 24 * 60 * 60 * 1000;
 // First and longest pause after a failed renewal.
 const [firstPauseMs, longestPauseMs] = [1000, 5 * 60 * 1000];
 

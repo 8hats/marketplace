@@ -14,6 +14,7 @@ const usage = `Usage:
   rooms status [<agent>]
   rooms move <agent> <new agent>                      gives its connection and unread messages to another agent
   rooms disconnect <agent>
+  rooms wake-delay <agent> <seconds>                  wakes it this long after the first new message, 0 to 300; 0 = at once
   rooms requests <agent>                              what is open in its room, as JSON; changes nothing
   rooms close <agent> <row> --by <your name>          takes one row off the list; <row> is its id there
   rooms reopen <agent> <row> --by <your name>
@@ -57,6 +58,8 @@ const faults = {
   'local.polling_stopped': 'no successful poll for ten minutes',
   'local.seat_stopped': 'the seat has stopped',
   'local.inbox_full': 'the inbox is full, so nothing new arrives until the agent reads',
+  'local.renewal_overdue': 'the connection has not been renewed',
+  'local.wake_refused': 'the agent\'s model or app keeps refusing its wakes',
 };
 // Names come from other people, so they must not control the terminal.
 const plain = text => String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
@@ -70,6 +73,28 @@ const handover = ({ unread, unconfirmed, unavailable, damaged, unsaved }) => [
   damaged.lists > 0 && `messages in damaged lists: ${damaged.messages}`,
   unsaved && `messages are held back, because the list of given messages cannot be saved (${unsaved})`,
 ].filter(Boolean).map(text => `, ${text}`).join('');
+
+/** How long a connection that is not renewed goes on, and what to do. */
+const renewal = ({ agent_id: id, expires_at: end }) => {
+  const minutes = Math.floor((Date.parse(end) - Date.now()) / 60000), at = `${String(end).slice(0, 16).replace('T', ' ')} UTC`;
+  const steps = `let the agent read everything, run "rooms disconnect ${id}", and then "rooms connect ${id}" with the link`;
+  if (minutes < 0) return `The connection ended at ${at}. Ask for a new invitation link, run "rooms disconnect ${id}", and then "rooms connect ${id}" with the link.`;
+  const left = minutes >= 120 ? `${Math.floor(minutes / 60)} hours` : minutes === 0 ? 'less than a minute' : `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  return `${Number.isNaN(minutes) ? 'It will end' : `It ends in ${left}, at ${at}`}, unless a renewal succeeds; the plugin keeps trying. Ask for a new invitation link now. If this is still shown when the time gets short, ${steps}.`;
+};
+/** Wakes that the agent's model or app refused. The error itself is not shown: it could hold names. */
+const refused = ({ count, next_at: next }) => {
+  const minutes = Math.ceil((Date.parse(next) - Date.now()) / 60000), left = minutes > 90 ? `about ${Math.round(minutes / 60)} hours` : `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  const when = next === null ? 'The tries go on when this connection is active again.' : minutes > 0 ? `The next try comes in ${left}, at ${next.slice(0, 16).replace('T', ' ')} UTC.` : 'The next try is due now, or as soon as the agent is free.';
+  return `The agent's model or app refused ${count === 1 ? 'the last wake' : `the last ${count} wakes in a row`}, so its room messages still wait. ${when} The agent's chat shows the reason, for example a usage limit. When that is solved, send the agent any message.`;
+};
+const noPosition = {
+  not_open: 'the connection is not open', list_unsaved: 'the list of given messages cannot be read or saved',
+  list_damaged: 'a list of given messages was damaged', place_unknown: 'it is not saved where a given message stands',
+};
+/** Where another service can go on. */
+const position = ({ after, held, unknown }) => (after === null ? `Position in the room: not known, because ${noPosition[unknown] ?? unknown}.`
+  : `Position in the room: ${after}. A service that starts behind this number misses nothing.${held > 0 ? ` It is before the oldest of ${held} event${held === 1 ? '' : 's'} not read or not proven read. To avoid repeats, let the agent read first.` : ''}`);
 
 class Problem extends Error {}
 
@@ -305,11 +330,15 @@ function print(command, result) {
       : [`Agent ${result.to} now has the connection of agent ${result.agent_id} to the room "${plain(result.room_name)}", with everything unread. The old agent has no access any more.`, toolText(result.tools, result.to)],
     // As ASCII: room text may hold characters that control a terminal, and every JSON reader restores them.
     requests: () => [JSON.stringify(result, null, 2).replace(/[\u007f-\uffff]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)],
+    'wake-delay': () => [result.wake_delay ? `Agent ${result.agent_id} is woken ${result.wake_delay} s after the first new message, once for all that have come by then.` : `Agent ${result.agent_id} is woken at once again.`],
     close: () => [marked(result)],
     reopen: () => [marked(result)],
     status: () => (result.agents.length === 0 ? ['No agent is connected to a room.'] : result.agents.flatMap(agent => [
-      `${agent.agent_id}  "${plain(agent.room_name)}"  ${agent.state === 'disconnecting' ? disconnecting(agent) : agent.move ? moving(agent.move) : states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
+      `${agent.agent_id}  "${plain(agent.room_name)}"  ${agent.state === 'disconnecting' ? disconnecting(agent) : agent.move ? moving(agent.move) : states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${agent.wake_delay ? `, wake delay: ${agent.wake_delay} s` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
       ...(agent.tools ? [`  ${toolText(agent.tools, agent.agent_id)}`] : []),
+      ...(agent.faults.includes('local.renewal_overdue') ? [`  ${renewal(agent)}`] : []),
+      ...(agent.refused ? [`  ${refused(agent.refused)}`] : []),
+      ...(agent.position ? [`  ${position(agent.position)}`] : []),
     ])),
   }[command]();
   if ((command === 'status' || command === 'connect') && result.launcher_error) lines.push(plain(result.launcher_error));
@@ -327,9 +356,9 @@ try {
   else if (Object.hasOwn(extraCommands, command ?? '')) {
     await extraCommands[command]({ agent, rest, values, ask, Problem, plain });
   } else {
-    const complete = { connect: agent !== undefined, status: true, move: rest.length === 1, disconnect: agent !== undefined, requests: agent !== undefined, close: rest.length === 1, reopen: rest.length === 1 }, isMark = ['close', 'reopen'].includes(command);
-    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > (command === 'move' || isMark ? 1 : 0) || (values.name !== undefined && command !== 'connect') || (values.by !== undefined) !== isMark) throw new Problem(usage);
-    const { result, error } = await ask({ command, agent, ...(command === 'move' ? { to: rest[0] } : {}), ...(isMark ? { row: rest[0], name: values.by } : {}), ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });
+    const complete = { connect: agent !== undefined, status: true, move: rest.length === 1, 'wake-delay': rest.length === 1, disconnect: agent !== undefined, requests: agent !== undefined, close: rest.length === 1, reopen: rest.length === 1 }, isMark = ['close', 'reopen'].includes(command);
+    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > (['move', 'wake-delay'].includes(command) || isMark ? 1 : 0) || (values.name !== undefined && command !== 'connect') || (values.by !== undefined) !== isMark) throw new Problem(usage);
+    const { result, error } = await ask({ command, agent, ...(command === 'move' ? { to: rest[0] } : {}), ...(command === 'wake-delay' ? { seconds: /^\d{1,3}$/.test(rest[0]) ? Number(rest[0]) : null } : {}), ...(isMark ? { row: rest[0], name: values.by } : {}), ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });
     if (error) throw new Problem(`${error.code}: ${plain(error.message)}`);
     if (result.unfinished) throw new Problem(`The move of agent ${result.agent_id} to agent ${result.to} has not ended yet${result.error ? ` (${result.error})` : ''}. The plugin goes on with it by itself, also after a restart. Until then neither agent receives messages from the room "${plain(result.room_name)}"; none is lost. "rooms status" shows how far it is. To end the connection instead, run "rooms disconnect ${result.agent_id}"; that needs a new invitation link afterwards.`);
     print(command, result);

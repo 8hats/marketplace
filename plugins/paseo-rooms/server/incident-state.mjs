@@ -9,15 +9,22 @@
 //   service_time  the room service's clock in that answer. Ages of messages and requests use only this clock.
 import { isDeepStrictEqual } from 'node:util';
 import { HANDOVER_FAILED, NOT_RECEIVING, REMOTE_DELIVERY } from './incidents.mjs';
+import { renewalWindowMs } from './renewal.mjs';
 
 const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE;
 export const LIMITS = {
   feed: 3 * MINUTE, offline: 10 * MINUTE, noOffer: 10 * MINUTE, overdue: 30 * MINUTE, overdueWhileWorking: 2 * HOUR,
   unknown: 30 * MINUTE, seatStatus: 120 * SECOND, noPoll: 10 * MINUTE, clear: 10 * MINUTE,
+  // Tries are at most five minutes apart, so by then more than twenty have failed, and 22 hours are left to act.
+  noRenewal: 2 * HOUR,
 };
 const OVERDUE = 'remote.acknowledgement_overdue', REMOVED = 'remote.seat_removed', REPLACED = 'remote.seat_replaced';
 const FEEDS = { 'remote.roster_unknown': 'roster', 'remote.presence_unknown': 'presence', 'remote.receipts_unknown': 'receipts' };
 const POLLING = 'local.polling_stopped', STOPPED = 'local.seat_stopped', FULL = 'local.inbox_full';
+/** The kind `not-receiving` is the nearest that the contract has: the seat still receives, but only until its credential expires. */
+export const RENEWAL = 'local.renewal_overdue';
+/** The agent's model or app refuses its wakes. The messages wait for the next try, so this ends when the agent works again. */
+export const WAKE_REFUSED = 'local.wake_refused';
 
 const iso = at => (at === null ? null : new Date(at).toISOString());
 const later = (...times) => Math.max(...times.map(at => at ?? -Infinity));
@@ -146,20 +153,35 @@ function judgeRemote(facts, now, saved) {
   };
 }
 
-/** facts: { expected, polling: {…feed, stopped, inbox_full} }. Only an event poll is a good check here. */
+/**
+ * facts: { expected, polling: {…feed, stopped, inbox_full, renewal} }. Only an event poll is a good check here.
+ * `renewal` is { expires_at, seen_at }: when the credential ends, and since when this process has seen that time. A renewal
+ * changes it. Null while the seat is not open.
+ */
 function judgeReceiving({ polling, awake_since, feed_times }, now) {
   // A seat that was paused gets its 10 minutes from the moment when it is expected again.
   const since = later(polling.good_at, awake_since, feed_times.polling.required_since), faults = [];
   if (now - since >= LIMITS.noPoll) faults.push({ code: POLLING, since, eligible_at: since + LIMITS.noPoll });
   if (polling.stopped) faults.push({ code: STOPPED, since: now, eligible_at: now });
   if (polling.inbox_full) faults.push({ code: FULL, since: now, eligible_at: now });
-  return { faults, messages: [], proof: (code, cause) => (isCurrent(polling, now) && polling.good_at > cause.at ? 'recovered' : cause.proof) };
+  // The time comes from the credential, so a restart does not hide it. A plugin that was off renews right after its first
+  // poll, so it gets ten minutes for that.
+  const renewal = polling.renewal ?? null, due = renewal && renewal.expires_at - renewalWindowMs, isOverdue = renewal !== null && now - due >= LIMITS.noRenewal;
+  if (isOverdue && now - later(awake_since, renewal.seen_at) >= LIMITS.noPoll) faults.push({ code: RENEWAL, since: due, eligible_at: now });
+  const isRenewed = cause => (renewal !== null && !isOverdue ? 'recovered' : cause.proof);
+  return { faults, messages: [], proof: (code, cause) => code === RENEWAL ? isRenewed(cause) : (isCurrent(polling, now) && polling.good_at > cause.at ? 'recovered' : cause.proof) };
 }
 
-/** facts: { handover: {…feed, faults: [{ message, code, at }], handed_over: [id], unobtainable: [id] } }. */
+/**
+ * facts: { handover: {…feed, faults: [{ message, code, at }], handed_over: [id], unobtainable: [id], refusing } }.
+ * A refused wake is about the agent, not about the proof of a message: once the agent works again, or nothing waits for a
+ * next try any more, it is over. While a seat is closed, only `refusing` can tell.
+ */
 function judgeHandover({ handover }, now, saved) {
   const same = (item, fault) => item.id === fault.message && item.code === fault.code;
+  const isOver = !handover.refusing || handover.good_at !== null;
   const messages = saved.messages.map(item => ({ ...item, state: handover.faults.some(fault => same(item, fault)) ? 'waiting'
+    : item.code === WAKE_REFUSED ? (isOver ? 'done' : item.state)
     : handover.handed_over.includes(item.id) ? 'done' : handover.unobtainable.includes(item.id) ? 'lost' : item.state }));
   for (const fault of handover.faults) {
     if (!messages.some(item => same(item, fault))) messages.push({ id: fault.message, code: fault.code, at: fault.at, state: 'waiting' });
@@ -170,7 +192,9 @@ function judgeHandover({ handover }, now, saved) {
 // `feeds` are needed now. They must also stay good for 10 minutes before the record closes.
 const KINDS = {
   [REMOTE_DELIVERY]: { scope: 'remote', judge: judgeRemote, watched: facts => facts.tracked, feeds: remoteFeeds, visible: visibleMessages, counts: true },
-  [NOT_RECEIVING]: { scope: 'local', judge: judgeReceiving, watched: facts => facts.expected, feeds: ({ polling }) => ({ polling }), group: instance => `not_receiving:${instance}` },
+  [NOT_RECEIVING]: { scope: 'local', judge: judgeReceiving, watched: facts => facts.expected, feeds: ({ polling }) => ({ polling }), group: instance => `not_receiving:${instance}`,
+    // Further fields, which the contract lets every reader ignore: until when a new invitation is needed.
+    fields: ({ polling }, causes, old) => (causes[RENEWAL]?.proof === null ? { expires_at: iso(polling?.renewal?.expires_at ?? null) ?? old?.expires_at ?? null, needed: 'new_invitation' } : {}) },
   // A message that did not reach our agent stays a fault when its seat is paused.
   [HANDOVER_FAILED]: { scope: 'local', judge: judgeHandover, watched: () => true, feeds: ({ handover }) => ({ handover }), counts: true, suffix: '/handover' },
 };
@@ -231,6 +255,7 @@ export function nextRecord({ previous = null, facts, now, id, producer, instance
       fields: {
         room: cardText(facts.labels?.room), seat: cardText(facts.labels?.seat), since: iso(earliest(all.map(cause => cause.since))),
         ...(kind.counts && { messages: judged.messages.length ? waiting.size : null }),
+        ...(state === 'open' && kind.fields?.(facts, causes, last?.card.fields)),
       },
     },
     // Nothing reads the evidence of a closed record again, so it keeps no message ids.

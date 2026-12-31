@@ -6,11 +6,15 @@ import { createConnect, createTurns } from './connect.mjs';
 import { codeOf, failure, problemOf } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
 import { paseoHome } from './health.mjs';
+import { RENEWAL, WAKE_REFUSED } from './incident-state.mjs';
 import { authorName } from './marks.mjs';
 import { PageChoice } from './page-choice.mjs';
+import { renewalWindowMs } from './renewal.mjs';
+import { REFUSED_FAULT } from './refused.mjs';
+import { Replies } from './replies.mjs';
 import { boundStore, checkLease, hasLeft, usualServer } from './seats.mjs';
 import { sameToken, socketFile } from './shims.mjs';
-import { checkAgentDirectory, checkAgentId, SEAT_DISCONNECTING, seatDirectory } from './storage.mjs';
+import { checkAgentDirectory, checkAgentId, MAX_WAKE_DELAY, SEAT_DISCONNECTING, seatDirectory } from './storage.mjs';
 
 /** Links are accepted only from this server, or from the one in AC_COWORK_URL. A link alone cannot choose who the agent talks to. */
 const originOf = link => { try { return new URL(link).origin; } catch { return null; } };
@@ -79,7 +83,7 @@ export class Rooms {
    */
   constructor({ root, token, bindings, handover, requests = null, checkTools, moves = null, protect = null, guardNotice = null, log = () => {}, settleMs = 1000, patienceMs = 20000, startRetryMs = null, disconnectMs = 5000, server = usualServer }) {
     const startPauses = startRetryMs ?? [0.5, 1, 2, 4, 8, 15].map(factor => Math.max(10, Math.round(factor * settleMs)));
-    Object.assign(this, { root, token, bindings, handover, requests, checkTools, moves, protect, guardNotice, log, settleMs, patienceMs, startPauses, disconnectMs, server, seats: null, onDisconnected: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }), notRead: () => ({ messages: 0, files: 0, commands: 0, oldest_at: null }), launcherError: () => undefined, pageGuardNotice: () => null });
+    Object.assign(this, { root, token, bindings, handover, requests, checkTools, moves, protect, guardNotice, log, settleMs, patienceMs, startPauses, disconnectMs, server, seats: null, onDisconnected: () => {}, onWakeDelay: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }), isOwn: () => false, notRead: () => ({ messages: 0, files: 0, commands: 0, oldest_at: null }), launcherError: () => undefined, pageGuardNotice: () => null });
     this.#connect = createConnect(bindings, this.#inTurn);
     this.#pageChoice = new PageChoice({ root, log });
   }
@@ -244,10 +248,10 @@ export class Rooms {
     catch (error) { return { result: null, error: problemOf(error) }; }
   }
 
-  async #do({ command, agent, invite, name, to, row, loadOlderUnsorted, ...extra }) {
+  async #do({ command, agent, invite, name, to, row, seconds, loadOlderUnsorted, ...extra }) {
     if (this.#stopping) throw failure('plugin_stopping', 'The plugin is stopping. Nothing was done. Try again in a moment.');
     const commands = { connect: () => this.#connectAgent(agent, invite, name), status: () => this.#status(agent), move: () => this.#move(agent, to), disconnect: () => this.#disconnect(agent),
-      requests: () => this.requests.list(this.#openSeat(agent), { loadOlderUnsorted: Boolean(loadOlderUnsorted) }), close: () => this.requests.mark(this.#openSeat(agent), row, 'closed', name), reopen: () => this.requests.mark(this.#openSeat(agent), row, 'open', name), ...(this.protect ? { protect: () => this.protect(extra) } : {}) };
+      requests: () => this.requests.list(this.#openSeat(agent), { loadOlderUnsorted: Boolean(loadOlderUnsorted) }), close: () => this.requests.mark(this.#openSeat(agent), row, 'closed', name), reopen: () => this.requests.mark(this.#openSeat(agent), row, 'open', name), 'wake-delay': async () => this.#wakeDelay(agent, seconds), ...(this.protect ? { protect: () => this.protect(extra) } : {}) };
     if (!Object.hasOwn(commands, command)) throw failure('invalid_request', 'Unknown command.');
     const work = commands[command]();
     this.#running.add(work);
@@ -322,7 +326,14 @@ export class Rooms {
     if (!found) throw failure('agent_not_found', `Paseo has no such agent. ${unchanged}`);
     checkAgentId(found.id);
     if (found.archivedAt) throw failure('agent_archived', `This agent is archived. Unarchive it first. ${unchanged}`);
-    if (found.capabilities?.supportsMcpServers === false) throw failure('tools_not_supported', `This agent's provider does not accept tools from a plugin. ${unchanged}`);
+    if (found.capabilities?.supportsMcpServers === false) {
+      const open = 'only has to be opened first: send it any message, wait until it is idle, and run the command again.';
+      // Paseo reports every agent that is not open like this, whatever its provider can do. It says "closed" then, but
+      // not always: after Paseo was killed, an agent that was idle is still reported as idle.
+      throw failure('tools_not_supported', found.status === 'closed'
+        ? `This agent is closed. It ${open} ${unchanged}`
+        : `Paseo reports that this agent takes no tools. If it is closed, it ${open} If it is open, its provider does not accept tools from a plugin. ${unchanged}`);
+    }
     return found.id;
   }
 
@@ -528,6 +539,28 @@ export class Rooms {
     return { agentId, connectionId: connection.connection_id, roomName: connection.room_name, client: seat.client };
   }
 
+  /**
+   * The number of a room event behind which another service can go on for this agent without losing anything: the last
+   * event, or the one before the oldest that the agent may not have, also a file whose answer was lost. The connector's `cursor` alone is only what was
+   * fetched. `held` counts the events behind the number that were fetched already. Without a number, `unknown` says why.
+   * Nothing here may wait: a message is in the list of given ones before it leaves the inbox, so one look sees it.
+   */
+  #position(agentId, connection) {
+    const seat = this.#seatOf(agentId, connection), { client } = seat ?? {}, { row } = client ?? {}, { connection_id } = connection;
+    if (connection.state === 'paused' || !row) return { after: null, unknown: 'not_open' };
+    const { items: given, damaged, unsaved } = this.handover.look(agentId, connection_id);
+    let taken = [];
+    try { taken = new Replies(this.root, agentId).files(connection_id, row.agent_id); } catch { return { after: null, unknown: 'list_unsaved' }; }
+    if (unsaved) return { after: null, unknown: 'list_unsaved' };
+    // A damaged list still names messages, but not where they stand.
+    if (damaged.lists > 0) return { after: null, unknown: 'list_damaged' };
+    const unread = row.staged.filter(event => !client.isRead(event) && !this.isOwn(agentId, connection, event)).map(event => ({ id: event.resource.id, seq: event.seq }));
+    // Several events can be about the same thing, and then the first one counts.
+    const open = [...given, ...taken, ...unread], places = open.map(item => item.seq);
+    if (!places.every(Number.isSafeInteger)) return { after: null, unknown: 'place_unknown' };
+    return { after: Math.max(0, Math.min(row.cursor, ...places.map(seq => seq - 1))), held: new Set(open.map(item => item.id)).size };
+  }
+
   async #status(agent) {
     const items = agent === undefined ? this.bindings.list() : [this.#findConnected(agent)];
     const isBroken = this.#isBroken(), toolsOf = waiting => (waiting && isBroken ? 'launcher_unavailable' : waiting?.tools ?? null);
@@ -542,13 +575,31 @@ export class Rooms {
         const state = connection.state === 'paused' ? connection.reason ?? 'paused' : health?.state ?? (hasLeft(seat) ? 'left_by_agent' : seat?.error ?? 'opening');
         const problem = disconnecting ? this.#disconnectErrors.get(agentId) : null;
         const disconnectError = problem?.connectionId === connection.connection_id ? problem.code : null;
-        const { codes, unread } = this.faults(agentId, connection);
-        return { agent_id: agentId, room_name: connection.room_name, state, ...(!disconnecting && move?.to && { move: { to: move.to, error: this.moves.problem(agentId) } }), ...(disconnectError && { disconnect_error: disconnectError }), unread: disconnecting ? null : health?.pending_events ?? null, wakes: connection.wakes ?? 0, tools: toolsOf(this.#waiting.get(agentId)),
-          activity: await this.activity(agentId), faults: codes, handover: { ...this.handover.problems(agentId, connection.connection_id), unread } };
+        const { codes: known, unread } = this.faults(agentId, connection);
+        // The next tick would clear these. A renewal that has succeeded, or a model that has worked again, is not shown until then.
+        const expiresAt = seat?.client?.row?.expires_at ?? null, isOver = { [RENEWAL]: Date.parse(expiresAt) - Date.now() > renewalWindowMs, [WAKE_REFUSED]: !(connection.refused?.count >= REFUSED_FAULT) };
+        const codes = known.filter(code => !isOver[code]);
+        return { agent_id: agentId, room_name: connection.room_name, state, ...(!disconnecting && move?.to && { move: { to: move.to, error: this.moves.problem(agentId) } }), ...(disconnectError && { disconnect_error: disconnectError }), unread: disconnecting ? null : health?.pending_events ?? null, wakes: connection.wakes ?? 0, ...(connection.wake_delay && { wake_delay: connection.wake_delay }), tools: toolsOf(this.#waiting.get(agentId)),
+          activity: await this.activity(agentId), faults: codes, handover: { ...this.handover.problems(agentId, connection.connection_id), unread },
+          ...(codes.includes(RENEWAL) && { expires_at: expiresAt }),
+          ...(connection.refused && !disconnecting && { refused: { count: connection.refused.count, next_at: connection.state === 'active' ? new Date(connection.refused.at).toISOString() : null } }),
+          ...(agent !== undefined && { position: this.#position(agentId, connection) }) };
       })),
       ...(protectNotice && { protect_notice: protectNotice }),
       ...(guardNotice && { guard_notice: guardNotice }),
     };
+  }
+
+  /** Sets the pause before a wake. 0 removes it, and the wakes are as if it had never been set. */
+  #wakeDelay(agent, seconds) {
+    if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > MAX_WAKE_DELAY) throw failure('invalid_delay', `Give a whole number of seconds from 0 to ${MAX_WAKE_DELAY}. Nothing was changed.`);
+    const { agentId, connection } = this.#findConnected(agent);
+    if (connection.reason === SEAT_DISCONNECTING) throw failure('disconnect_in_progress', `This connection is being disconnected. Nothing was changed. Run "rooms disconnect ${agentId}" to finish.`);
+    try { this.bindings.update(agentId, connection.connection_id, { wake_delay: seconds || undefined, ...(seconds === 0 && { first_waiting: undefined }) }); }
+    catch (error) { throw failure(codeOf(error), 'The plugin cannot write to its storage folder. Nothing was changed.'); }
+    this.log(`agent=${agentId} connection=${connection.connection_id} pause before a wake seconds=${seconds}`);
+    this.onWakeDelay(agentId);
+    return { agent_id: agentId, room_name: connection.room_name, wake_delay: seconds };
   }
 
   async #disconnect(agent) {
@@ -685,6 +736,11 @@ export class Rooms {
       }
       try { this.requests?.forget(connectionId); }
       catch (error) { this.log(`agent=${agentId} connection=${connectionId} could not delete the marks of its requests code=${codeOf(error)}`); }
+      // An agent has one connection, so all of them are of this one or an earlier one.
+      for (const id of move?.to ? [agentId, move.to] : [agentId]) {
+        try { new Replies(this.root, id).clear(); }
+        catch (error) { this.log(`agent=${id} connection=${connectionId} could not delete its saved answers code=${codeOf(error)}`); }
+      }
       this.#pageChoice.forget(connectionId);
       if (this.#stopped) throw failure('stopping', 'The plugin is stopping.');
       this.bindings.remove(agentId, connectionId);

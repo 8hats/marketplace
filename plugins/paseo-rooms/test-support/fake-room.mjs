@@ -38,7 +38,7 @@ export class FakeRoom {
   /** Messages that agents posted, and the events that they confirmed as received. */
   posted = [];
   acknowledged = [];
-  /** Files that agents uploaded. */
+  /** Files that agents uploaded, some with their `author`. */
   files = [];
   /** While true, the room does not tell its state, so that nobody knows which heartbeat is the current one. */
   failSession = false;
@@ -239,7 +239,7 @@ export class FakeRoom {
     }
     const file = this.files.find(item => route === `/files/${item.id}`);
     if (file && searchParams.has('content')) return { status: 200, body: file.bytes };
-    if (file) return this.#data({ id: file.id, author: fakeAuthor('agent', file.agent), attachment: { filename: file.name, mime: file.mime, size: file.bytes.length, hash: createHash('sha256').update(file.bytes).digest('hex') } });
+    if (file) return this.#data({ id: file.id, author: file.author ?? fakeAuthor('agent', file.agent), attachment: { filename: file.name, mime: file.mime, size: file.bytes.length, hash: createHash('sha256').update(file.bytes).digest('hex') } });
     const message = /^\/(?:messages|files)\/(.+)$/.exec(route)?.[1];
     if (message) await this.onRead();
     if (this.unreadable.has(message)) return this.#error(503, 'central_unavailable');

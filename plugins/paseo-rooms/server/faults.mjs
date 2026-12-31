@@ -5,8 +5,9 @@ import { codeOf, failure } from './failure.mjs';
 import { writeFileAtomically } from './files.mjs';
 import { MAX_AGE_MS } from './handover.mjs';
 import { prepareFolder, PRODUCER } from './health.mjs';
-import { awakeSince, feedTimes, nextRecord } from './incident-state.mjs';
+import { awakeSince, feedTimes, nextRecord, WAKE_REFUSED } from './incident-state.mjs';
 import { checkRecord, HANDOVER_FAILED, MAX_BYTES, NOT_RECEIVING, readIncidents, recordFile } from './incidents.mjs';
+import { REFUSED_FAULT } from './refused.mjs';
 
 const KINDS = [NOT_RECEIVING, HANDOVER_FAILED];
 const WAKE_FAILED = 'local.wake_failed', BODY_MISSING = 'local.body_missing';
@@ -30,6 +31,7 @@ export function pollingOf(seat) {
     failing: health?.state !== 'running' || health.consecutive_failures > 0,
     stopped: !ending && (health ? !ALIVE.includes(health.state) : Boolean(seat?.final)),
     inbox_full: health?.state === 'backpressure',
+    expires_at: (health && Date.parse(seat.client.row.expires_at)) || null,
   };
 }
 
@@ -37,10 +39,11 @@ export function pollingOf(seat) {
  * Which messages have not reached the agent, and why:
  * - `faults`: what is a problem now. A message that still has its reminder before it is not in it;
  * - `unread`: ids that the seat still has unread;
- * - `present`: every id that is not handed over, or null if that cannot be told now.
+ * - `present`: every id that is not handed over, or null if that cannot be told now;
+ * - `refusing`: the agent's model or app has refused so many wakes in a row that it is a fault. It is saved, so it is known always.
  */
 export function handoverOf({ handover, wakes, agentId, connection, seat, now }) {
-  const { connection_id } = connection, problems = handover.problems(agentId, connection_id);
+  const { connection_id, refused } = connection, problems = handover.problems(agentId, connection_id), refusing = refused?.count >= REFUSED_FAULT;
   let lost = [];
   // The folder that keeps the list from being saved may be unreadable too. That fault is known all the same.
   try { lost = handover.lost(connection_id); } catch (error) { if (!problems.unsaved) throw error; }
@@ -49,6 +52,7 @@ export function handoverOf({ handover, wakes, agentId, connection, seat, now }) 
   const faults = [
     // The age of a given message counts from when it was given, because its id is dropped by that age.
     ...wakes.failed(agentId, connection).map(item => ({ message: item.id, code: WAKE_FAILED, at: item.since ? Date.parse(item.since) : now })),
+    ...(refusing ? wakes.held(agentId, connection) : []).map(item => ({ message: item.id, code: WAKE_REFUSED, at: refused.since > 0 ? refused.since : now })),
     ...wakes.missing(agentId, connection).map(item => ({ message: item.id, code: BODY_MISSING, at: item.missing_at })),
     ...problems.unconfirmed.map(({ id, since }) => ({ message: id, code: WAKE_FAILED, at: Date.parse(since) })),
     ...problems.unavailable.map(({ id, since }) => ({ message: id, code: BODY_MISSING, at: Date.parse(since) })),
@@ -57,7 +61,7 @@ export function handoverOf({ handover, wakes, agentId, connection, seat, now }) 
   ];
   let present = null;
   if (unread && !problems.unsaved) present = new Set([...unread, ...handover.repeating(agentId, connection_id).map(item => item.id), ...faults.map(fault => fault.message)]);
-  return { faults, unread: unread ?? [], present };
+  return { faults, unread: unread ?? [], present, refusing };
 }
 
 /** Of the messages that are settled, one of each code and outcome says as much as all of them. */
@@ -99,6 +103,8 @@ export class LocalFaults {
   #records = null;
   #feeds = new Map();
   #polled = new Map();
+  /** By target: when its credential ends, and since when this process has seen that time. */
+  #renewals = new Map();
   #unread = new Map();
   #awake = null;
   #reported = new Map();
@@ -124,7 +130,7 @@ export class LocalFaults {
   close(target, now = Date.now()) {
     if (!this.#load()) return;
     for (const kind of KINDS) this.#judge(kind, target, undefined, now);
-    for (const times of [this.#polled, this.#unread]) times.delete(target);
+    for (const times of [this.#polled, this.#renewals, this.#unread]) times.delete(target);
   }
 
   /** The causes that are a problem now, as codes. */
@@ -167,9 +173,11 @@ export class LocalFaults {
   }
 
   /** The connector forgets its last good poll when a seat is opened again. */
-  #polling(target, { good_at, failing, stopped, inbox_full }, now) {
+  #polling(target, { good_at, failing, stopped, inbox_full, expires_at = null }, now) {
     if (good_at !== null) this.#polled.set(target, good_at);
-    return { good_at: this.#polled.get(target) ?? null, failed_at: failing ? now : null, lost_at: null, stopped, inbox_full };
+    if (expires_at === null) this.#renewals.delete(target);
+    else if (this.#renewals.get(target)?.expires_at !== expires_at) this.#renewals.set(target, { expires_at, seen_at: now });
+    return { good_at: this.#polled.get(target) ?? null, failed_at: failing ? now : null, lost_at: null, stopped, inbox_full, renewal: this.#renewals.get(target) ?? null };
   }
 
   /**
@@ -186,7 +194,7 @@ export class LocalFaults {
     const gone = present && previous?.state === 'open' ? previous.evidence.messages.filter(item => !present.has(item.id)) : [];
     const isProven = item => item.id === UNKNOWN || (item.id !== MORE && now - Math.max(item.at, seen.get(item.id) ?? 0) < MAX_AGE_MS - AGE_SLACK_MS);
     return {
-      good_at: present ? now : null, failed_at: present ? null : now, lost_at: null, faults,
+      good_at: present ? now : null, failed_at: present ? null : now, lost_at: null, faults, refusing: given.refusing ?? false,
       handed_over: gone.filter(isProven).map(item => item.id), unobtainable: gone.filter(item => !isProven(item)).map(item => item.id),
     };
   }

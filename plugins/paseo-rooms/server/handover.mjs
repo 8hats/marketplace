@@ -316,16 +316,22 @@ export class Handover {
    *   new messages are held back.
    */
   problems(agentId, connectionId) {
-    let items = [], unsaved = this.#unsaved.get(connectionId) ?? null, damaged = { lists: 0, messages: 0 };
-    try {
-      items = this.#load(agentId, connectionId);
-      damaged = this.#damaged(connectionId);
-    } catch (error) { unsaved = codeOf(error); }
+    const { items, damaged, unsaved } = this.look(agentId, connectionId);
     return {
       unconfirmed: items.filter(isUnconfirmed).map(({ id, since }) => ({ id, since })),
       unavailable: items.filter(item => item.unavailable).map(({ id, since, unavailable: code }) => ({ id, since, code })),
       damaged, unsaved,
     };
+  }
+
+  /** The whole list and what is wrong with it, from one look: `items`, and `damaged` and `unsaved` as in `problems`. */
+  look(agentId, connectionId) {
+    let items = [], unsaved = this.#unsaved.get(connectionId) ?? null, damaged = { lists: 0, messages: 0 };
+    try {
+      items = this.#load(agentId, connectionId);
+      damaged = this.#damaged(connectionId);
+    } catch (error) { unsaved = codeOf(error); }
+    return { items, damaged, unsaved };
   }
 
   /** Every message in the list, as `{ id, seq }`. None if it cannot be read, which `problems` reports. */

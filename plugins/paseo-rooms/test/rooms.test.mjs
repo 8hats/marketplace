@@ -363,6 +363,35 @@ test('what cannot work is refused before the link is used', async t => {
   });
 });
 
+test('a closed agent is told that it only has to be opened, and the same link works after that', async t => {
+  const noTools = { capabilities: { supportsMcpServers: false } }, opened = { status: 'idle', capabilities: { supportsMcpServers: true } };
+  const toOpen = /only has to be opened first: send it any message, wait until it is idle, and run the command again\./;
+  // Paseo says "closed", or still "idle" for an agent that was not opened again after Paseo was killed.
+  for (const status of ['closed', 'idle']) await t.test(`not open, reported as ${status}`, async t => {
+    const { root, room, paseo, connect } = await running(t, { status, ...noTools }), link = room.invite();
+    const { code, stderr } = await connect(link);
+    assert.equal(code, 1);
+    assert.match(stderr, /^tools_not_supported: /);
+    assert.match(stderr, toOpen);
+    assert.match(stderr, /The link was not used\.\n$/);
+    if (status === 'closed') assert.doesNotMatch(stderr, /provider/);
+    assert.deepEqual([exchanges(room), room.unused(link), credentials(root)], [0, true, []]);
+    Object.assign(paseo.agent(id), opened);
+    assert.equal((await connect(link)).code, 0);
+  });
+  await t.test('open, and its provider takes no tools: both cases, the closed agent first', async t => {
+    const { room, connect } = await running(t, noTools), link = room.invite();
+    const { stderr } = await connect(link);
+    assert.match(stderr, /^tools_not_supported: .*If it is closed, .*If it is open, its provider does not accept tools from a plugin\. The link was not used\.\n$/);
+    assert.ok(room.unused(link));
+  });
+  await t.test('archived: its own answer, also when it is closed', async t => {
+    const { room, connect } = await running(t, { status: 'closed', archivedAt: new Date().toISOString(), ...noTools }), link = room.invite();
+    assert.equal((await connect(link)).stderr, 'agent_archived: This agent is archived. Unarchive it first. The link was not used.\n');
+    assert.ok(room.unused(link));
+  });
+});
+
 test('a second connect names the room and the way to switch, and keeps the link', async t => {
   const { room, connect } = await running(t), link = room.invite();
   await connect();

@@ -187,6 +187,12 @@ const FAULTS = {
   'local.inbox_full': 'The inbox of our agent is full, so nothing new arrives until it reads.',
 };
 
+const notRenewed = (end, now) => (end && Date.parse(end) <= Date.parse(now) ? `Our room connection was not renewed and ended on ${short(end, now)} UTC. It needs a new invitation.`
+  : `Our room connection could not be renewed${end ? ` and ends on ${short(end, now)} UTC` : ' and will end'}. The plugin keeps trying, but ask for a new invitation now.`) + ' "rooms status" in a terminal says what to do.';
+
+const refusedOf = ({ count, next_at: next } = {}, now) => `The model or app of our agent refused ${count > 1 ? `the last ${count} wakes in a row` : count === 1 ? 'the last wake' : 'its last wakes'}, so its room messages still wait. `
+  + `${!next ? 'The plugin tries again when the connection is active.' : Date.parse(next) <= Date.parse(now) ? 'The next try is due now.' : `The next try comes on ${short(next, now)} UTC.`} The agent's chat shows the reason, for example a usage limit.`;
+
 const disconnectingOf = ({ agent_id: id, disconnect_error: problem }) =>
   `Our room connection is being disconnected${problem ? ` (${problem})` : ''}. Run "rooms disconnect ${id}" to finish.`;
 
@@ -247,9 +253,13 @@ function notReadFault(connection, now) {
 function faultsOf({ connections, agent, list, error, launcher_error: launcherError }, failed) {
   const connection = connections.find(item => item.agent_id === agent), problems = connection?.handover ?? {};
   const launcher = launcherError?.trim() || null;
+  // There may be no list, and with it no time of one. What is past must still not read as to come.
+  const now = list?.as_of ?? new Date().toISOString();
   const faultLines = (connection?.faults ?? []).flatMap(code => {
     if (code === 'local.wake_failed') return [];
     if (code === 'local.body_missing') return problems.unavailable?.length > 0 ? [] : ['The room did not give the content of a message or file.'];
+    if (code === 'local.wake_refused') return [refusedOf(connection.refused, now)];
+    if (code === 'local.renewal_overdue') return [notRenewed(connection.expires_at, now)];
     return [FAULTS[code] ?? `The room connection reports ${code}.`];
   });
   return [
@@ -261,7 +271,7 @@ function faultsOf({ connections, agent, list, error, launcher_error: launcherErr
     launcher && connection?.tools !== 'launcher_unavailable' && launcher,
     ...faultLines,
     error && (error.code !== 'seat_not_open' || !connection || connection.state === 'running') && `The list could not be loaded: ${error.message}`,
-    notReadFault(connection, list?.as_of),
+    notReadFault(connection, now),
     problems.unavailable?.length > 0 && `The room did not give the content of ${count(problems.unavailable.length, 'message')}.`,
     problems.damaged?.lists > 0 && `The notes about messages given to our agent were damaged (${count(problems.damaged.messages, 'message')}).`,
     problems.unsaved && `Messages are held back, because it cannot be saved which ones our agent got (${problems.unsaved}).`,
