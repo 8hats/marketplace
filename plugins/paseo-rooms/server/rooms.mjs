@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createConnect, createTurns } from './connect.mjs';
 import { codeOf, failure, problemOf } from './failure.mjs';
+import { pollingOf } from './faults.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
 import { paseoHome } from './health.mjs';
 import { RENEWAL, WAKE_REFUSED } from './incident-state.mjs';
@@ -14,7 +15,7 @@ import { REFUSED_FAULT } from './refused.mjs';
 import { Replies } from './replies.mjs';
 import { boundStore, checkLease, hasLeft, usualServer } from './seats.mjs';
 import { sameToken, socketFile } from './shims.mjs';
-import { checkAgentDirectory, checkAgentId, MAX_WAKE_DELAY, SEAT_DISCONNECTING, seatDirectory } from './storage.mjs';
+import { areOwnerIds, checkAgentDirectory, checkAgentId, MAX_WAKE_DELAY, ownerIdsOf, SEAT_DISCONNECTING, seatDirectory } from './storage.mjs';
 
 /** Links are accepted only from this server, or from the one in AC_COWORK_URL. A link alone cannot choose who the agent talks to. */
 const originOf = link => { try { return new URL(link).origin; } catch { return null; } };
@@ -22,14 +23,23 @@ const originOf = link => { try { return new URL(link).origin; } catch { return n
 /** Paseo's own background items, such as a schedule. They outlive a reopened agent. */
 const ownedByPaseo = item => /^(heartbeat|daemon):/.test(item.id);
 
-/** The connector's errors carry only a code. Whether the link is spent is what the owner must know. */
+/** The connector's errors carry only a code. Whether the link is spent is what the owner must know; `link` says it to a program. */
 function explain(error, name) {
-  if (error.code === 'invalid_invitation') return failure('invalid_invitation', 'This is not an invitation link for an agent, or the link was used before. Ask for a new one.');
+  if (error.code === 'invalid_invitation') return failure('invalid_invitation', 'This is not an invitation link for an agent, or the link was used before. Ask for a new one.', { link: error.input_format ? 'not_used' : 'not_known' });
   if (error.code === 'expired') return failure('expired', 'The invitation link has expired. Ask for a new one.');
   // These fail before the request with the link is sent.
   if (['dns', 'refused', 'tls'].includes(error.diagnostic?.category)) return failure('central_unavailable', 'The room service cannot be reached. The link was not used.');
-  if (error.exchange_uncertain) return failure('link_maybe_used', `The room service gave no usable answer (${codeOf(error)}), so the link may be used up. If the room lists "${name}", remove it there, and ask for a new link.`);
+  if (error.exchange_uncertain) return failure('link_maybe_used', `The room service gave no usable answer (${codeOf(error)}), so the link may be used up. If the room lists "${name}", remove it there, and ask for a new link.`, { link: 'not_known' });
   return failure(codeOf(error), 'The connection was not made. The link was not used.');
+}
+
+/** The owner's ids of a connection. The answer does not repeat a wrong one: it may be anything, also a link. */
+function checkOwnerIds(ids, unchanged) {
+  if (!areOwnerIds(ids.client_id, ids.server_id)) throw failure('invalid_ids', `Give both a client id and a server id. Each has 1 to 64 letters, digits and ". _ : -", and begins with a letter or a digit. ${unchanged}`);
+}
+
+function checkWakeDelay(seconds, unchanged) {
+  if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > MAX_WAKE_DELAY) throw failure('invalid_delay', `Give a whole number of seconds from 0 to ${MAX_WAKE_DELAY}. ${unchanged}`);
 }
 
 /**
@@ -83,7 +93,7 @@ export class Rooms {
    */
   constructor({ root, token, bindings, handover, requests = null, checkTools, moves = null, protect = null, guardNotice = null, log = () => {}, settleMs = 1000, patienceMs = 20000, startRetryMs = null, disconnectMs = 5000, server = usualServer }) {
     const startPauses = startRetryMs ?? [0.5, 1, 2, 4, 8, 15].map(factor => Math.max(10, Math.round(factor * settleMs)));
-    Object.assign(this, { root, token, bindings, handover, requests, checkTools, moves, protect, guardNotice, log, settleMs, patienceMs, startPauses, disconnectMs, server, seats: null, onDisconnected: () => {}, onWakeDelay: () => {}, activity: async () => null, faults: () => ({ codes: [], unread: 0 }), isOwn: () => false, notRead: () => ({ messages: 0, files: 0, commands: 0, oldest_at: null }), launcherError: () => undefined, pageGuardNotice: () => null });
+    Object.assign(this, { root, token, bindings, handover, requests, checkTools, moves, protect, guardNotice, log, settleMs, patienceMs, startPauses, disconnectMs, server, seats: null, onDisconnected: () => {}, onWakeDelay: () => {}, activity: async () => null, faults: () => ({ codes: [], isKnown: false, unread: 0 }), isOwn: () => false, noTry: () => null, notRead: () => ({ messages: 0, files: 0, commands: 0, oldest_at: null }), launcherError: () => undefined, pageGuardNotice: () => null });
     this.#connect = createConnect(bindings, this.#inTurn);
     this.#pageChoice = new PageChoice({ root, log });
   }
@@ -162,14 +172,14 @@ export class Rooms {
     void this.#reopen(agentId);
   }
 
-  /** @param request `{ token, command, agent, invite, name, to, row }` from the `rooms` command. */
+  /** @param request `{ token, command, agent, invite, name, client_id, server_id, to, row }` from the `rooms` command. */
   async run({ token, ...request }) {
     if (!sameToken(this.token, token)) throw failure('unauthorized', 'This token does not belong to the rooms command of this plugin.');
     return this.#do(request);
   }
 
   /**
-   * What the page of the owner shows: every connection as in `rooms status`, and the list of one of them as in
+   * What the page of the owner shows: every connection as in `rooms status`, but without the owner's two ids, and the list of one of them as in
    * `rooms requests`. Why there is no list is in `error`, so that the page can still show the connections.
    */
   async page(agent, { loadOlderUnsorted = false, chosen = false } = {}) {
@@ -196,7 +206,7 @@ export class Rooms {
         try { return this.notRead(agentId, connection); }
         catch { return null; }
       };
-      answer.connections = (await this.#do({ command: 'status' })).agents.map(item => {
+      answer.connections = (await this.#do({ command: 'status' })).agents.map(({ client_id: _client, server_id: _server, ...item }) => {
         const connection = this.bindings.connections(item.agent_id)[0];
         // A paused seat is closed or closing.
         const seat = connection && connection.state !== 'paused' ? this.#seatOf(item.agent_id, connection) : null;
@@ -248,9 +258,9 @@ export class Rooms {
     catch (error) { return { result: null, error: problemOf(error) }; }
   }
 
-  async #do({ command, agent, invite, name, to, row, seconds, loadOlderUnsorted, ...extra }) {
+  async #do({ command, agent, invite, name, client_id, server_id, to, row, seconds, loadOlderUnsorted, ...extra }) {
     if (this.#stopping) throw failure('plugin_stopping', 'The plugin is stopping. Nothing was done. Try again in a moment.');
-    const commands = { connect: () => this.#connectAgent(agent, invite, name), status: () => this.#status(agent), move: () => this.#move(agent, to), disconnect: () => this.#disconnect(agent),
+    const commands = { connect: () => this.#connectAgent(agent, invite, name, { client_id, server_id }), 'connect-row': () => this.#connectRow(agent, invite, name, { client_id, server_id }, seconds), label: async () => this.#label(agent, { client_id, server_id }), status: () => this.#status(agent), 'status-json': async () => this.#statusJson(agent), move: () => this.#move(agent, to), disconnect: () => this.#disconnect(agent),
       requests: () => this.requests.list(this.#openSeat(agent), { loadOlderUnsorted: Boolean(loadOlderUnsorted) }), close: () => this.requests.mark(this.#openSeat(agent), row, 'closed', name), reopen: () => this.requests.mark(this.#openSeat(agent), row, 'open', name), 'wake-delay': async () => this.#wakeDelay(agent, seconds), ...(this.protect ? { protect: () => this.protect(extra) } : {}) };
     if (!Object.hasOwn(commands, command)) throw failure('invalid_request', 'Unknown command.');
     const work = commands[command]();
@@ -279,12 +289,24 @@ export class Rooms {
     this.#stopControl.abort();
   }
 
-  async #connectAgent(agent, invite, name) {
+  /**
+   * @param ids the owner's two ids for the connection, or neither.
+   * @param seconds the pause before a wake. It is saved together with the connection, so no wake can come between.
+   * @param link its `state` tells the caller, also after a failure, whether the link is `used`, `not_used` or `not_known`.
+   */
+  async #connectAgent(agent, invite, name, ids, { seconds = 0, link = {} } = {}) {
+    link.state = 'not_used';
+    const isLabelled = ids.client_id !== undefined || ids.server_id !== undefined;
+    if (isLabelled) checkOwnerIds(ids, 'The link was not used.');
     const id = await this.#findAgent(agent);
     name ??= `Paseo agent ${id.slice(0, 8)}`;
     if (typeof name !== 'string' || name.length < 1 || name.length > 128 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) throw failure('invalid_name', 'The name in the room must have 1 to 128 ordinary characters. The link was not used.');
     let used = null;
-    try { await this.#connect(id, async () => { used = await this.#useLink(id, invite, name); return used; }); }
+    try { await this.#connect(id, async () => {
+      try { used = await this.#useLink(id, invite, name); } catch (error) { link.state = error.link ?? 'not_used'; throw error; }
+      link.state = 'used';
+      return { ...used, ...(isLabelled && ids), wake_delay: seconds };
+    }); }
     catch (error) {
       if (!used) throw error;
       // No binding names this credential, so nothing can use it.
@@ -301,6 +323,53 @@ export class Rooms {
     // Paseo may have opened, closed or archived the agent while the link was in use, so it is asked again.
     this.#awaitTools(id, used.connection_id);
     return { ...result, tools: await this.#reopen(id, performance.now() + 2 * this.settleMs) };
+  }
+
+  /**
+   * One row of `rooms connect-many`. It connects as `rooms connect` does, unless the agent has a connection already.
+   * It never fails: the answer says what happened, and what became of the link.
+   */
+  async #connectRow(agent, invite, name, ids, seconds = 0) {
+    const link = { state: 'not_used' };
+    let id = agent;
+    try {
+      checkAgentId(agent);
+      checkOwnerIds(ids, 'The link was not used.');
+      checkWakeDelay(seconds, 'The link was not used.');
+      // With a complete id this needs no Paseo, so a repeat also skips agents that are closed by now.
+      const compared = this.#compareRow(agent, ids, seconds);
+      if (compared) return compared;
+      id = await this.#findAgent(agent);
+      const { tools } = await this.#connectAgent(id, invite, name, ids, { seconds, link });
+      return { result: tools === 'disconnected' ? 'failed' : 'connected', code: tools ?? 'next_open', reason: null, link: link.state };
+    } catch (error) {
+      // The agent may have got a connection since, or the row gives only the start of its id.
+      const compared = link.state === 'not_used' ? this.#compareRow(id, ids, seconds) : null;
+      if (compared) return compared;
+      const { code, message } = problemOf(error);
+      return { result: link.state === 'not_used' ? 'refused' : 'failed', code, reason: message, link: link.state };
+    }
+  }
+
+  /** The answer for a row whose agent has a connection already, or null. An unused link does not tell its room, so only the two ids are compared. */
+  #compareRow(agentId, ids, seconds) {
+    const [connection] = this.bindings.connections(agentId);
+    if (!connection) return null;
+    const refused = (code, reason) => ({ result: 'refused', code, reason: `${reason} The link was not used.`, link: 'not_used' });
+    const renew = `run "rooms disconnect ${agentId}" and then this row again`, seat = this.#seatOf(agentId, connection);
+    if (connection.reason === SEAT_DISCONNECTING) return refused('disconnect_in_progress', `The connection of this agent is being disconnected. To finish, ${renew}.`);
+    if (connection.move?.to) return refused('move_in_progress', `The connection of this agent is being moved to agent ${connection.move.to}. Wait until "rooms status" shows that this has ended.`);
+    if (connection.client_id === undefined) return refused('connected_without_ids', `This agent has a connection without the two ids. If it is the right one, give it the ids with "rooms label". For another connection, ${renew}.`);
+    if (connection.client_id !== ids.client_id || connection.server_id !== ids.server_id) return refused('connected_with_other_ids', `This agent has a connection with other ids. If it is the right one, change the ids with "rooms label". For another connection, ${renew}.`);
+    if (hasLeft(seat)) return refused('left_by_agent', `This agent has left the room. To connect it again, ${renew}.`);
+    if (connection.state === 'paused') {
+      if (connection.reason === 'agent_archived') return refused('agent_archived', 'The connection of this agent is paused, because the agent is archived. Open the agent again; the connection then goes on.');
+      return refused(connection.reason === 'agent_deleted' ? 'agent_deleted' : 'connection_paused', `The connection of this agent is paused. "rooms status" shows why. To end it, run "rooms disconnect ${agentId}".`);
+    }
+    if (pollingOf(seat).stopped) return refused('connection_stopped', `The connection of this agent has ended. "rooms status" shows why. To connect it again, ${renew}.`);
+    const delay = connection.wake_delay ?? 0, isOther = delay !== seconds;
+    return { result: 'skipped', code: isOther ? 'already_connected_other_delay' : 'already_connected', link: 'not_used',
+      reason: `This agent already has a connection with these two ids. Nothing was changed. The link was not used.${isOther ? ` The pause before a wake differs: it is ${delay} s, and this row says ${seconds} s. "rooms wake-delay" changes it.` : ''}` };
   }
 
   /** The agent's room connection if it still holds one that is not being disconnected. */
@@ -575,14 +644,11 @@ export class Rooms {
         const state = connection.state === 'paused' ? connection.reason ?? 'paused' : health?.state ?? (hasLeft(seat) ? 'left_by_agent' : seat?.error ?? 'opening');
         const problem = disconnecting ? this.#disconnectErrors.get(agentId) : null;
         const disconnectError = problem?.connectionId === connection.connection_id ? problem.code : null;
-        const { codes: known, unread } = this.faults(agentId, connection);
-        // The next tick would clear these. A renewal that has succeeded, or a model that has worked again, is not shown until then.
-        const expiresAt = seat?.client?.row?.expires_at ?? null, isOver = { [RENEWAL]: Date.parse(expiresAt) - Date.now() > renewalWindowMs, [WAKE_REFUSED]: !(connection.refused?.count >= REFUSED_FAULT) };
-        const codes = known.filter(code => !isOver[code]);
-        return { agent_id: agentId, room_name: connection.room_name, state, ...(!disconnecting && move?.to && { move: { to: move.to, error: this.moves.problem(agentId) } }), ...(disconnectError && { disconnect_error: disconnectError }), unread: disconnecting ? null : health?.pending_events ?? null, wakes: connection.wakes ?? 0, ...(connection.wake_delay && { wake_delay: connection.wake_delay }), tools: toolsOf(this.#waiting.get(agentId)),
+        const { codes, unread, refused, noTry, expiresAt } = this.#faultsNow(agentId, connection, seat);
+        return { agent_id: agentId, room_name: connection.room_name, ...ownerIdsOf(connection), state, ...(!disconnecting && move?.to && { move: { to: move.to, error: this.moves.problem(agentId) } }), ...(disconnectError && { disconnect_error: disconnectError }), unread: disconnecting ? null : health?.pending_events ?? null, wakes: connection.wakes ?? 0, ...(connection.wake_delay && { wake_delay: connection.wake_delay }), tools: toolsOf(this.#waiting.get(agentId)),
           activity: await this.activity(agentId), faults: codes, handover: { ...this.handover.problems(agentId, connection.connection_id), unread },
           ...(codes.includes(RENEWAL) && { expires_at: expiresAt }),
-          ...(connection.refused && !disconnecting && { refused: { count: connection.refused.count, next_at: connection.state === 'active' ? new Date(connection.refused.at).toISOString() : null } }),
+          ...(refused && !disconnecting && { refused: { count: refused.count, next_at: connection.state === 'active' && !noTry ? new Date(refused.at).toISOString() : null, ...(noTry && { no_try: noTry }) } }),
           ...(agent !== undefined && { position: this.#position(agentId, connection) }) };
       })),
       ...(protectNotice && { protect_notice: protectNotice }),
@@ -590,9 +656,62 @@ export class Rooms {
     };
   }
 
+  /** The faults of a connection, without those that are over but stay until the next tick, and what belongs to them. */
+  #faultsNow(agentId, connection, seat) {
+    const { codes: known, isKnown, unread } = this.faults(agentId, connection);
+    const noTry = connection.refused ? this.noTry(agentId, connection) : null, refused = noTry === 'nothing_waits' ? undefined : connection.refused;
+    // The next tick would clear these. A renewal that has succeeded, or a refusal that is over, is not shown until then.
+    const expiresAt = seat?.client?.row?.expires_at ?? null, isOver = { [RENEWAL]: Date.parse(expiresAt) - Date.now() > renewalWindowMs, [WAKE_REFUSED]: !(refused?.count >= REFUSED_FAULT) };
+    return { codes: known.filter(code => !isOver[code]), isKnown, unread, refused, noTry, expiresAt };
+  }
+
+  /**
+   * `rooms status --json`, for a program of the owner that watches the connections. Every saved connection is in it, and each
+   * has every field: null is what is not known. It asks neither the room nor Paseo. The README lists the values, so
+   * a new value or field is written there; a changed meaning needs a new `schema_version`.
+   */
+  #statusJson(agent) {
+    const items = agent === undefined ? this.bindings.list() : [this.#findConnected(agent)];
+    // What fails for one connection is not known there. It must not hide the connection, or the others.
+    const known = look => { try { return look(); } catch { return null; } };
+    return { schema_version: 1, generated_at: new Date().toISOString(), connections: items.map(({ agentId, connection }) => {
+      const seat = this.#seatOf(agentId, connection), faults = known(() => this.#faultsNow(agentId, connection, seat));
+      // A paused connection is not open, also while its seat is still closing.
+      const open = connection.state === 'paused' ? undefined : seat;
+      const { after = null, held = null, unknown = null } = known(() => this.#position(agentId, connection)) ?? { unknown: 'list_unsaved' };
+      return {
+        agent: agentId, client_id: connection.client_id ?? null, server_id: connection.server_id ?? null,
+        state: this.#publicState(connection, seat), position: { after, held, unknown }, wake_delay_s: connection.wake_delay ?? 0,
+        // As in the health file for an open connection.
+        last_successful_poll: open?.client?.lastSuccessAt ?? null,
+        renewal: this.#renewalOf(open, faults?.codes ?? []), faults: faults?.isKnown ? faults.codes : null,
+      };
+    }) };
+  }
+
+  /** A closed list of states, unlike the one of `rooms status`, which also names the errors of the connector. */
+  #publicState(connection, seat) {
+    if (connection.state === 'paused') return ['agent_archived', 'agent_deleted', 'moving', SEAT_DISCONNECTING].includes(connection.reason) ? connection.reason : 'paused';
+    if (hasLeft(seat)) return 'left_by_agent';
+    if (pollingOf(seat).stopped) return 'stopped';
+    const state = seat?.client?.row ? seat.client.monitorHealth().state : null;
+    // The connector says that it runs from its start on, also while its first poll still waits for an answer.
+    if (state === 'running' && !seat.client.lastSuccessAt) return 'opening';
+    if (['running', 'reconnecting', 'backpressure'].includes(state)) return state;
+    return seat?.error ? 'not_open' : 'opening';
+  }
+
+  /** How it stands with the end of the credential. The plugin renews it during its last 24 hours. */
+  #renewalOf(seat, codes) {
+    if (seat?.error === 'credential_rotation_uncertain') return { state: 'failed', expires_at: null };
+    const at = seat?.client?.row?.expires_at ?? null, left = Date.parse(at) - Date.now();
+    if (!Number.isFinite(left)) return { state: null, expires_at: null };
+    return { state: left <= 0 ? 'ended' : codes.includes(RENEWAL) ? 'overdue' : left <= renewalWindowMs ? 'due' : 'not_due', expires_at: at };
+  }
+
   /** Sets the pause before a wake. 0 removes it, and the wakes are as if it had never been set. */
   #wakeDelay(agent, seconds) {
-    if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > MAX_WAKE_DELAY) throw failure('invalid_delay', `Give a whole number of seconds from 0 to ${MAX_WAKE_DELAY}. Nothing was changed.`);
+    checkWakeDelay(seconds, 'Nothing was changed.');
     const { agentId, connection } = this.#findConnected(agent);
     if (connection.reason === SEAT_DISCONNECTING) throw failure('disconnect_in_progress', `This connection is being disconnected. Nothing was changed. Run "rooms disconnect ${agentId}" to finish.`);
     try { this.bindings.update(agentId, connection.connection_id, { wake_delay: seconds || undefined, ...(seconds === 0 && { first_waiting: undefined }) }); }
@@ -600,6 +719,17 @@ export class Rooms {
     this.log(`agent=${agentId} connection=${connection.connection_id} pause before a wake seconds=${seconds}`);
     this.onWakeDelay(agentId);
     return { agent_id: agentId, room_name: connection.room_name, wake_delay: seconds };
+  }
+
+  /** Gives a connection the owner's two ids, or replaces them. The log does not name them. */
+  #label(agent, ids) {
+    checkOwnerIds(ids, 'Nothing was changed.');
+    const { agentId, connection } = this.#findConnected(agent);
+    if (connection.reason === SEAT_DISCONNECTING) throw failure('disconnect_in_progress', `This connection is being disconnected. Nothing was changed. Run "rooms disconnect ${agentId}" to finish.`);
+    try { this.bindings.update(agentId, connection.connection_id, ids); }
+    catch (error) { throw failure(codeOf(error), 'The plugin cannot write to its storage folder. Nothing was changed.'); }
+    this.log(`agent=${agentId} connection=${connection.connection_id} the owner's ids were saved`);
+    return { agent_id: agentId, ...ids, before: connection.client_id === undefined ? null : ownerIdsOf(connection) };
   }
 
   async #disconnect(agent) {

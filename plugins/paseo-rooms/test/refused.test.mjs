@@ -3,6 +3,8 @@ import { chmodSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Handover } from '../server/handover.mjs';
+import { Health } from '../server/health.mjs';
 import { fakeAuthor } from '../test-support/fake-room.mjs';
 import { connected, from, to as target } from '../test-support/moves.mjs';
 import { openRequest, runRooms, start, withPaseo } from '../test-support/plugin.mjs';
@@ -49,6 +51,45 @@ async function read(t, paseo, root) {
 /** Paseo gives a turn that begins with a message from the queue an id of its own. */
 function ownTurn(paseo) { const agent = paseo.agent(a); agent.turn = agent.timeline.at(-1).turnId = `turn ${agent.timeline.length}`; }
 const waits = (root, count) => until(() => saved(root).refused?.count === count, `pause ${count}`);
+
+/** A refused reminder of a message that the room has as confirmed, so that it stands only in the list of given messages. */
+async function onlyInList(t, options, withUnread = false) {
+  const context = await withPaseo(t, {}, options), { root, room, paseo, ids } = context, list = path.join(root, 'handover', `${ids[a]}.json`), row = () => readRecord(root, a, ids[a]);
+  // With a second message it all happens in a turn of a person, so that both wakes wait in the queue.
+  if (withUnread) await paseo.startTurn(a);
+  room.post();
+  await woken(paseo);
+  if (!withUnread) await paseo.startTurn(a);
+  const { mcpServers } = await paseo.plugin.hooks['agent.open.before']({ request: openRequest(a) }, { paseo: paseo.api }), shim = new ShimClient(mcpServers['paseo-rooms']);
+  stopBeforeRemoval(t, () => shim.close());
+  await shim.open();
+  assert.equal((await shim.call('ac_messages')).messages.length, 1);
+  await until(() => row().staged.length === 0, 'the confirmation');
+  if (withUnread) {
+    // The turn of its wake ends without a look at it, so one reminder is due for both.
+    await until(() => saved(root).wake === null, 'the wake that is not needed any more');
+    room.post('postMessage', 'two');
+    await woken(paseo, 2);
+    await until(() => saved(root).wake?.text === null, 'the second wake in the queue');
+    await paseo.endTurn(a);
+    ownTurn(paseo);
+  }
+  // The turn does not show the message, so the reminder comes.
+  await paseo.endTurn(a);
+  await woken(paseo, withUnread ? 3 : 2);
+  await refuse(paseo);
+  await waits(root, 1);
+  return { ...context, list, row };
+}
+/** What `rooms status` says about the refusal. */
+const sentence = async root => (await runRooms(root, ['status', a])).stdout.split('\n').find(line => line.includes('model or app refused')) ?? '';
+/** As after seven days, when the plugin deletes a damaged list. */
+function ageDamaged(list) {
+  const at = new Date(Date.now() - 8 * 864e5), names = readdirSync(path.dirname(list)).filter(name => name.endsWith('.damaged'));
+  for (const name of names) utimesSync(path.join(path.dirname(list), name), at, at);
+  return names.length;
+}
+const notAsRoot = { skip: process.getuid?.() === 0 };
 
 describe('a wake that the model refused', { concurrency: 4 }, () => {
 test('it comes again after growing pauses until the agent works, and is no reminder and no fault', async t => {
@@ -377,21 +418,8 @@ test('when nothing waits any more, the refusal is over too', async t => {
 });
 
 // The message is only in the list of given ones here, so a list taken for empty would end the refusal.
-for (const isDamaged of [false, true]) test(`a list of given messages that ${isDamaged ? 'was damaged' : 'cannot be read'} does not end a refusal`, { skip: process.getuid?.() === 0 }, async t => {
-  const { root, room, paseo, ids } = await withPauses(t, {}, 60000), list = path.join(root, 'handover', `${ids[a]}.json`), row = () => readRecord(root, a, ids[a]);
-  room.post();
-  await woken(paseo);
-  await paseo.startTurn(a);
-  const { mcpServers } = await paseo.plugin.hooks['agent.open.before']({ request: openRequest(a) }, { paseo: paseo.api }), shim = new ShimClient(mcpServers['paseo-rooms']);
-  stopBeforeRemoval(t, () => shim.close());
-  await shim.open();
-  assert.equal((await shim.call('ac_messages')).messages.length, 1);
-  await until(() => row().staged.length === 0, 'the confirmation');
-  // The turn does not show the message, so the reminder comes.
-  await paseo.endTurn(a);
-  await woken(paseo, 2);
-  await refuse(paseo);
-  await waits(root, 1);
+for (const isDamaged of [false, true]) test(`a list of given messages that ${isDamaged ? 'was damaged' : 'cannot be read'} does not end a refusal`, notAsRoot, async t => {
+  const { root, room, paseo, list, row } = await onlyInList(t, pauses(60000));
   /** An own message makes the plugin look at the agent, and nothing else waits because of it. */
   const look = async () => {
     const seq = room.lastSeq + 1;
@@ -408,14 +436,66 @@ for (const isDamaged of [false, true]) test(`a list of given messages that ${isD
     await look();
     assert.equal(saved(root).refused?.count, 1, 'the message waits still');
     writeFileSync(list, JSON.stringify({ version: 1, messages: [] }));
-  } else for (const name of readdirSync(path.dirname(list)).filter(name => name.endsWith('.damaged'))) {
-    // As after seven days, when the plugin deletes it.
-    const at = new Date(Date.now() - 8 * 864e5);
-    utimesSync(path.join(path.dirname(list), name), at, at);
-  }
+  } else assert.equal(ageDamaged(list), 1);
   room.post('postMessage', 'Mine', { author: fakeAuthor(row().agent_id, a) });
   await until(() => saved(root).refused === undefined, 'the end of the refusal');
   assert.equal(to(paseo).length, 2);
+});
+
+test('a message that stands only in a list that cannot be read gets its try once the list can be read', notAsRoot, async t => {
+  const { root, paseo, list } = await onlyInList(t, pauses(300, 60000));
+  chmodSync(list, 0);
+  // The pause ends meanwhile. Nothing else happens in the room, and nobody restarts or repairs anything but the list.
+  await delay(900);
+  assert.deepEqual([to(paseo).length, saved(root).refused?.count], [2, 1], 'no wake because of the list, and the refusal stays');
+  chmodSync(list, 0o600);
+  await woken(paseo, 3);
+  assert.match(to(paseo)[2].text, /Reminder: 1 message/);
+  await delay(300);
+  assert.equal(to(paseo).length, 3, 'one try');
+  await refuse(paseo);
+  await waits(root, 2);
+});
+
+test('a reminder waits for a list that cannot be read, so that what stands only there does not lose its try', notAsRoot, async t => {
+  const { root, paseo, list } = await onlyInList(t, pauses(300, 60000), true);
+  assert.match(to(paseo)[2].text, /Reminder: 2 messages/);
+  chmodSync(list, 0);
+  await delay(900);
+  assert.equal(to(paseo).length, 3, 'no reminder of the unread one alone');
+  assert.match(await sentence(root), /No try comes before the list of given messages can be read again\./);
+  chmodSync(list, 0o600);
+  await woken(paseo, 4);
+  assert.match(to(paseo)[3].text, /Reminder: 2 messages/);
+});
+
+test('news wakes the agent although the list cannot be read, and what stands there gets its try later', notAsRoot, async t => {
+  const { root, room, paseo, list } = await onlyInList(t, pauses(300, 60000));
+  chmodSync(list, 0);
+  await delay(600);
+  room.post('postMessage', 'two');
+  await woken(paseo, 3);
+  assert.match(to(paseo)[2].text, /^\[Paseo Rooms\] 1 new message from "Person"/);
+  await refuse(paseo);
+  await waits(root, 2);
+  assert.match(await sentence(root), /The next try comes in 1 minute/);
+});
+
+test('while the list cannot be read, no try is said to be due', notAsRoot, async t => {
+  const { root, list } = await onlyInList(t, pauses(300, 60000));
+  chmodSync(list, 0);
+  await delay(900);
+  assert.doesNotMatch(await sentence(root), /next try is due|next try comes in/);
+  assert.match(await sentence(root), /refused the last wake.*No try comes before the list of given messages can be read again\./);
+});
+
+test('after a damaged list no try is said to come, and that its messages are not known', async t => {
+  const { root, paseo, list } = await onlyInList(t, pauses(300, 60000));
+  writeFileSync(list, readFileSync(list, 'utf8').slice(0, -5));
+  await delay(900);
+  assert.deepEqual([to(paseo).length, saved(root).refused?.count], [2, 1]);
+  assert.doesNotMatch(await sentence(root), /next try|so its room messages still wait/);
+  assert.match(await sentence(root), /refused the last wake\. A list of given messages was damaged, so it is not known which of them still wait/);
 });
 
 // 0.7.1 keeps the field and ignores it, so it wakes the agent and leaves the old count standing.
@@ -503,4 +583,31 @@ test('a clock that is set back while a refusal is confirmed does not hold the ne
   await waits(root, 1);
   assert.ok(saved(root).refused.since <= Date.now());
   await woken(paseo, 2);
+});
+
+// Not beside the others: the regular check of the plugin comes every second here.
+test('in a quiet room the regular check ends a refusal once a damaged list is older than seven days', async t => {
+  const { tickSeconds } = Health;
+  Health.tickSeconds = 1;
+  t.after(() => { Health.tickSeconds = tickSeconds; });
+  const { root, paseo, list } = await onlyInList(t, { wakeOptions: { ...pauses(300, 60000).wakeOptions, lookEvery: 1 } });
+  writeFileSync(list, readFileSync(list, 'utf8').slice(0, -5));
+  await delay(2500);
+  assert.equal(saved(root).refused?.count, 1, 'not before');
+  assert.equal(ageDamaged(list), 1);
+  await until(() => saved(root).refused === undefined, 'the end of the refusal');
+  assert.equal(to(paseo).length, 2);
+});
+
+// Not beside the others: it counts the looks.
+test('the looks at a list that cannot be read get rarer, and none comes in the pause', notAsRoot, async t => {
+  const { list, ids } = await onlyInList(t, { wakeOptions: { ...pauses(700, 60000).wakeOptions, retryMs: [100, 400] } });
+  const { repeating } = Handover.prototype, at = [];
+  chmodSync(list, 0);
+  t.mock.method(Handover.prototype, 'repeating', function (agentId, connectionId) { if (connectionId === ids[a]) at.push(Date.now()); return repeating.call(this, agentId, connectionId); });
+  await delay(2700);
+  // Several looks belong to one pass.
+  const passes = at.filter((time, index) => index === 0 || time - at[index - 1] > 50), gaps = passes.slice(1).map((time, index) => time - passes[index]);
+  assert.ok(passes.length >= 4 && passes.length <= 9, `${gaps}`);
+  assert.ok(gaps.at(-1) >= 380, `${gaps}`);
 });

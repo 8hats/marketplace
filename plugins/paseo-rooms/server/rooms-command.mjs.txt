@@ -10,8 +10,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
 const usage = `Usage:
-  rooms connect <agent> [--name <name in the room>]   asks for the invitation link
-  rooms status [<agent>]
+  rooms connect <agent> [--name <name in the room>] [--client-id <id> --server-id <id>]
+                                                      asks for the invitation link
+  rooms connect-many                                  connects many agents; reads JSON lines from standard input
+  rooms label <agent> --client-id <id> --server-id <id>
+                                                      sets or replaces your two ids of its connection
+  rooms status [<agent>] [--json]                     --json: for a program that watches the connections
   rooms move <agent> <new agent>                      gives its connection and unread messages to another agent
   rooms disconnect <agent>
   rooms wake-delay <agent> <seconds>                  wakes it this long after the first new message, 0 to 300; 0 = at once
@@ -24,6 +28,14 @@ const usage = `Usage:
 
 "rooms move" needs a room service that can move connections. Until yours can, it answers move_not_supported and
 changes nothing: the old agent keeps its connection and its messages.
+
+The two ids are your own names for a connection, for example from your service. Only "rooms status" shows them. Give
+both or none; each has 1 to 64 letters, digits and ". _ : -", and begins with a letter or a digit.
+
+"rooms connect-many" reads one JSON object per line, for example:
+  {"agent":"<agent>","name":"Support","client_id":"c-0001","server_id":"s-01","link":"<invitation link>","wake_delay_s":30}
+"name" and "wake_delay_s" may be missing. It prints one JSON line per row and never the link. An agent that has a
+connection with the same two ids is skipped, so the same input can be run again.
 
 Do not put the link in the command: other users can read the arguments of a process.`;
 
@@ -83,10 +95,12 @@ const renewal = ({ agent_id: id, expires_at: end }) => {
   return `${Number.isNaN(minutes) ? 'It will end' : `It ends in ${left}, at ${at}`}, unless a renewal succeeds; the plugin keeps trying. Ask for a new invitation link now. If this is still shown when the time gets short, ${steps}.`;
 };
 /** Wakes that the agent's model or app refused. The error itself is not shown: it could hold names. */
-const refused = ({ count, next_at: next }) => {
+const refused = ({ count, next_at: next, no_try: noTry }) => {
   const minutes = Math.ceil((Date.parse(next) - Date.now()) / 60000), left = minutes > 90 ? `about ${Math.round(minutes / 60)} hours` : `${minutes} minute${minutes === 1 ? '' : 's'}`;
-  const when = next === null ? 'The tries go on when this connection is active again.' : minutes > 0 ? `The next try comes in ${left}, at ${next.slice(0, 16).replace('T', ' ')} UTC.` : 'The next try is due now, or as soon as the agent is free.';
-  return `The agent's model or app refused ${count === 1 ? 'the last wake' : `the last ${count} wakes in a row`}, so its room messages still wait. ${when} The agent's chat shows the reason, for example a usage limit. When that is solved, send the agent any message.`;
+  const when = noTry === 'list_damaged' ? 'A list of given messages was damaged, so it is not known which of them still wait. No try comes for them, only for new messages.'
+    : noTry ? 'No try comes before the list of given messages can be read again.'
+    : next === null ? 'The tries go on when this connection is active again.' : minutes > 0 ? `The next try comes in ${left}, at ${next.slice(0, 16).replace('T', ' ')} UTC.` : 'The next try is due now, or as soon as the agent is free.';
+  return `The agent's model or app refused ${count === 1 ? 'the last wake' : `the last ${count} wakes in a row`}${noTry === 'list_damaged' ? '' : ', so its room messages still wait'}. ${when} The agent's chat shows the reason, for example a usage limit. When that is solved, send the agent any message.`;
 };
 const noPosition = {
   not_open: 'the connection is not open', list_unsaved: 'the list of given messages cannot be read or saved',
@@ -97,6 +111,8 @@ const position = ({ after, held, unknown }) => (after === null ? `Position in th
   : `Position in the room: ${after}. A service that starts behind this number misses nothing.${held > 0 ? ` It is before the oldest of ${held} event${held === 1 ? '' : 's'} not read or not proven read. To avoid repeats, let the agent read first.` : ''}`);
 
 class Problem extends Error {}
+/** The plugin got the request, but nobody knows what became of it. */
+class Unanswered extends Problem {}
 
 const plainLines = text => String(text).split('\n').map(plain).join('\n');
 
@@ -196,9 +212,199 @@ async function askYes(question) {
   });
 }
 
+// `rooms connect-many`. A link is a secret, and a line that breaks a rule can hold it anywhere. So the answer to such a
+// line has only its number and the kind of fault, and no error of a parser is ever shown.
+const MAX_ROWS = 2000, MAX_LINE_BYTES = 16384;
+const rowFaults = {
+  invalid_json: 'The line is not valid JSON in UTF-8.',
+  not_an_object: 'The line is not a JSON object.',
+  unknown_field: 'The line has a field that is not known. The fields are agent, name, client_id, server_id, link and wake_delay_s.',
+  missing_field: 'The line needs agent, client_id, server_id and link.',
+  invalid_agent: 'The field agent is not an agent id.',
+  invalid_name: 'The field name is not a text of 1 to 128 ordinary characters.',
+  invalid_ids: 'client_id and server_id need 1 to 64 letters, digits and ". _ : -" each, and begin with a letter or a digit.',
+  invalid_link: 'The field link is not an https link.',
+  invalid_delay: 'The field wake_delay_s is not a whole number from 0 to 300.',
+  link_in_wrong_field: 'An invitation link, or a part of one, stands in another field than link.',
+  link_repeated: 'An earlier line has the same link, and a link works only once.',
+};
+const isText = (value, pattern) => typeof value === 'string' && pattern.test(value);
+const isOwnerId = value => isText(value, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/);
+/** Enough for a whole secret in a name: 128 characters have no room to encode two characters of it more than 21 times. */
+const MAX_DECODINGS = 24;
+/** A text as it is, and after each round of decoding its percent escapes, until nothing changes. */
+function decodings(text) {
+  const all = [text];
+  for (let round = 0; round < MAX_DECODINGS; round++) {
+    const next = all.at(-1).replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    if (next === all.at(-1)) break;
+    all.push(next);
+  }
+  return all;
+}
+/** The secret part of a link that the connector accepts, for whatever server, or undefined. The rules are those of the connector. */
+function secretOf(link) {
+  const take = text => {
+    const url = new URL(text);
+    if (/[\u0000-\u0020\u007f]/.test(text) || url.protocol !== 'https:' || url.username || url.password || url.search) throw new Error('No link');
+    return { url, secret: url.pathname === '/' ? url.hash.match(/^#\/agent-invite\/([\w-]{43})$/)?.[1] : undefined };
+  };
+  try {
+    const { url, secret } = take(link), query = new URLSearchParams(url.hash.slice(1)), keys = [...query.keys()];
+    if (link.length > 8192) return undefined;
+    if (secret) return secret;
+    if (url.pathname !== '/agent-instructions' || keys.some(key => !['token', 'invite', 'name'].includes(key)) || new Set(keys).size < keys.length || query.has('token') === query.has('invite')) return undefined;
+    if (query.has('token')) return query.get('token').match(/^[\w-]{43}$/)?.[0];
+    const invite = take(query.get('invite'));
+    return invite.url.origin === url.origin ? invite.secret : undefined;
+  } catch { return undefined; }
+}
+const unescaped = text => text.replace(/\\(?:u([0-9a-f]{4})|(.))/gi, (_, hex, char) => (hex ? String.fromCharCode(parseInt(hex, 16)) : /[bfnrt]/.test(char) ? ' ' : char));
+const ownFields = ['agent', 'name', 'client_id', 'server_id'];
+/** What follows the beginning of a link, wherever it stands. */
+const begunIn = text => decodings(unescaped(text)).flatMap(part => [...part.matchAll(/(?:agent-invite\/|token=)([\w-]{20,})/g)].map(found => found[1]));
+/** Where nobody knows what is what: each run of at least 43 letters outside the fields for the agent, the name and the ids. */
+const longIn = text => decodings(unescaped(text.replace(/(["'])(?:agent|name|client_id|server_id)\1\s*:\s*(["'])(?:\\.|(?!\2)[^\\])*\2/g, ' '))).flatMap(part => part.match(/[\w-]{43,}/g) ?? []);
+/** A run as long as a secret, and no longer. */
+const exactIn = text => decodings(text).flatMap(part => part.match(/(?<![\w-])[\w-]{43}(?![\w-])/g) ?? []);
+/** All that can be the secret of this link. Of one that the connector accepts it is known. */
+function secretsOfLink(link) {
+  const secret = secretOf(link);
+  return [...begunIn(link), ...(secret ? [secret] : longIn(link))];
+}
+/** All that can be the secret of a link in a line. `row` is its object, if it is one. Every text of the line counts, also the first of two with one name. */
+function secretsOfLine(text, row) {
+  if (!row) return [...begunIn(text), ...longIn(text)];
+  const found = begunIn(text);
+  if (typeof row.link !== 'string') found.push(...longIn(JSON.stringify(row.link) ?? ''));
+  const others = text.replace(/(?:("(?:\\.|[^"\\])*")\s*:\s*)?("(?:\\.|[^"\\])*")/g, (_, key, value) => {
+    const name = key && JSON.parse(key), content = JSON.parse(value);
+    if (name) found.push(...exactIn(name));
+    if (!ownFields.includes(name)) found.push(...(name === 'link' || secretOf(content) ? secretsOfLink(content) : exactIn(content)));
+    return ' ';
+  });
+  return [...found, ...exactIn(others)];
+}
+/** The pieces of 20 characters of a text. A value that shares one with a secret holds the secret or a long part of it. */
+const piecesOf = text => Array.from({ length: Math.max(0, text.length - 19) }, (_, at) => text.slice(at, at + 20));
+/** @returns a function that tells whether one of these values holds a secret or a long part of one. */
+function finder(values, secrets) {
+  const wanted = new Set(values.flatMap(decodings).flatMap(piecesOf)), found = new Set();
+  for (const secret of new Set(secrets)) for (const piece of piecesOf(secret)) if (wanted.has(piece)) found.add(piece);
+  return value => decodings(value).some(text => piecesOf(text).some(piece => found.has(piece)));
+}
+/** Whether a name has a link in it, of whatever connection. A name is sent to the room and shown. */
+const hasLink = name => decodings(name).some(text => /:\/\/|agent-invite|agent-instructions/i.test(text));
+/** @returns the fault of a line that is an object, or undefined. */
+function faultOf(row) {
+  if (Object.keys(row).some(key => !['agent', 'name', 'client_id', 'server_id', 'link', 'wake_delay_s'].includes(key))) return 'unknown_field';
+  if (['agent', 'client_id', 'server_id', 'link'].some(key => !Object.hasOwn(row, key))) return 'missing_field';
+  if (!isText(row.agent, /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)) return 'invalid_agent';
+  if (Object.hasOwn(row, 'name') && !isText(row.name, /^[^\u0000-\u001f\u007f-\u009f]{1,128}$/)) return 'invalid_name';
+  if (!isOwnerId(row.client_id) || !isOwnerId(row.server_id)) return 'invalid_ids';
+  if (!isText(row.link, /^https:\/\/[^\u0000-\u0020\u007f]+$/)) return 'invalid_link';
+  if (Object.hasOwn(row, 'wake_delay_s') && !(Number.isSafeInteger(row.wake_delay_s) && row.wake_delay_s >= 0 && row.wake_delay_s <= 300)) return 'invalid_delay';
+}
+
+/** Every line of standard input that is not empty: `{ line, bytes }`. */
+async function readLines() {
+  if (process.stdin.isTTY) process.stderr.write('Give one JSON object per line, and end with Ctrl-D.\n');
+  const rows = [];
+  let line = 1, parts = [], size = 0;
+  const add = part => {
+    size += part.length;
+    // It can hold a link, and another line the secret of it.
+    if (size > MAX_LINE_BYTES) throw new Problem(`line_too_long: Line ${line} has more than ${MAX_LINE_BYTES} bytes. Nothing was done, and no link was used.`);
+    parts.push(part);
+  };
+  const end = () => {
+    const bytes = Buffer.concat(parts);
+    if (bytes.some(byte => ![9, 13, 32].includes(byte))) rows.push({ line, bytes });
+    if (rows.length > MAX_ROWS) throw new Problem(`too_many_rows: The input has more than ${MAX_ROWS} rows. Nothing was done, and no link was used. Give it in parts.`);
+    [line, parts, size] = [line + 1, [], 0];
+  };
+  const input = process.stdin[Symbol.asyncIterator]();
+  for (;;) {
+    let next;
+    try { next = await input.next(); } catch { throw new Problem('Standard input could not be read. Nothing was done, and no link was used.'); }
+    if (next.done) break;
+    let chunk = next.value;
+    for (let at; (at = chunk.indexOf(10)) >= 0; chunk = chunk.subarray(at + 1)) { add(chunk.subarray(0, at)); end(); }
+    add(chunk);
+  }
+  end();
+  if (rows.length === 0) throw new Problem('No rows were given on standard input.');
+  return rows;
+}
+
+/** Reads all lines before the first link is used, so that a link in a wrong line is known too. */
+async function readRows() {
+  const rows = (await readLines()).map(({ line, bytes }) => {
+    let row, text = bytes.toString('latin1');
+    try { row = JSON.parse(text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { return { line, text, fault: 'invalid_json' }; }
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) return { line, text, fault: 'not_an_object' };
+    return { line, text, row, fault: faultOf(row) };
+  });
+  const secrets = rows.flatMap(({ text, row }) => secretsOfLine(text, row)), valuesOf = row => ownFields.map(key => row[key] ?? '');
+  const isSecret = finder(rows.flatMap(({ fault, row }) => (fault ? [] : valuesOf(row))), secrets), seen = new Set();
+  for (const item of rows) {
+    if (item.fault) continue;
+    const { name = '', link } = item.row;
+    if (hasLink(name) || valuesOf(item.row).some(isSecret)) { item.fault = 'link_in_wrong_field'; continue; }
+    item.isSafe = true;
+    const own = secretOf(link) ?? link;
+    if (seen.has(own)) item.fault = 'link_repeated';
+    seen.add(own);
+  }
+  return rows;
+}
+
+const noAnswer = { result: 'failed', code: 'no_answer', link: 'not_known', reason: 'The plugin stopped before it answered, so it is not known whether the link was used. Run the same input again when the plugin runs: if the agent has the connection, the row is skipped. If the link is refused then, ask for a new one.' };
+const notBegun = { result: 'not_begun', code: 'plugin_not_running', link: 'not_used', reason: 'The plugin does not run or is stopping, so this row was not begun. The link was not used. Run the same input again when the plugin runs.' };
+/** Connects the agent of each row, one after the other. @returns whether every row is connected or skipped. */
+async function connectMany(rows) {
+  let isGood = true, isRead = true, isGone = false;
+  // Nobody would see the answers any more, so no further link is used.
+  process.stdout.on('error', () => { isRead = false; });
+  const answer = ({ line, row, isSafe }, { result, code, reason, link }) => {
+    if (!['connected', 'skipped'].includes(result)) isGood = false;
+    const { agent, client_id: client, server_id: server } = isSafe ? row : { agent: null, client_id: null, server_id: null };
+    return new Promise(resolve => { process.stdout.write(`${asciiJson({ line, agent, client_id: client, server_id: server, result, code, reason, link })}\n`, () => resolve()); });
+  };
+  for (const item of rows) {
+    if (!isRead) return false;
+    if (item.fault) { await answer(item, { result: 'refused', code: item.fault, reason: `${rowFaults[item.fault]} The link was not used.`, link: 'not_used' }); continue; }
+    if (!isGone) {
+      const { agent, name, client_id: client, server_id: server, link, wake_delay_s: seconds } = item.row;
+      let result = null;
+      try {
+        const reply = await ask({ command: 'connect-row', agent, name, client_id: client, server_id: server, seconds, invite: link });
+        // Only with these codes it is sure that the plugin did not begin.
+        if (!reply.result && !['plugin_stopping', 'unauthorized', 'invalid_request'].includes(reply.error?.code)) throw new Unanswered();
+        result = reply.result;
+      } catch (error) {
+        if (!(error instanceof Problem)) throw error;
+        if (error instanceof Unanswered) result = noAnswer;
+      }
+      isGone = !result || result === noAnswer;
+      if (result) { await answer(item, { ...result, reason: result.reason ?? toolText(result.code, agent) ?? null }); continue; }
+    }
+    await answer(item, notBegun);
+  }
+  return isGood;
+}
+
 const extraCommands = {
+  async 'connect-many'({ agent, values }) {
+    if (agent !== undefined || Object.keys(values).length > 0) throw new Problem(usage);
+    try { if (!await connectMany(await readRows())) process.exitCode = 1; }
+    catch (error) {
+      if (error instanceof Problem) throw error;
+      throw new Problem('An unexpected error ended this command. For a row without an answer it is not known whether its link was used. Run the same input again: an agent that has its connection is skipped.');
+    }
+  },
   async protect({ agent, rest, values, ask, Problem, plain }) {
-    if (agent !== undefined || rest.length > 0 || values.name !== undefined || values.by !== undefined) {
+    if (agent !== undefined || rest.length > 0 || Object.keys(values).length > 0) {
       throw new Problem(usage);
     }
     const initial = await ask({ command: 'protect', action: 'check' });
@@ -246,11 +452,17 @@ const extraCommands = {
   },
 };
 
-/** The first line of standard input. */
-async function readLink() {
+/** The first line of standard input. No value of the command may hold its secret, and the name no link at all: they are saved, sent or shown. */
+async function readLink({ name = '', ...ids }) {
   if (process.stdin.isTTY) process.stderr.write('Paste the invitation link: ');
   const lines = createInterface({ input: process.stdin });
-  for await (const line of lines) { lines.close(); if (line.trim()) return line.trim(); break; }
+  for await (const line of lines) {
+    lines.close();
+    const link = line.trim(), given = [name, ...Object.values(ids)].filter(value => value !== undefined);
+    if (!link) break;
+    if (hasLink(name) || given.some(finder(given, secretsOfLink(link)))) throw new Problem('link_in_wrong_field: The name holds a link, or the agent, the name or an id holds a part of the invitation link. The link was not used.');
+    return link;
+  }
   throw new Problem('No invitation link was given on standard input.');
 }
 
@@ -287,7 +499,7 @@ function sendOnce(owner, request) {
       .on('close', () => {
         if (connected) {
           try { resolve({ answer: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); } catch {
-            reject(new Problem(`The plugin stopped before it answered.${['status', 'requests'].includes(request.command) ? '' : ['close', 'reopen'].includes(request.command) ? ' Look at "rooms requests" before you try again.' : ' Check "rooms status" before you try again.'}${request.command === 'connect' ? ' If the agent is not listed there, the link may still be used up.' : ''}`));
+            reject(new Unanswered(`The plugin stopped before it answered.${['status', 'status-json', 'requests'].includes(request.command) ? '' : ['close', 'reopen'].includes(request.command) ? ' Look at "rooms requests" before you try again.' : ' Check "rooms status" before you try again.'}${request.command === 'connect' ? ' If the agent is not listed there, the link may still be used up.' : ''}`));
           }
           return;
         }
@@ -319,6 +531,9 @@ async function ask(request) {
   }
 }
 
+/** As ASCII: text from elsewhere may hold characters that control a terminal, and every JSON reader restores them. */
+const asciiJson = (value, indent) => JSON.stringify(value, null, indent).replace(/[\u007f-\uffff]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+const ownerIds = ({ client_id: client, server_id: server }) => `client_id ${plain(client)} and server_id ${plain(server)}`;
 const marked = ({ row, state, by, at, changed }) => `${row} is ${state}${changed ? '' : ' already'}${by ? `, by ${plain(by.name)} at ${at}` : ''}. Nothing was sent to the room.`;
 
 function print(command, result) {
@@ -328,13 +543,14 @@ function print(command, result) {
     move: () => result.tools === 'disconnected'
       ? [`The connection of agent ${result.agent_id} to the room "${plain(result.room_name)}" was moved to agent ${result.to}, and then disconnected meanwhile. Neither agent has that connection now.`]
       : [`Agent ${result.to} now has the connection of agent ${result.agent_id} to the room "${plain(result.room_name)}", with everything unread. The old agent has no access any more.`, toolText(result.tools, result.to)],
-    // As ASCII: room text may hold characters that control a terminal, and every JSON reader restores them.
-    requests: () => [JSON.stringify(result, null, 2).replace(/[\u007f-\uffff]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)],
+    label: () => [`Agent ${result.agent_id} now has ${ownerIds(result)}. Before${result.before ? `: ${ownerIds(result.before)}` : ' it had none'}.`],
+    requests: () => [asciiJson(result, 2)],
     'wake-delay': () => [result.wake_delay ? `Agent ${result.agent_id} is woken ${result.wake_delay} s after the first new message, once for all that have come by then.` : `Agent ${result.agent_id} is woken at once again.`],
     close: () => [marked(result)],
     reopen: () => [marked(result)],
     status: () => (result.agents.length === 0 ? ['No agent is connected to a room.'] : result.agents.flatMap(agent => [
       `${agent.agent_id}  "${plain(agent.room_name)}"  ${agent.state === 'disconnecting' ? disconnecting(agent) : agent.move ? moving(agent.move) : states[agent.state] ?? `not connected (${agent.state})`}${agent.unread ? `, unread events: ${agent.unread}` : ''}${agent.wakes ? `, wakes: ${agent.wakes}` : ''}${agent.wake_delay ? `, wake delay: ${agent.wake_delay} s` : ''}${activities[agent.activity] ? `, ${activities[agent.activity]}` : ''}${agent.faults.filter(code => faults[code]).map(code => `, fault: ${faults[code]}`).join('')}${handover(agent.handover)}`,
+      ...(agent.client_id ? [`  client_id: ${plain(agent.client_id)}, server_id: ${plain(agent.server_id)}`] : []),
       ...(agent.tools ? [`  ${toolText(agent.tools, agent.agent_id)}`] : []),
       ...(agent.faults.includes('local.renewal_overdue') ? [`  ${renewal(agent)}`] : []),
       ...(agent.refused ? [`  ${refused(agent.refused)}`] : []),
@@ -350,18 +566,19 @@ function print(command, result) {
 try {
   let parsed;
   // The parser's own message would repeat an argument, which may be a link.
-  try { parsed = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, by: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }); } catch { throw new Problem(usage); }
+  try { parsed = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, by: { type: 'string' }, 'client-id': { type: 'string' }, 'server-id': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } }); } catch { throw new Problem(usage); }
   const { values, positionals: [command, agent, ...rest] } = parsed;
   if (values.help) console.log(usage);
   else if (Object.hasOwn(extraCommands, command ?? '')) {
     await extraCommands[command]({ agent, rest, values, ask, Problem, plain });
   } else {
-    const complete = { connect: agent !== undefined, status: true, move: rest.length === 1, 'wake-delay': rest.length === 1, disconnect: agent !== undefined, requests: agent !== undefined, close: rest.length === 1, reopen: rest.length === 1 }, isMark = ['close', 'reopen'].includes(command);
-    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > (['move', 'wake-delay'].includes(command) || isMark ? 1 : 0) || (values.name !== undefined && command !== 'connect') || (values.by !== undefined) !== isMark) throw new Problem(usage);
-    const { result, error } = await ask({ command, agent, ...(command === 'move' ? { to: rest[0] } : {}), ...(command === 'wake-delay' ? { seconds: /^\d{1,3}$/.test(rest[0]) ? Number(rest[0]) : null } : {}), ...(isMark ? { row: rest[0], name: values.by } : {}), ...(command === 'connect' ? { name: values.name, invite: await readLink() } : {}) });
+    const hasIds = values['client-id'] !== undefined || values['server-id'] !== undefined;
+    const complete = { connect: agent !== undefined, label: agent !== undefined, status: true, move: rest.length === 1, 'wake-delay': rest.length === 1, disconnect: agent !== undefined, requests: agent !== undefined, close: rest.length === 1, reopen: rest.length === 1 }, isMark = ['close', 'reopen'].includes(command);
+    if (!Object.hasOwn(complete, command ?? '') || !complete[command] || rest.length > (['move', 'wake-delay'].includes(command) || isMark ? 1 : 0) || (values.name !== undefined && command !== 'connect') || (hasIds && !['connect', 'label'].includes(command)) || (values.json && command !== 'status') || (values.by !== undefined) !== isMark) throw new Problem(usage);
+    const { result, error } = await ask({ command: values.json ? 'status-json' : command, agent, ...(hasIds ? { client_id: values['client-id'], server_id: values['server-id'] } : {}), ...(command === 'move' ? { to: rest[0] } : {}), ...(command === 'wake-delay' ? { seconds: /^\d{1,3}$/.test(rest[0]) ? Number(rest[0]) : null } : {}), ...(isMark ? { row: rest[0], name: values.by } : {}), ...(command === 'connect' ? { name: values.name, invite: await readLink({ agent, name: values.name, client: values['client-id'], server: values['server-id'] }) } : {}) });
     if (error) throw new Problem(`${error.code}: ${plain(error.message)}`);
     if (result.unfinished) throw new Problem(`The move of agent ${result.agent_id} to agent ${result.to} has not ended yet${result.error ? ` (${result.error})` : ''}. The plugin goes on with it by itself, also after a restart. Until then neither agent receives messages from the room "${plain(result.room_name)}"; none is lost. "rooms status" shows how far it is. To end the connection instead, run "rooms disconnect ${result.agent_id}"; that needs a new invitation link afterwards.`);
-    print(command, result);
+    if (values.json) console.log(asciiJson(result, 2)); else print(command, result);
   }
 } catch (error) {
   if (!(error instanceof Problem)) throw error;

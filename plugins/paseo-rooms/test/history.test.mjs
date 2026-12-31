@@ -187,13 +187,14 @@ test('an unread new message that was announced behind the history is announced a
   const context = await joined(t, { old: 10 }), { root, room, id } = context;
   post(room, 1, 'new');
   // The wake and the reminder went out, and the agent only got to old messages in them.
-  earlier(context, { told: { reminded_seq: 12, failed_seq: 12, delayed: { 3: 'announced', 12: 'reminded' } } });
+  earlier(context, { told: { reminded_seq: 12, failed_seq: 12, delayed: { 3: 'announced', 12: 'reminded' }, failed_delayed: [12] } });
   await open(t, context);
   await until(() => wakes(context).length === 1, 'the wake');
   assert.match(wakes(context)[0].text, /^\[Paseo Rooms\] 1 new message from /);
   await delay(300);
   assert.equal(wakes(context).length, 1);
-  assert.equal(new Bindings(root).connections(a)[0].delayed, undefined);
+  const { delayed, failed_delayed } = new Bindings(root).connections(a)[0];
+  assert.deepEqual([delayed, failed_delayed], [undefined, undefined]);
   // Once: after a restart there is only the usual reminder of what is still unread.
   await context.plugin.cleanup();
   await open(t, context);

@@ -67,12 +67,25 @@ export function boundStore(ConnectionStore, root, agentId, connectionId, cabinet
  */
 export const hasLeft = seat => seat?.error === 'connection_not_watched' || Boolean(seat?.runtime && !seat.client.row);
 
+/** Of how many of the agent's last commands the connector keeps the id. For the result of one of these it gives no hint. */
+const KNOWN_COMMANDS = 200;
+
+/**
+ * Whether this is the result of an older command of the agent itself, from before the seat was opened. Its id has left
+ * the full list, so the connector takes its answer for lost and gives a hint for it after each start. Nothing tells
+ * whether it was lost. It stays unread, but it is no news and no fault, like the results that the connector knows.
+ * @param client `client.lost` holds the event ids of the results whose answer was lost while this process ran.
+ */
+export const isOldResult = ({ row, lost }, { event_id, resource }) => resource?.kind === 'command' && row.own_commands?.length >= KNOWN_COMMANDS && !lost?.has(event_id);
+
 /**
  * Holds one connector runtime per saved connection. The runtime owns the lease, polls the room and
  * renews the credential. It runs with no agent open and no tool call.
  */
 export class Seats {
   #seats = new Map();
+  /** By connection, also after a move: `client.lost`, see `isOldResult`. */
+  #lost = new Map();
   #stopping = new AbortController();
 
   /**
@@ -197,7 +210,10 @@ export class Seats {
 
   async #openOnce(seat) {
     const { CentralClient, ConnectionStore, createRuntime } = this.connector;
-    const handlers = new Map();
+    const handlers = new Map(), lost = this.#lost.get(seat.connectionId) ?? new Set();
+    this.#lost.set(seat.connectionId, lost);
+    /** The number of the last event that the seat had when it was opened. */
+    let opened = Infinity;
     const client = new CentralClient({
       store: boundStore(ConnectionStore, this.root, seat.agentId, seat.connectionId, this.cabinet),
       // null, not undefined: the saved connection names its own server, never AC_COWORK_URL.
@@ -205,18 +221,28 @@ export class Seats {
       fetchFn: (url, init) => this.#fetch(seat, url, init),
       onEvent: event => {
         // A failed attempt is reported by #keepOpening.
-        if (client.row) return this.#deliver(seat, event);
+        if (!client.row) return;
+        if (event.status === 'event') {
+          if (event.event.resource?.kind === 'command' && event.event.seq > opened) lost.add(event.event.event_id);
+          if (isOldResult(client, event.event)) return;
+        }
+        return this.#deliver(seat, event);
       },
     });
+    client.lost = lost;
     checkLease(`${client.store.file(seat.connectionId)}.lease`);
     renewOnlyAfterPoll(client);
     confirmReads(client);
     confirmOnReceipt(client);
     // createRuntime restores "the only watched connection" or AC_COWORK_CONNECTION_ID. Name ours.
-    restoreWatchedSeat(client, seat.connectionId, () => skipHistory(client, seat.connectionId, {
-      onHistory: seq => this.onHistory({ agentId: seat.agentId, connectionId: seat.connectionId, seq }),
-      log: text => this.#report(seat, text),
-    }));
+    restoreWatchedSeat(client, seat.connectionId, async () => {
+      await skipHistory(client, seat.connectionId, {
+        onHistory: seq => this.onHistory({ agentId: seat.agentId, connectionId: seat.connectionId, seq }),
+        log: text => this.#report(seat, text),
+      });
+      // The connector already polls while it gives the hints for what it had, so this is read before.
+      opened = (await client.store.load(seat.connectionId)).cursor;
+    });
     const runtime = await createRuntime({
       client,
       injectedServer: {

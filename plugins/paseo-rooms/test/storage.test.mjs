@@ -55,7 +55,7 @@ test('storage.mjs changes only on purpose', () => {
   // The format of the saved connections is version 1 since 0.4.1; whoever changes this file shows first that the last
   // released version still reads what the new one writes.
   const bytes = readFileSync(new URL('../server/storage.mjs', import.meta.url));
-  assert.equal(createHash('sha256').update(bytes).digest('hex'), 'a6663ce8ebc5ba931e7604dde22c3d23f5113885811d15a982a3b9478a4314c0');
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), 'f92434f477706169310cde434dd4d5c6a5b367713b289c2009bd09328dff08cd');
 });
 
 test('bindings.json has the version 1 format, mode 0600 and no leftovers', t => {

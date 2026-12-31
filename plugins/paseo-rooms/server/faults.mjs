@@ -8,6 +8,7 @@ import { prepareFolder, PRODUCER } from './health.mjs';
 import { awakeSince, feedTimes, nextRecord, WAKE_REFUSED } from './incident-state.mjs';
 import { checkRecord, HANDOVER_FAILED, MAX_BYTES, NOT_RECEIVING, readIncidents, recordFile } from './incidents.mjs';
 import { REFUSED_FAULT } from './refused.mjs';
+import { isOldResult } from './seats.mjs';
 
 const KINDS = [NOT_RECEIVING, HANDOVER_FAILED];
 const WAKE_FAILED = 'local.wake_failed', BODY_MISSING = 'local.body_missing';
@@ -39,7 +40,8 @@ export function pollingOf(seat) {
  * Which messages have not reached the agent, and why:
  * - `faults`: what is a problem now. A message that still has its reminder before it is not in it;
  * - `unread`: ids that the seat still has unread;
- * - `present`: every id that is not handed over, or null if that cannot be told now;
+ * - `present`: every id that is not handed over, or null if that cannot be told now. An old result of the agent's own
+ *   command is not in it, so a record that an older version opened for it closes;
  * - `refusing`: the agent's model or app has refused so many wakes in a row that it is a fault. It is saved, so it is known always.
  */
 export function handoverOf({ handover, wakes, agentId, connection, seat, now }) {
@@ -47,7 +49,7 @@ export function handoverOf({ handover, wakes, agentId, connection, seat, now }) 
   let lost = [];
   // The folder that keeps the list from being saved may be unreadable too. That fault is known all the same.
   try { lost = handover.lost(connection_id); } catch (error) { if (!problems.unsaved) throw error; }
-  const unread = seat?.client?.row?.staged.map(event => event.resource.id) ?? null;
+  const staged = seat?.client?.row?.staged, unread = staged?.map(event => event.resource.id) ?? null;
   const held = problems.unsaved ? wakes.unreadMessages(agentId, connection).map(item => item.id) : [];
   const faults = [
     // The age of a given message counts from when it was given, because its id is dropped by that age.
@@ -60,7 +62,7 @@ export function handoverOf({ handover, wakes, agentId, connection, seat, now }) 
     ...(problems.unsaved ? held.length > 0 ? held : [UNKNOWN] : []).map(id => ({ message: id, code: WAKE_FAILED, at: now })),
   ];
   let present = null;
-  if (unread && !problems.unsaved) present = new Set([...unread, ...handover.repeating(agentId, connection_id).map(item => item.id), ...faults.map(fault => fault.message)]);
+  if (unread && !problems.unsaved) present = new Set([...staged.filter(event => !isOldResult(seat.client, event)).map(event => event.resource.id), ...handover.repeating(agentId, connection_id).map(item => item.id), ...faults.map(fault => fault.message)]);
   return { faults, unread: unread ?? [], present, refusing };
 }
 
