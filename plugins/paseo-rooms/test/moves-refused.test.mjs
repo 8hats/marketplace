@@ -240,6 +240,22 @@ test('what cannot take the seat is refused before anything changes', async t => 
   for (const args of [['move'], ['move', from], ['move', from, to, other], ['move', from, to, '--name', 'x']]) assert.match((await runRooms(root, args)).stderr, /^Usage:/);
 });
 
+test('a move to a closed agent says that it only has to be opened, and works after that', async t => {
+  const noTools = { capabilities: { supportsMcpServers: false } }, noProvider = '44444444-2222-4333-8444-555555555555', archived = '66666666-2222-4333-8444-555555555555';
+  const { root, paseo, move } = await connected(t, { agents: people({ [to]: { status: 'closed', ...noTools }, [noProvider]: noTools, [archived]: { status: 'closed', archivedAt: '2026-01-01', ...noTools } }) });
+  const before = readFileSync(path.join(root, 'bindings.json'), 'utf8');
+  const closed = await move();
+  assert.equal(closed.code, 1);
+  assert.match(closed.stderr, /^tools_not_supported: .*only has to be opened first: send it any message, wait until it is idle, and run the command again\. Nothing was moved\.\n$/);
+  assert.doesNotMatch(closed.stderr, /provider/);
+  assert.match((await move([from, noProvider])).stderr, /^tools_not_supported: .*If it is closed, .*If it is open, its provider does not accept tools from a plugin\. Nothing was moved\.\n$/);
+  assert.equal((await move([from, archived])).stderr, 'agent_archived: This agent is archived. Unarchive it first. Nothing was moved.\n');
+  assert.equal(readFileSync(path.join(root, 'bindings.json'), 'utf8'), before);
+  Object.assign(paseo.agent(to), { status: 'idle', capabilities: { supportsMcpServers: true } });
+  assert.equal((await move()).code, 0);
+  assert.deepEqual(holder(root), [to]);
+});
+
 test('a move that takes long goes on in the background, and status tells about it', async t => {
   const { root, room, connection, paseo, move } = await connected(t, { patienceMs: 100 });
   room.post();

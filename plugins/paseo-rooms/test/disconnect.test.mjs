@@ -7,6 +7,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Health } from '../server/health.mjs';
+import { Rooms } from '../server/rooms.mjs';
+import { Seats } from '../server/seats.mjs';
 import { Bindings, seatDirectory } from '../server/storage.mjs';
 import { VERSION } from '../server/version.mjs';
 import { agents, allPoll, FakePaseo, pluginHealthFile, readHealth, runRooms, SERVER_ID, setup, start, withPaseo } from '../test-support/plugin.mjs';
@@ -89,6 +91,16 @@ function writePredecessorState(root, pid, startedAt = '2026-12-26T01:00:00.000Z'
 }
 
 test('a room call lasting longer than the limit answers disconnect_in_progress, keeps the call alive, and repeating finishes cleanly', async t => {
+  // What the check waits for is seen in the plugin itself, so that a busy computer cannot change the order of the steps.
+  let rooms, asked = 0;
+  const joined = Promise.withResolvers(), { run } = Rooms.prototype;
+  t.mock.method(Rooms.prototype, 'run', function (request) {
+    const answer = run.call(this, request);
+    // `run` has reached the running work before it returns its promise.
+    if (request.command === 'disconnect') { rooms = this; if (++asked === 2) joined.resolve(); }
+    return answer;
+  });
+  const closing = t.mock.method(Seats.prototype, 'close');
   const { root, room, ids, paseo } = await withPaseo(t, {}, { disconnectMs: 300 });
   const shim = await openShim(t, paseo, 'agent-a');
   await createHandover(room, shim, root, ids['agent-a']);
@@ -97,19 +109,15 @@ test('a room call lasting longer than the limit answers disconnect_in_progress, 
   t.after(() => release.resolve());
   room.onMessage = async post => { posting.resolve(); await release.promise; return post(); };
 
-  const call = shim.call('ac_message', { text: 'slow message' });
+  let callEnded = false;
+  const call = shim.call('ac_message', { text: 'slow message' }).finally(() => { callEnded = true; });
   await posting.promise;
 
-  // Bounded wait so the base commit fails fast instead of hanging until the call ends.
-  const firstPending = runRooms(root, ['disconnect', 'agent-a']);
-  const first = await Promise.race([firstPending, delay(1000, 'still_waiting', { ref: false })]);
-  if (first === 'still_waiting') {
-    release.resolve();
-    await firstPending;
-  }
-  assert.notEqual(first, 'still_waiting', 'disconnect should answer within the limit while a call runs');
+  // The call ends only when this check says so. A disconnect that waited for it would be stopped by the time limit of runRooms.
+  const first = await runRooms(root, ['disconnect', 'agent-a']);
+  assert.equal(callEnded, false);
   assert.equal(first.code, 1);
-  assert.match(first.stderr, /^disconnect_in_progress:/);
+  assert.match(first.stderr, /^disconnect_in_progress: A room call is still running\./);
   assert.match(first.stderr, /rooms disconnect agent-a/);
 
   // Marked as paused/disconnecting; credential, lease and handover list are still on disk.
@@ -127,13 +135,18 @@ test('a room call lasting longer than the limit answers disconnect_in_progress, 
   assert.equal((await shim.call('get_room_status')).error.code, 'not_connected');
 
   // Repeat joins the work in progress; once the call finishes, the call gets its answer and everything is cleaned up.
+  // It waits for the end of that work and not for the 300 ms, which are only for the first answer.
+  rooms.disconnectMs = 10000;
   const second = runRooms(root, ['disconnect', 'agent-a']);
-  await delay(150);
+  await Promise.race([joined.promise, second]);
+  assert.equal(asked, 2);
+  assert.equal(callEnded, false);
   release.resolve();
   assert.equal((await call).sent, true);
   const done = await second;
   assert.equal(done.code, 0);
   assert.match(done.stdout, /^Agent agent-a is disconnected from the room "Fake room"/);
+  assert.equal(closing.mock.callCount(), 1, 'the second disconnect finishes the work of the first one');
 
   assert.equal(new Bindings(root).connections('agent-a').length, 0);
   assert.ok(!existsSync(recordFile(root, 'agent-a', ids['agent-a'])));

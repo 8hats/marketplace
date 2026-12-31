@@ -9,6 +9,8 @@ import { readRegularFile, writeFileAtomically } from './files.mjs';
 export const MAX_CONNECTIONS_PER_AGENT = 1;
 /** `active` seats are polled. `paused` seats keep their connection but are not opened. */
 export const CONNECTION_STATES = ['active', 'paused'];
+/** The longest pause before a wake that the owner can set, in seconds. */
+export const MAX_WAKE_DELAY = 300;
 /** The reason saved with a paused seat while `rooms disconnect` is finishing. */
 export const SEAT_DISCONNECTING = 'disconnecting';
 
@@ -92,6 +94,10 @@ function checkConnection(connection, where) {
     if (!isObject(move) || !matches(move.id, connectionIdPattern) || ends.length !== 1 || !matches(ends[0], agentIdPattern) || (move.was !== undefined && typeof move.was !== 'string')) throw invalid(`${where}.move`);
     if (move.to !== undefined && connection.state !== 'paused') throw invalid(`${where}.state`);
   }
+  const { wake_delay, first_waiting, refused } = connection;
+  if (wake_delay !== undefined && (!Number.isSafeInteger(wake_delay) || wake_delay < 1 || wake_delay > MAX_WAKE_DELAY)) throw invalid(`${where}.wake_delay`);
+  if (first_waiting !== undefined && !(isObject(first_waiting) && [first_waiting.seq, first_waiting.at].every(value => Number.isSafeInteger(value) && value >= 0))) throw invalid(`${where}.first_waiting`);
+  if (refused !== undefined && !(isObject(refused) && [refused.count, refused.at].every(value => Number.isSafeInteger(value) && value > 0))) throw invalid(`${where}.refused`);
   const { delayed } = connection;
   if (delayed !== undefined && (!isObject(delayed) || Object.entries(delayed).some(([seq, stage]) => !/^[1-9]\d*$/.test(seq) || !['unannounced', 'announced', 'reminded'].includes(stage)))) throw invalid(`${where}.delayed`);
   const isSeqList = value => value === undefined || (Array.isArray(value) && value.every(seq => Number.isSafeInteger(seq) && seq > 0));
@@ -204,7 +210,8 @@ export class Bindings {
 
   /**
    * Gives a connection that is on its way to its new agent, in one write. For that agent nothing is announced
-   * yet. `move.from` stays until the record of the old agent is deleted.
+   * yet. `move.from` stays until the record of the old agent is deleted. The pause before a wake belongs to the
+   * connection, so it goes along, with the moment from which it counts.
    */
   finishMove(agentId, connectionId) {
     const next = structuredClone(this.#value), connection = this.connections(agentId).find(item => item.connection_id === connectionId), to = connection?.move?.to;
@@ -213,8 +220,8 @@ export class Bindings {
     if (this.connections(to).length >= MAX_CONNECTIONS_PER_AGENT) throw failure('connection_limit_reached', 'The new agent is already connected to a room.');
     const left = next.agents[agentId].connections.filter(item => item.connection_id !== connectionId);
     if (left.length > 0) next.agents[agentId].connections = left; else delete next.agents[agentId];
-    const { room_id, room_name, move: { id } } = connection;
-    next.agents[to] = { ...next.agents[to], connections: [{ connection_id: connectionId, room_id, room_name, state: 'active', announced_seq: 0, move: { id, from: agentId } }] };
+    const { room_id, room_name, wake_delay, first_waiting, move: { id } } = connection;
+    next.agents[to] = { ...next.agents[to], connections: [{ connection_id: connectionId, room_id, room_name, state: 'active', announced_seq: 0, ...(wake_delay && { wake_delay }), ...(first_waiting && { first_waiting }), move: { id, from: agentId } }] };
     this.#save(next);
   }
 

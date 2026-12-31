@@ -8,9 +8,11 @@ import {
   DEFAULT_CUT_PROMPT_WAIT_MS,
   MAX_STANDALONE_TIMELINE_ATTEMPTS,
   withCutPromptNotice,
+  withinTimeout,
 } from './cut-prompt.mjs';
 import { codeOf } from './failure.mjs';
 import { authorName } from './marks.mjs';
+import { didWork, mayBeRefused, REFUSED_PAUSES_MS, REFUSED_SURE_MS, wasRefused } from './refused.mjs';
 import { SEAT_DISCONNECTING } from './storage.mjs';
 
 /** The reason saved with a seat that is paused because Paseo archived its agent. */
@@ -31,6 +33,8 @@ const BUSY = ['running', 'initializing'];
 /** The CLI cannot give a message an id, so a wake that it sends has the id in its text. */
 const marked = (text, id) => (text.includes(id) ? text : `${text} (notice ${id})`);
 const isWake = (item, id) => item.id === id || Boolean(item.text?.includes(id));
+/** The same for an entry of the agent's timeline. */
+const isWakeEntry = (item, id) => [item?.clientMessageId, item?.messageId].includes(id) || Boolean(item?.callId?.endsWith(`:${id}`)) || Boolean(item?.text?.includes(id));
 
 /** What is saved with a seat that stops polling. `cleared` keeps what counts again if its last wake never had a turn. */
 const pausedFor = (reason, { wake, reminded_seq, cleared }) => ({
@@ -53,6 +57,14 @@ const updateDelayed = (delayed, edit) => {
   if (map.size === 0) return undefined;
   return Object.fromEntries([...map.entries()].sort(([a], [b]) => a - b).map(([seq, stage]) => [String(seq), stage]));
 };
+/** The numbers from before a wake that told the agent nothing. They count again. */
+const takenBack = (connection, { from = 0, reminded_from = 0, delayed_announced = [], delayed_reminded = [] }) => ({
+  announced_seq: from, reminded_seq: reminded_from,
+  delayed: delayed_announced.length + delayed_reminded.length === 0 ? connection.delayed : updateDelayed(connection.delayed, map => {
+    for (const seq of delayed_announced) map.set(seq, 'unannounced');
+    for (const seq of delayed_reminded) map.set(seq, 'announced');
+  }),
+});
 const sameDelayed = (one, two) => JSON.stringify(one ?? null) === JSON.stringify(two ?? null);
 
 /** Whether the last reminder may still be in the queue or in its turn. */
@@ -97,7 +109,12 @@ export function wakeText(roomName, news, older = []) {
  * - `reopen_for`: the wake id of a CLI wake that reached an open agent while the plugin was down, so its turn had no room tools;
  * - `delayed`: per-seq stage (`unannounced`, `announced`, `reminded`) for events whose content was unavailable when later seqs moved the watermarks past them;
  * - `read_wake`: which wake to reconsider after a read before the first hook;
- * - `wakes`: how many wakes the agent got or has waiting, with the reminders.
+ * - `wakes`: how many wakes the agent got or has waiting, with the reminders;
+ * - `wake_delay`: the pause before a wake in seconds, if the owner set one (see `#isDelayed`);
+ * - `first_waiting`: `{ seq, at }` of the event from which that pause counts, so that a restart does not start it anew;
+ * - `refused`: `{ count, since, at, wakes }` while the agent's turns fail before it does anything (see refused.mjs): how many wakes in a
+ *   row were lost that way, since when, and when the next one may go out. The numbers from before such a wake count again.
+ *   Its `wakes` is the number above. A version that does not know this field raises only that one, so it is over then.
  *
  * A turn can end while something is still not handed over: it was announced and not read, or it was read and
  * the turn does not prove it (see handover.mjs). An idle agent then gets one reminder, which is a wake too:
@@ -136,9 +153,11 @@ export class Wakes {
    * @param cutPromptGapMs max monotonic gap between a canceled wake turn and the failed prompt turn.
    * @param cutPromptWaitMs hard bound on retrying a standalone cut-prompt notice while transiently blocked.
    * @param cutPromptNow monotonic clock for cut-prompt timing checks.
+   * @param refusedPausesMs the pauses after a wake that the model refused. After the last one it is a fault.
+   * @param refusedSureMs how long after such a failure it counts, because the daemon may be stopping.
    */
-  constructor({ bindings, handover, cli = null, checkTools, awaitsTools = () => false, giveTools, recoverTools, log = () => {}, settleMs = 150, retryMs = [2000, 60000], lookEvery = 5, absentMs = 60000, cutPromptTimeoutMs = DEFAULT_CUT_PROMPT_TIMEOUT_MS, cutPromptStandaloneTimeoutMs = DEFAULT_CUT_PROMPT_STANDALONE_TIMEOUT_MS, cutPromptGapMs = DEFAULT_CUT_PROMPT_GAP_MS, cutPromptWaitMs = DEFAULT_CUT_PROMPT_WAIT_MS, cutPromptNow = () => performance.now() }) {
-    Object.assign(this, { bindings, handover, cli, checkTools, awaitsTools, giveTools, recoverTools, log, settleMs, retryMs, lookEvery, absentMs, cutPromptTimeoutMs, cutPromptStandaloneTimeoutMs });
+  constructor({ bindings, handover, cli = null, checkTools, awaitsTools = () => false, giveTools, recoverTools, log = () => {}, settleMs = 150, retryMs = [2000, 60000], lookEvery = 5, absentMs = 60000, cutPromptTimeoutMs = DEFAULT_CUT_PROMPT_TIMEOUT_MS, cutPromptStandaloneTimeoutMs = DEFAULT_CUT_PROMPT_STANDALONE_TIMEOUT_MS, cutPromptGapMs = DEFAULT_CUT_PROMPT_GAP_MS, cutPromptWaitMs = DEFAULT_CUT_PROMPT_WAIT_MS, cutPromptNow = () => performance.now(), refusedPausesMs = REFUSED_PAUSES_MS, refusedSureMs = REFUSED_SURE_MS }) {
+    Object.assign(this, { bindings, handover, cli, checkTools, awaitsTools, giveTools, recoverTools, log, settleMs, retryMs, lookEvery, absentMs, cutPromptTimeoutMs, cutPromptStandaloneTimeoutMs, refusedPausesMs, refusedSureMs });
     this.#cutPrompts = new CutPromptTracker({ maxGapMs: cutPromptGapMs, maxWaitMs: cutPromptWaitMs, now: cutPromptNow });
   }
 
@@ -155,6 +174,11 @@ export class Wakes {
   start(seats) {
     this.#seats = seats;
     for (const { agentId, connection } of this.bindings.list()) {
+      // An older version of the plugin has sent a wake since, so nobody knows any more whether the model refuses.
+      if (connection.refused && connection.refused.wakes !== (connection.wakes ?? 0)) {
+        try { this.bindings.update(agentId, connection.connection_id, { refused: undefined }); }
+        catch (error) { this.#report(this.#state(agentId, connection.connection_id), 'could not clear an old refusal', error); }
+      }
       if (connection.wake?.id) this.#cutPrompts.recordWake(agentId, connection.wake.id);
       if (connection.cleared?.id) this.#cutPrompts.recordWake(agentId, connection.cleared.id);
       if (connection.state === 'active') seats.open(agentId, connection.connection_id);
@@ -175,7 +199,7 @@ export class Wakes {
   /** Accepts no new work and waits for the requests in progress. The next process finishes the rest. */
   async stop() {
     this.#stopping = true;
-    for (const state of this.#states.values()) clearTimeout(state.timer);
+    for (const state of this.#states.values()) { clearTimeout(state.timer); clearTimeout(state.later); }
     this.#cutPrompts.stop();
     this.cli?.stop();
     await Promise.allSettled(this.#running);
@@ -205,7 +229,7 @@ export class Wakes {
   hint({ agentId, connectionId, event }) {
     if (event.status !== 'event' || !Object.hasOwn(PATHS, event.event.resource?.kind)) return;
     const { event_id, seq, resource } = event.event, state = this.#state(agentId, connectionId);
-    if (!state.hints.has(event_id)) state.hints.set(event_id, { event_id, seq, kind: resource.kind, id: resource.id });
+    if (!state.hints.has(event_id)) state.hints.set(event_id, { event_id, seq, kind: resource.kind, id: resource.id, at: Date.now() });
     // A seat gives hints already while it opens. Its client can be used after that.
     void this.#seat(state)?.ready.then(() => this.#plan(state));
   }
@@ -223,6 +247,15 @@ export class Wakes {
       // A send still awaiting acceptance may start the next turn. This end is not its end.
       const wake = this.#connection(state).wake;
       state.turnEnded = { wakeId: wake?.text === null ? wake.id : null };
+      if (outcome?.kind === 'completed') { state.worked = true; state.lastWake = null; }
+      // A stop is never a refusal, also if the app reports a failure of the same turn after it.
+      else if (outcome?.kind === 'canceled') { state.canceled = turnId; state.lastWake = null; }
+      // Nor is a failure right after a stopped turn (`pending`), which the stop may have caused.
+      // A model can refuse before Paseo has confirmed the wake, so a wake that is just being sent counts too.
+      else if (!pending && mayBeRefused(turnId, outcome) && turnId !== state.canceled && (wake || state.lastWake)) {
+        state.failures = [...state.failures, { turnId, at: Date.now(), attempts: 0 }].slice(-5);
+        state.worked = false;
+      }
       this.#plan(state);
     }
     if (pending) this.#planCutPrompt(agentId);
@@ -237,7 +270,8 @@ export class Wakes {
         try { this.#save(state, { read_wake: wake.id }); }
         catch (error) { this.#report(state, 'could not save the pending read check', error); }
       }
-      state.read = true;
+      // It read messages or files, so its model works again, however this turn ends.
+      state.read = state.worked = true;
       this.#plan(state);
     }
   }
@@ -258,6 +292,7 @@ export class Wakes {
     // A pass that waits for Paseo or the room still has the old numbers. It ends without saving them, and a new one follows.
     const state = this.#state(agentId, connectionId);
     state.epoch++;
+    state.lastWake = null;
     state.check = state.missed = true;
     this.#plan(state);
   }
@@ -303,8 +338,12 @@ export class Wakes {
     state.absent = null;
     state.hints.clear();
     clearTimeout(state.timer);
-    state.timer = null;
+    clearTimeout(state.later);
+    Object.assign(state, { timer: null, later: null, failures: [], lastWake: null, worked: false });
   }
+
+  /** The owner changed the pause before a wake. What waits now keeps its first moment, so its pause may be over already. */
+  delayChanged(agentId) { for (const state of this.#of(agentId)) this.#plan(state); }
 
   /**
    * The connection starts its way to another agent: from now on nothing wakes this one, and a wake that still waits in
@@ -387,10 +426,17 @@ export class Wakes {
   /**
    * What is still not handed over although the turn of its reminder has ended. Own messages are not in it, nor
    * events whose author has not been looked up in this process.
+   * @param mustRead throw if the list of given messages cannot be read, instead of naming only what is unread.
    */
-  failed(agentId, connection) {
+  failed(agentId, connection, mustRead = false) {
     const state = this.#state(agentId, connection.connection_id), known = item => item.given || PATHS[item.kind] === null || item.author;
-    return this.#outstanding(state, connection).filter(item => item.seq <= (connection.failed_seq ?? 0) && stageOf(connection, item.seq) === null && known(item));
+    return this.#outstanding(state, connection, mustRead).filter(item => item.seq <= (connection.failed_seq ?? 0) && stageOf(connection, item.seq) === null && known(item));
+  }
+
+  /** What waits for a next try after refused wakes: all that is not handed over and has not failed. Its own messages are not in it, once their author is known. */
+  held(agentId, connection, mustRead = false) {
+    const state = this.#state(agentId, connection.connection_id), own = this.#seat(state)?.client?.row?.agent_id, failed = new Set(this.failed(agentId, connection, mustRead).map(item => item.id));
+    return [...this.#unannounced(state, connection), ...this.#outstanding(state, connection, mustRead)].filter(item => !failed.has(item.id) && !(item.author && item.author.id === own));
   }
 
   /** Unread events that the room does not give, so that nobody can be told about them. Whose they are is not known. */
@@ -400,6 +446,12 @@ export class Wakes {
   unreadMessages(agentId, connection) {
     const state = this.#state(agentId, connection.connection_id), own = this.#seat(state)?.client?.row?.agent_id;
     return this.#unread(state).filter(item => item.kind === 'message' && item.author && item.author.id !== own);
+  }
+
+  /** Whether an unread event is the agent's own message or file. False while its author has not been looked up. */
+  isOwn(agentId, connection, { event_id }) {
+    const state = this.#state(agentId, connection.connection_id), own = this.#seat(state)?.client?.row?.agent_id;
+    return own !== undefined && state.hints.get(event_id)?.author?.id === own;
   }
 
   /** What the agent does now, as far as it explains a wait: `busy`, `awaiting_permission` or null. */
@@ -412,14 +464,18 @@ export class Wakes {
   #state(agentId, connectionId) {
     const key = `${agentId}/${connectionId}`;
     if (!this.#states.has(key)) {
-      this.#states.set(key, { key, agentId, connectionId, hints: new Map(), timer: null, retrying: false, running: false, again: false, turnEnded: false, read: false, check: false, look: false, missed: false, recheck: false, unsent: null, epoch: 0, pause: 0, error: null, looked: null, absent: null });
+      this.#states.set(key, { key, agentId, connectionId, hints: new Map(), timer: null, later: null, retrying: false, running: false, again: false, turnEnded: false, read: false, check: false, look: false, missed: false, recheck: false, unsent: null, failures: [], lastWake: null, worked: false, canceled: null, epoch: 0, pause: 0, error: null, looked: null, absent: null });
     }
     return this.#states.get(key);
   }
   #of(agentId) { return this.bindings.connections(agentId).filter(connection => connection.reason !== SEAT_DISCONNECTING).map(connection => this.#state(agentId, connection.connection_id)); }
   #seat(state) { return this.#seats?.list().find(seat => seat.agentId === state.agentId && seat.connectionId === state.connectionId); }
   #connection(state) { return this.bindings.connections(state.agentId).find(connection => connection.connection_id === state.connectionId); }
-  #save(state, change) { this.bindings.update(state.agentId, state.connectionId, change); }
+  /** A refusal that goes on is saved with the number of wakes to which it belongs. */
+  #save(state, change) {
+    const { refused, wakes = 0 } = { ...this.#connection(state), ...change };
+    this.bindings.update(state.agentId, state.connectionId, refused ? { ...change, refused: { ...refused, wakes } } : change);
+  }
   #report(state, text, error) { this.log(`seat agent=${state.agentId} connection=${state.connectionId} ${text}${error ? ` code=${codeOf(error)}` : ''}`); }
 
   /** Finds wakes that the last process did not finish, and agents archived while no plugin ran. */
@@ -455,6 +511,17 @@ export class Wakes {
     state.timer.unref();
   }
 
+  /**
+   * Plans a pass for the end of a pause. This is not the timer of `#plan`: news must not end the pause, and nobody
+   * may take it for a pass that is about to run.
+   */
+  #planLater(state, ms) {
+    clearTimeout(state.later);
+    if (this.#stopping) return;
+    state.later = setTimeout(() => { state.later = null; this.#plan(state); }, ms);
+    state.later.unref();
+  }
+
   async #run(state) {
     const { turnEnded, read, check, look } = state;
     let retry = false;
@@ -475,6 +542,7 @@ export class Wakes {
       state.error = codeOf(error);
     }
     if (!this.#stopping && await this.#identify(state)) retry = true;
+    if (!this.#stopping) this.#endRefusal(state);
     retry ||= state.recheck;
     state.running = false;
     if (!this.#connection(state)) { this.#states.delete(state.key); this.#maybeSendCutPrompt(state.agentId); return; }
@@ -502,6 +570,7 @@ export class Wakes {
       connection = this.#connection(state);
       if (this.#stopping || state.epoch !== epoch || connection?.state !== 'active') return;
     }
+    if (state.worked && state.failures.length === 0) connection = this.#modelWorks(state);
     let waiting = this.#unannounced(state, connection);
     const isOpen = Boolean(this.#seat(state)?.client?.row);
     const isLeft = () => state.missed && isOpen && (isReminding(connection) || this.#due(state, connection).length > 0);
@@ -521,7 +590,7 @@ export class Wakes {
         }
       } catch { /* Keep delayed entries while the handover list cannot be read. */ }
     }
-    if (!check && !look && !connection.cleared && !connection.wake?.text && !((turnEnded || read) && connection.wake) && waiting.length === 0 && !remains) return;
+    if (!check && !look && !connection.cleared && !connection.wake?.text && state.failures.length === 0 && !((turnEnded || read) && connection.wake) && waiting.length === 0 && !remains) return;
 
     const agent = viaCli ? this.cli.agent(agentId) : this.#paseo.agents.ref(agentId), found = (await agent.refresh())?.agent;
     // While this pass waited, the agent was archived, opened or disconnected, or the plugin stops.
@@ -567,16 +636,8 @@ export class Wakes {
       try { arrived = await this.#inHistory(agent, connection.cleared.id, viaCli); }
       catch (error) { isKnown = false; this.#report(state, 'could not look for the wake from before its pause, will retry', error); }
       if (outdated()) return;
-      const { from, reminded_from, delayed_announced = [], delayed_reminded = [] } = connection.cleared;
       // What is too far back to be seen had its turn.
-      if (isKnown) {
-        const delayed = arrived === false && (delayed_announced.length > 0 || delayed_reminded.length > 0)
-          ? updateDelayed(connection.delayed, map => {
-            for (const seq of delayed_announced) map.set(seq, 'unannounced');
-            for (const seq of delayed_reminded) map.set(seq, 'announced');
-          }) : connection.delayed;
-        this.#save(state, { cleared: undefined, ...(arrived === false && { announced_seq: from, reminded_seq: reminded_from, delayed }) });
-      }
+      if (isKnown) this.#save(state, { cleared: undefined, ...(arrived === false && takenBack(connection, connection.cleared)) });
       else state.recheck = true;
       connection = this.#connection(state);
       remains = isKnown && isLeft();
@@ -623,6 +684,12 @@ export class Wakes {
       connection = this.#connection(state);
       remains = isLeft();
     }
+    if (!viaCli && state.failures.length > 0) {
+      const isSure = await this.#takeBackRefused(state, agent, outdated);
+      if (outdated() || !isSure) return;
+      connection = this.#connection(state);
+      remains = isLeft();
+    }
     waiting = this.#unannounced(state, connection);
     // A reminder that was the orphan itself has been given. There is no other one to reopen the agent for.
     const follows = waiting.length > 0 || (remains && this.#due(state, connection).length > 0);
@@ -639,6 +706,8 @@ export class Wakes {
       this.#plan(state); // The open hook may have switched us from CLI to API.
       return;
     }
+    // A wake that waits in the queue takes new events along at once, so the queue is looked at first. The CLI does not show it.
+    if (viaCli && (this.#waitsForModel(state) || await this.#isDelayed(state, waiting, outdated))) return;
     if (viaCli && (waiting.length > 0 || remains)) {
       if (BUSY.includes(found.status)) return { code: 'agent_busy' };
       // The CLI does not show the queue. Right after a start Paseo may be about to deliver the last wake
@@ -671,14 +740,19 @@ export class Wakes {
               if (item.seq <= reminded) map.set(item.seq, 'announced'); else map.delete(item.seq);
             }
           });
-          this.#save(state, { announced_seq: Math.max(connection.announced_seq, waiting.at(-1).seq), delayed });
+          this.#save(state, { announced_seq: Math.max(connection.announced_seq, waiting.at(-1).seq), delayed, first_waiting: undefined });
         }
         return;
       }
       // Its own turn is probably running, and the agent may read the new events in it. Its end decides.
       if (turnEnded?.wakeId !== connection.wake.id && BUSY.includes(found.status)) return;
+      // Its own turn may have begun just now, behind the turn that ended. If that one is refused, these numbers count again.
+      state.lastWake = connection.wake;
       this.#save(state, { wake: null });
     }
+    if (!viaCli && this.#waitsForModel(state)) return;
+    if (!viaCli && await this.#isDelayed(state, waiting, outdated)) return;
+    if (outdated()) return;
     // What has not had its reminder, and why that must wait. The end of a running turn plans the next look itself.
     let due = [], later = null;
     // A call that has not ended may still confirm what it gave. Its end plans the next look too.
@@ -731,7 +805,7 @@ export class Wakes {
         return unreadable;
       }
       // Only its own or unavailable: own messages need no second look, unavailable ones stay unannounced in `delayed`.
-      if (waiting.length > 0) this.#save(state, { announced_seq: Math.max(connection.announced_seq, waiting.at(-1).seq), delayed });
+      if (waiting.length > 0) this.#save(state, { announced_seq: Math.max(connection.announced_seq, waiting.at(-1).seq), delayed, first_waiting: undefined });
       return later ? { code: later } : undefined;
     }
     const reminder = news.length === 0, { announced_seq: from, reminded_seq: reminded_from = 0 } = connection, again = reminder ? state.unsent : null;
@@ -768,7 +842,7 @@ export class Wakes {
     state.unsent = null;
     try {
       this.#save(state, {
-        ...(reminder ? {} : { announced_seq: nextAnnounced }), ...(due.length > 0 ? { reminded_seq: nextReminded } : {}),
+        ...(reminder ? {} : { announced_seq: nextAnnounced, first_waiting: undefined }), ...(due.length > 0 ? { reminded_seq: nextReminded } : {}),
         delayed, wake, wakes: (connection.wakes ?? 0) + 1,
       });
     } catch (error) {
@@ -782,6 +856,118 @@ export class Wakes {
     if (unreadable && reminder) return unreadable;
   }
 
+  /**
+   * Looks whether turns that failed were refused wakes (see refused.mjs). Such a wake counts neither as told nor as
+   * reminded, and `refused` says when the next one may go out. After the last pause it is a fault, as after a
+   * reminder that changed nothing.
+   * @returns false if this is not sure yet. Then a pass is planned for it.
+   */
+  async #takeBackRefused(state, agent, outdated) {
+    const { failures } = state;
+    const { ok, value } = await withinTimeout(2000, () => agent.timeline.refetch({ limit: 100, wholeTurns: true, direction: 'tail' }));
+    if (outdated()) return false;
+    // One more attempt. A turn that cannot be looked at counts as one that the agent had.
+    if (!ok && failures[0].attempts++ === 0) throw Object.assign(new Error('The timeline could not be read.'), { code: 'timeline_not_read' });
+    for (const failure of ok ? failures : []) {
+      // The clock may have been set back. Then the time counts from now, and only once.
+      failure.at = Math.min(failure.at, Date.now());
+      const connection = this.#connection(state), { wake, refused } = connection, { turnId, at } = failure;
+      const lost = [wake?.text === null && wake, state.lastWake].find(item => item && wasRefused(value.entries, turnId, entry => isWakeEntry(entry, item.id)));
+      if (!lost) {
+        // Nothing failed after the last one, so what it shows is how the model is now.
+        if (failure === failures.at(-1) && didWork(value.entries, turnId)) state.worked = true;
+        continue;
+      }
+      const left = at + this.refusedSureMs - Date.now();
+      if (left > 0) { this.#planLater(state, left); return false; }
+      const count = (refused?.count ?? 0) + 1, next = wake && lost.id !== wake.id ? wake : null;
+      // Another wake is on its way already. It stands for both now, and its own turn decides.
+      const pause = this.refusedPausesMs[count - 1] ?? (next ? this.refusedPausesMs.at(-1) : null);
+      if (pause === null) {
+        const seq = Math.max(connection.announced_seq, connection.reminded_seq ?? 0);
+        const delayed = updateDelayed(connection.delayed, map => { for (const [item, stage] of map) if (stage !== 'unannounced') map.delete(item); });
+        this.#save(state, { wake: null, reminded_seq: seq, failed_seq: Math.max(connection.failed_seq ?? 0, seq), delayed, refused: undefined });
+        this.#report(state, `its turns fail before it does anything, gives up after wakes=${count}`);
+      } else {
+        const back = takenBack(connection, lost), joined = key => [...new Set([...(lost[key] ?? []), ...(next?.[key] ?? [])])];
+        this.#save(state, {
+          ...(next ? {
+            wake: { ...next, from: back.announced_seq, reminded_from: back.reminded_seq, delayed_announced: joined('delayed_announced'), delayed_reminded: joined('delayed_reminded') },
+            ...((connection.reminded_seq ?? 0) === (next.reminded_from ?? 0) && { reminded_seq: back.reminded_seq }),
+          } : { ...back, wake: null }),
+          refused: { count, since: refused?.since ?? at, at: Date.now() + pause },
+        });
+        this.#report(state, `its turn failed before it did anything, wakes=${count} next_in_s=${Math.round(pause / 1000)}`);
+      }
+      state.missed = true;
+    }
+    Object.assign(state, { failures: state.failures.filter(item => !failures.includes(item)), lastWake: null });
+    if (state.worked) this.#modelWorks(state);
+    return true;
+  }
+
+  /** The agent finished a turn, or read messages or files in one. A pause after refused wakes is over. */
+  #modelWorks(state) {
+    if (this.#connection(state).refused) this.#save(state, { refused: undefined });
+    state.worked = false;
+    return this.#connection(state);
+  }
+
+  /**
+   * Nothing waits for the next try any more, for example because the room no longer gives the message. Then there is no
+   * such try, and nothing to say about it. An open seat knows all that is unread. A list of given messages that cannot
+   * be read, or that was damaged, may name one that waits.
+   */
+  #endRefusal(state) {
+    const connection = this.#connection(state);
+    if (!connection?.refused || connection.state !== 'active' || connection.wake || state.failures.length > 0 || !this.#seat(state)?.client?.row) return;
+    try {
+      // In this order: the first look sets a damaged list aside, and the second one counts it.
+      if (this.held(state.agentId, connection, true).length > 0) return;
+      const { damaged, unsaved } = this.handover.look(state.agentId, state.connectionId);
+      if (unsaved || damaged.lists > 0) return;
+    } catch { return; }
+    try { this.#save(state, { refused: undefined }); } catch (error) { this.#report(state, 'could not save the end of a refusal', error); }
+  }
+
+  /**
+   * Whether a pause after a refused wake still runs. A new message does not end it: it changes nothing about the
+   * model, and it is in the next wake anyway. A turn that the agent finishes does end it.
+   */
+  #waitsForModel(state) {
+    const { refused } = this.#connection(state);
+    if (!refused) return false;
+    const now = Date.now(), pause = this.refusedPausesMs[Math.min(refused.count, this.refusedPausesMs.length) - 1];
+    // The clock may have been set back.
+    const at = Math.min(refused.at, now + pause);
+    if (at <= now) return false;
+    if (at !== refused.at) this.#save(state, { refused: { ...refused, at } });
+    this.#planLater(state, at - now);
+    return true;
+  }
+
+  /**
+   * Whether what is new must go on waiting, because the owner set a pause before a wake. It counts from the first
+   * message from others that still waits, so a steady stream ends it in time. A reminder that is due waits with it:
+   * one wake then names both. If so, a pass is planned for the end of the pause. A wake that the model refused has waited
+   * already, and its next try has a pause of its own.
+   */
+  async #isDelayed(state, waiting, outdated) {
+    if (waiting.length === 0 || !this.#connection(state)?.wake_delay || this.#connection(state).refused) return false;
+    // Its own messages do not start the pause. What cannot be read now is asked for again as without a pause.
+    const { external } = await this.#fromOthers(state, waiting);
+    if (outdated()) return true;
+    const { wake_delay, first_waiting: saved } = this.#connection(state), now = Date.now();
+    if (external.length === 0 || !wake_delay) return false;
+    // `now` is the least if the clock was set back.
+    const first = external.map(({ seq, at }) => ({ seq, at: Math.min(seq === saved?.seq ? saved.at : at, now) })).reduce((one, two) => (two.at < one.at ? two : one));
+    const left = first.at + wake_delay * 1000 - now;
+    if (left <= 0) return false;
+    if (first.seq !== saved?.seq || first.at !== saved.at) this.#save(state, { first_waiting: first });
+    this.#planLater(state, left);
+    return true;
+  }
+
   /** Why a reminder must wait now, or null. */
   async #busy(agent, viaCli) {
     const found = (await agent.refresh())?.agent;
@@ -793,10 +979,9 @@ export class Wakes {
   /** Whether the agent's history has this message, or null if it would be further back than this looks. */
   async #inHistory(agent, id, viaCli) {
     if (viaCli) return agent.received(id);
-    const isIt = ({ item }) => [item?.clientMessageId, item?.messageId].includes(id) || Boolean(item?.callId?.endsWith(`:${id}`)) || Boolean(item?.text?.includes(id));
     for (let page = 0, cursor = null; page < 10; page++) {
       const { entries, hasOlder, startCursor } = await agent.timeline.refetch({ limit: 100, wholeTurns: true, ...(cursor ? { direction: 'before', cursor } : { direction: 'tail' }) });
-      if (entries.some(isIt)) return true;
+      if (entries.some(({ item }) => isWakeEntry(item, id))) return true;
       if (!hasOlder || !startCursor) return false;
       cursor = startCursor;
     }
@@ -805,12 +990,12 @@ export class Wakes {
 
   /**
    * Looks up the authors of announced events that this process has not asked for: `failed` needs them after a
-   * restart. Also asks again for what the room did not give. @returns whether that must be tried again.
+   * restart, and `held` those of all that waits after refused wakes. Also asks again for what the room did not give. @returns whether that must be tried again.
    */
   async #identify(state) {
     const connection = this.#connection(state);
     if (connection?.state !== 'active' || !this.#seat(state)?.client?.row) return false;
-    const unknown = this.#unread(state).filter(item => (item.seq <= connection.announced_seq || item.unavailable) && PATHS[item.kind] !== null && !item.author && (!item.unavailable || item.again));
+    const unknown = this.#unread(state).filter(item => (item.seq <= connection.announced_seq || item.unavailable || connection.refused) && PATHS[item.kind] !== null && !item.author && (!item.unavailable || item.again));
     if (unknown.length === 0) return false;
     const lost = unknown.filter(item => item.unavailable), { unreadable } = await this.#fromOthers(state, unknown);
     const recovered = lost.filter(item => !item.unavailable);
@@ -845,13 +1030,13 @@ export class Wakes {
   }
 
   /** What was announced or given and is not handed over, the oldest first. `given`: the agent was given it, without proof. */
-  #outstanding(state, connection) {
+  #outstanding(state, connection, mustRead = false) {
     const own = this.#seat(state)?.client?.row?.agent_id;
     const announced = this.#unread(state).filter(item => item.seq <= connection.announced_seq && !item.unavailable && stageOf(connection, item.seq) !== 'unannounced' && item.author?.id !== own);
     const ids = new Set(announced.map(item => item.id));
     let given = [];
     // `problems` of the list itself reports why it cannot be read.
-    try { given = this.handover.repeating(state.agentId, state.connectionId); } catch { /* Only what is unread. */ }
+    try { given = this.handover.repeating(state.agentId, state.connectionId); } catch (error) { if (mustRead) throw error; /* Else only what is unread. */ }
     return [...announced, ...given.filter(item => !ids.has(item.id)).map(item => ({ ...item, kind: 'message', given: true }))].sort((one, two) => one.seq - two.seq);
   }
 

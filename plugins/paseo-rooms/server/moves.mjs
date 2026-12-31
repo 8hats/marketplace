@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codeOf, failure } from './failure.mjs';
 import { readRegularFile, writeFileAtomically } from './files.mjs';
+import { Replies } from './replies.mjs';
 import { boundStore, checkLease } from './seats.mjs';
 import { checkAgentDirectory, SEAT_DISCONNECTING, seatDirectory } from './storage.mjs';
 
@@ -174,6 +175,7 @@ export class Moves {
       if (answer) this.#save(to, { ...next, credential_id: answer.credential_id, expires_at: answer.expires_at });
       this.onStep('completed');
       this.handover.moved(agentId, connectionId);
+      new Replies(this.root, agentId).moved(to);
       this.bindings.finishMove(agentId, connectionId);
       this.onStep('given');
     } finally { await store.release(connectionId).catch(error => this.#report(agentId, connectionId, 'could not release its lease', error)); }

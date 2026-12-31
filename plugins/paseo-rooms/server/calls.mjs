@@ -43,6 +43,8 @@ function withFileLimit(tool) {
   };
 }
 
+const lowest = numbers => (numbers.length > 0 ? Math.min(...numbers) : undefined);
+
 function withNotice({ at, result }) {
   const data = { ...result.structuredContent, saved_answer: `This is the answer to the same call of ${at}, which did not reach you. The call was not carried out again. Repeat it if you want to carry it out anew.` };
   return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
@@ -165,6 +167,8 @@ export class Calls {
         await this.handover.settled(seat.agentId);
       }
       let isAfter = null;
+      // Taking files by their ids confirms them in the room before the agent has the answer.
+      const staged = key && name === 'ac_files' ? seat.client.row?.staged ?? [] : null;
       ({ result, events, reads } = await runTool(name, async () => {
         if (name === RECORD_TOOL.name) {
           const data = await this.requests.record(seat, args);
@@ -188,13 +192,17 @@ export class Calls {
       if (name === 'disconnect_from_room' && !result.isError) this.onLeft(seat.agentId, seat.connectionId);
       // After an error the connector keeps the operation's key, so the same call is safe to repeat.
       if (key && !result.isError) {
-        try { replies.save(key, { id, at: new Date().toISOString(), result }); kept = true; replies.limit(key); } catch (error) { report('could not save an answer', error); }
+        const files = staged && result.structuredContent?.files?.map(({ wire_id }) => ({ id: wire_id, seq: lowest(staged.filter(event => event.resource.id === wire_id).map(event => event.seq)) }));
+        try { replies.save(key, { id, at: new Date().toISOString(), result, ...(files && { connection_id: seat.connectionId, files }) }); kept = true; replies.limit(key); } catch (error) { report('could not save an answer', error); }
       }
     }
     let received = false;
     try { received = await caller.deliver(result); } finally { given?.delivered(received); }
     // First and by itself: the answer has arrived, whether or not the room accepts a confirmation now.
     try { if (kept) { if (received) replies.remove(key); else replies.removeOthers(key); } } catch (error) { report('could not remove a saved answer', error); }
+    // An answer that only names a file is no such answer.
+    const file = received && name === 'ac_files' && !result.isError ? result.structuredContent?.file?.id : undefined;
+    try { if (file !== undefined) replies.opened(file); } catch (error) { report('could not save that the agent has a file', error); }
     // One attempt for each call. What fails here is repeated with a later call.
     try { if (received) await seat.client?.confirm(events); } catch (error) { report('could not confirm messages', error); }
     if (received) seat.client?.confirmReads(reads);

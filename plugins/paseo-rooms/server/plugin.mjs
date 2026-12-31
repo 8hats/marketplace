@@ -173,8 +173,10 @@ export function createPlugin({ cabinetHome, connectorSource, shimSource, command
     rooms.moves = moves;
     let faults = null;
     rooms.onDisconnected = (agentId, connection) => { void working.ended(agentId, connection.connection_id); wakes.disconnected(agentId, connection); faults?.close(agentId); };
+    rooms.onWakeDelay = agentId => wakes.delayChanged(agentId);
     rooms.activity = agentId => wakes.activity(agentId);
     rooms.faults = (agentId, connection) => ({ codes: faults?.current(agentId) ?? [], unread: wakes.failed(agentId, connection).length });
+    rooms.isOwn = (agentId, connection, event) => wakes.isOwn(agentId, connection, event);
     rooms.notRead = (agentId, connection) => {
       const seat = seats?.list().find(item => item.agentId === agentId && item.connectionId === connection.connection_id);
       const staged = new Map((seat?.client?.row?.staged ?? []).map(event => [event.event_id, event.at]));
