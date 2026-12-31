@@ -190,8 +190,9 @@ const FAULTS = {
 const notRenewed = (end, now) => (end && Date.parse(end) <= Date.parse(now) ? `Our room connection was not renewed and ended on ${short(end, now)} UTC. It needs a new invitation.`
   : `Our room connection could not be renewed${end ? ` and ends on ${short(end, now)} UTC` : ' and will end'}. The plugin keeps trying, but ask for a new invitation now.`) + ' "rooms status" in a terminal says what to do.';
 
-const refusedOf = ({ count, next_at: next } = {}, now) => `The model or app of our agent refused ${count > 1 ? `the last ${count} wakes in a row` : count === 1 ? 'the last wake' : 'its last wakes'}, so its room messages still wait. `
-  + `${!next ? 'The plugin tries again when the connection is active.' : Date.parse(next) <= Date.parse(now) ? 'The next try is due now.' : `The next try comes on ${short(next, now)} UTC.`} The agent's chat shows the reason, for example a usage limit.`;
+const refusedOf = ({ count, next_at: next, no_try: noTry } = {}, now) => `The model or app of our agent refused ${count > 1 ? `the last ${count} wakes in a row` : count === 1 ? 'the last wake' : 'its last wakes'}${noTry === 'list_damaged' ? '' : ', so its room messages still wait'}. `
+  + `${noTry === 'list_damaged' ? 'A list of given messages was damaged, so it is not known which of them still wait. No try comes for them, only for new messages.'
+    : noTry ? 'No try comes before the list of given messages can be read again.' : !next ? 'The plugin tries again when the connection is active.' : Date.parse(next) <= Date.parse(now) ? 'The next try is due now.' : `The next try comes on ${short(next, now)} UTC.`} The agent's chat shows the reason, for example a usage limit.`;
 
 const disconnectingOf = ({ agent_id: id, disconnect_error: problem }) =>
   `Our room connection is being disconnected${problem ? ` (${problem})` : ''}. Run "rooms disconnect ${id}" to finish.`;

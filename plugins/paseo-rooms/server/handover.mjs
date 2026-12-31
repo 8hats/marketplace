@@ -85,6 +85,8 @@ export class Handover {
   #checks = new Map();
   /** By connection: why its list could not be saved the last time. */
   #unsaved = new Map();
+  /** By connection: starts the check of an ended turn again, because the list could not be read for it. */
+  #unchecked = new Map();
   /** Checks that took too long for a tool call. It does not wait for them again. */
   #slow = new WeakSet();
   #stopped = false;
@@ -111,15 +113,26 @@ export class Handover {
     // The next turn may have started before this one was reported, also when this one has no id.
     if (agent.turn === null || agent.turn === turnId) this.#next(agent, null);
     if (this.#stopped || !turnId || outcome?.kind !== 'completed') return;
+    for (const { connection_id, reason } of this.bindings.connections(agentId)) {
+      if (reason !== SEAT_DISCONNECTING) this.#check(paseo, agentId, connection_id, turnId);
+    }
+  }
+
+  #check(paseo, agentId, connectionId, turnId) {
     const checks = this.#checks.get(agentId) ?? new Set();
     this.#checks.set(agentId, checks);
-    for (const { connection_id, reason } of this.bindings.connections(agentId)) {
-      if (reason === SEAT_DISCONNECTING) continue;
-      const check = within(this.checkMs, this.#clear(paseo, agentId, connection_id, turnId))
-        .catch(error => this.#report(agentId, connection_id, 'could not check which messages a turn received', error))
-        .finally(() => checks.delete(check));
-      checks.add(check);
-    }
+    const check = within(this.checkMs, this.#clear(paseo, agentId, connectionId, turnId))
+      .catch(error => {
+        this.#report(agentId, connectionId, 'could not check which messages a turn received', error);
+        // The turn may prove them all the same. No message is given while the list cannot be read, so only the first such turn can.
+        if (!this.#unchecked.has(connectionId) && !this.#isReadable(agentId, connectionId)) this.#unchecked.set(connectionId, () => this.#check(paseo, agentId, connectionId, turnId));
+      })
+      .finally(() => checks.delete(check));
+    checks.add(check);
+  }
+
+  #isReadable(agentId, connectionId) {
+    try { this.#load(agentId, connectionId); return true; } catch { return false; }
   }
 
   async #clear(paseo, agentId, connectionId, turnId) {
@@ -151,6 +164,12 @@ export class Handover {
 
   /** Waits for the checks of earlier turns, so that a call does not repeat what they are about to clear. */
   async settled(agentId) {
+    for (const { connection_id } of this.#stopped ? [] : this.bindings.connections(agentId)) {
+      const again = this.#unchecked.get(connection_id);
+      if (!again || !this.#isReadable(agentId, connection_id)) continue;
+      this.#unchecked.delete(connection_id);
+      again();
+    }
     const checks = [...this.#checks.get(agentId) ?? []].filter(check => !this.#slow.has(check));
     if (checks.length === 0) return;
     await Promise.race([Promise.all(checks), delay(this.waitMs, undefined, { ref: false })]);
@@ -289,7 +308,6 @@ export class Handover {
       const list = new Map(this.#load(agentId, connectionId).map(item => [item.id, item]));
       change(list);
       this.#save(agentId, connectionId, [...list.values()]);
-      this.#unsaved.delete(connectionId);
       return true;
     } catch (error) { this.#unsaved.set(connectionId, codeOf(error)); this.#report(agentId, connectionId, 'could not save which messages were given', error); return false; }
   }
@@ -326,10 +344,13 @@ export class Handover {
 
   /** The whole list and what is wrong with it, from one look: `items`, and `damaged` and `unsaved` as in `problems`. */
   look(agentId, connectionId) {
-    let items = [], unsaved = this.#unsaved.get(connectionId) ?? null, damaged = { lists: 0, messages: 0 };
+    let items = [], unsaved = null, damaged = { lists: 0, messages: 0 };
     try {
       items = this.#load(agentId, connectionId);
       damaged = this.#damaged(connectionId);
+      // The last save failed. Nothing new may be given for long, so whether it works again is tried here.
+      if (this.#unsaved.has(connectionId) && !this.#stopped) this.#save(agentId, connectionId, items);
+      unsaved = this.#unsaved.get(connectionId) ?? null;
     } catch (error) { unsaved = codeOf(error); }
     return { items, damaged, unsaved };
   }
@@ -357,6 +378,7 @@ export class Handover {
    * all its turns to prove it. What is no longer repeated stays so, and `problems` still names it.
    */
   moved(agentId, connectionId) {
+    this.#unchecked.delete(connectionId);
     if (!this.#load(agentId, connectionId).some(item => !isUnconfirmed(item) && (item.unproven > 0 || item.turn))) return;
     const saved = this.#change(agentId, connectionId, list => { for (const item of list.values()) if (!isUnconfirmed(item)) { item.unproven = 0; delete item.turn; } });
     if (!saved) throw failure('list_not_saved', 'The list of given messages could not be saved.');
@@ -374,6 +396,7 @@ export class Handover {
   forget(agentId, connectionId) {
     this.#agents.delete(agentId);
     this.#unsaved.delete(connectionId);
+    this.#unchecked.delete(connectionId);
     for (const name of this.#names(connectionId)) rmSync(path.join(this.#directory(), name), { force: true });
   }
 
@@ -432,6 +455,8 @@ export class Handover {
 
   #save(agentId, connectionId, messages) {
     if (this.#stopped) throw failure('stopping', 'The plugin is stopping.');
-    writeFileAtomically(this.#file(connectionId), `${JSON.stringify({ version: 1, messages })}\n`);
+    try { writeFileAtomically(this.#file(connectionId), `${JSON.stringify({ version: 1, messages })}\n`); }
+    catch (error) { this.#unsaved.set(connectionId, codeOf(error)); throw error; }
+    this.#unsaved.delete(connectionId);
   }
 }

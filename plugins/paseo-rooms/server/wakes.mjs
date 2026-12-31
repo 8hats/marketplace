@@ -67,9 +67,12 @@ const takenBack = (connection, { from = 0, reminded_from = 0, delayed_announced 
 });
 const sameDelayed = (one, two) => JSON.stringify(one ?? null) === JSON.stringify(two ?? null);
 
+/** What `delayed` names as reminded. */
+const askedOf = ({ delayed }) => Object.entries(delayed ?? {}).filter(([, stage]) => stage === 'reminded').map(([seq]) => Number(seq));
+/** Those above `reminded_seq` whose reminder has ended. An older version leaves the field as it is, so it counts only together with `delayed`. */
+const failedAbove = connection => askedOf(connection).filter(seq => seq > (connection.reminded_seq ?? 0) && connection.failed_delayed?.includes(seq));
 /** Whether the last reminder may still be in the queue or in its turn. */
-const isReminding = ({ reminded_seq = 0, failed_seq = 0, delayed }) =>
-  reminded_seq > failed_seq || Object.values(delayed ?? {}).includes('reminded');
+const isReminding = connection => (connection.reminded_seq ?? 0) > (connection.failed_seq ?? 0) || askedOf(connection).length > failedAbove(connection).length;
 
 /** Names come from other people. They must stay short, on one line and recognizable as a name. */
 const quoted = name => JSON.stringify(Array.from(String(name).replace(/[\p{C}\p{Z}"\\]+/gu, ' ').trim()).slice(0, 40).join(''));
@@ -107,7 +110,8 @@ export function wakeText(roomName, news, older = []) {
  * - `cleared`: these three of the wake that the agent had when it was archived, until its history shows whether
  *   the wake had its turn or was still in the queue, which archiving clears;
  * - `reopen_for`: the wake id of a CLI wake that reached an open agent while the plugin was down, so its turn had no room tools;
- * - `delayed`: per-seq stage (`unannounced`, `announced`, `reminded`) for events whose content was unavailable when later seqs moved the watermarks past them;
+ * - `delayed`: per-seq stage (`unannounced`, `announced`, `reminded`) for events whose content was unavailable when later seqs moved the watermarks past them.
+ *   While the list of given messages cannot be read, it also names what had its reminder above `reminded_seq`;
  * - `read_wake`: which wake to reconsider after a read before the first hook;
  * - `wakes`: how many wakes the agent got or has waiting, with the reminders;
  * - `wake_delay`: the pause before a wake in seconds, if the owner set one (see `#isDelayed`);
@@ -120,6 +124,9 @@ export function wakeText(roomName, news, older = []) {
  * the turn does not prove it (see handover.mjs). An idle agent then gets one reminder, which is a wake too:
  * - `reminded_seq`: events up to this one have had their reminder;
  * - `failed_seq`: the turn of that reminder has ended. What is still not handed over up to here is a fault.
+ * - `failed_delayed`: the same for reminders that went out while the list could not be read. Nobody knows then what else waits
+ *   below them, so both numbers stay until the list can be read, and this names what is a fault above them. Each number counts
+ *   only as long as `delayed` names it as `reminded`. 0.8.0 does not know the field, and reminds of these once more.
  * A wake for something new also names what is older and is its reminder, so constant news does not put it off.
  *
  * Paseo gives its API to hooks only. Until the first hook the wakes go through the Paseo CLI, and only to
@@ -430,7 +437,9 @@ export class Wakes {
    */
   failed(agentId, connection, mustRead = false) {
     const state = this.#state(agentId, connection.connection_id), known = item => item.given || PATHS[item.kind] === null || item.author;
-    return this.#outstanding(state, connection, mustRead).filter(item => item.seq <= (connection.failed_seq ?? 0) && stageOf(connection, item.seq) === null && known(item));
+    const { failed_seq = 0, reminded_seq = 0 } = connection, above = failedAbove(connection);
+    const hasFailed = ({ seq }) => (seq <= reminded_seq ? seq <= failed_seq && stageOf(connection, seq) === null : above.includes(seq));
+    return this.#outstanding(state, connection, mustRead).filter(item => hasFailed(item) && known(item));
   }
 
   /** What waits for a next try after refused wakes: all that is not handed over and has not failed. Its own messages are not in it, once their author is known. */
@@ -472,8 +481,9 @@ export class Wakes {
   #seat(state) { return this.#seats?.list().find(seat => seat.agentId === state.agentId && seat.connectionId === state.connectionId); }
   #connection(state) { return this.bindings.connections(state.agentId).find(connection => connection.connection_id === state.connectionId); }
   /** A refusal that goes on is saved with the number of wakes to which it belongs. */
-  #save(state, change) {
-    const { refused, wakes = 0 } = { ...this.#connection(state), ...change };
+  #save(state, given) {
+    const next = { ...this.#connection(state), ...given }, { refused, wakes = 0 } = next, above = failedAbove(next);
+    const change = next.failed_delayed ? { ...given, failed_delayed: above.length > 0 ? above : undefined } : given;
     this.bindings.update(state.agentId, state.connectionId, refused ? { ...change, refused: { ...refused, wakes } } : change);
   }
   #report(state, text, error) { this.log(`seat agent=${state.agentId} connection=${state.connectionId} ${text}${error ? ` code=${codeOf(error)}` : ''}`); }
@@ -542,7 +552,8 @@ export class Wakes {
       state.error = codeOf(error);
     }
     if (!this.#stopping && await this.#identify(state)) retry = true;
-    if (!this.#stopping) this.#endRefusal(state);
+    if (!this.#stopping && this.#endRefusal(state)) retry = true;
+    if (!this.#stopping && this.#awaitsList(state)) retry = true;
     retry ||= state.recheck;
     state.running = false;
     if (!this.#connection(state)) { this.#states.delete(state.key); this.#maybeSendCutPrompt(state.agentId); return; }
@@ -573,10 +584,17 @@ export class Wakes {
     if (state.worked && state.failures.length === 0) connection = this.#modelWorks(state);
     let waiting = this.#unannounced(state, connection);
     const isOpen = Boolean(this.#seat(state)?.client?.row);
-    const isLeft = () => state.missed && isOpen && (isReminding(connection) || this.#due(state, connection).length > 0);
+    // Whether the list of given messages could not be read just now. What it hides may wait too, so that is not settled.
+    let hidden = false;
+    const isLeft = () => {
+      if (!state.missed || !isOpen) return false;
+      const { due, readable } = this.#dueNow(state, connection);
+      hidden = !readable;
+      return isReminding(connection) || (readable && failedAbove(connection).length > 0) || due.length > 0;
+    };
     let remains = isLeft();
     // A seat that is still opening does not know what is unread. It plans a pass when it is open.
-    if (isOpen && settled && checked && !remains) state.missed = false;
+    if (isOpen && settled && checked && !remains && !hidden) state.missed = false;
     if (isOpen && settled && checked && !connection.wake && connection.delayed) {
       try {
         const active = new Set([...this.#unread(state).map(item => item.seq), ...this.handover.repeating(state.agentId, state.connectionId).map(item => item.seq)]);
@@ -586,7 +604,7 @@ export class Wakes {
           connection = this.#connection(state);
           waiting = this.#unannounced(state, connection);
           remains = isLeft();
-          if (!remains) state.missed = false;
+          if (!remains && !hidden) state.missed = false;
         }
       } catch { /* Keep delayed entries while the handover list cannot be read. */ }
     }
@@ -754,24 +772,33 @@ export class Wakes {
     if (!viaCli && await this.#isDelayed(state, waiting, outdated)) return;
     if (outdated()) return;
     // What has not had its reminder, and why that must wait. The end of a running turn plans the next look itself.
-    let due = [], later = null;
+    let due = [], later = null, wasReadable = true;
     // A call that has not ended may still confirm what it gave. Its end plans the next look too.
     if (remains && settled && !started && found.status !== 'running') {
       if (!checked) later = 'handover_not_checked';
+      // After a refused wake a reminder names all that waits, or what the list still hides would lose its try to it.
+      else if (connection.refused && !this.#isListReadable(state)) later = 'list_not_readable';
       else if (found.pendingPermissions?.length > 0) later = 'awaiting_permission';
       else if (BUSY.includes(found.status) || (!viaCli && (await agent.queue.list()).items.length > 0)) later = 'agent_busy';
       // The last wake may still wait in the queue. Then only new events are announced, until the first hook.
       else if (!viaCli || !connection.wake || await this.#inHistory(agent, connection.wake.id, viaCli)) {
         if (outdated()) return;
-        if (isReminding(connection)) {
+        const { due: open, readable } = this.#dueNow(state, connection);
+        wasReadable = readable;
+        if (isReminding(connection) || (readable && failedAbove(connection).length > 0)) {
+          const { reminded_seq: before = 0 } = connection, asked = askedOf(connection);
+          const failed_seq = Math.max(connection.failed_seq ?? 0, before, ...(readable ? asked : [])), reminded_seq = readable ? failed_seq : before;
           const delayed = updateDelayed(connection.delayed, map => {
-            for (const [seq, stage] of map) if (stage === 'reminded') map.delete(seq);
+            // The number moves past what the list has hidden, and that had no reminder.
+            for (const { seq } of open) if (seq <= reminded_seq) map.set(seq, 'announced');
+            for (const seq of asked) if (seq <= reminded_seq) map.delete(seq);
           });
-          this.#save(state, { failed_seq: Math.max(connection.failed_seq ?? 0, connection.reminded_seq ?? 0), delayed });
+          // `#save` keeps of these what is still in `delayed`, and above the number.
+          this.#save(state, { failed_seq, reminded_seq, delayed, failed_delayed: asked });
           connection = this.#connection(state);
         }
-        state.missed = false;
-        const { external, unreadable } = await this.#fromOthers(state, this.#due(state, connection));
+        state.missed = !readable;
+        const { external, unreadable } = await this.#fromOthers(state, open);
         if (outdated()) return;
         if (unreadable) state.missed = true;
         if (external.length === 0 && unreadable) later = codeOf(unreadable);
@@ -790,7 +817,9 @@ export class Wakes {
       if (reason) { due = []; later = reason; state.missed = true; }
     }
     // The agent may have read some of them meanwhile.
-    const still = new Set(this.#due(state, connection).map(item => item.id));
+    // If the list could not be read at the first look, `due` lacks what it hides, also if it can be read by now.
+    const { due: open, readable: isReadable } = this.#dueNow(state, connection), readable = isReadable && wasReadable, still = new Set(open.map(item => item.id));
+    if (due.length > 0 && !readable) state.missed = true;
     due = due.filter(item => still.has(item.id));
     const unread = new Set(this.#unannounced(state, connection).map(item => item.event_id)), news = external.filter(item => unread.has(item.event_id));
     if (news.length === 0 && due.length === 0) {
@@ -810,10 +839,12 @@ export class Wakes {
     }
     const reminder = news.length === 0, { announced_seq: from, reminded_seq: reminded_from = 0 } = connection, again = reminder ? state.unsent : null;
     const nextAnnounced = reminder ? from : Math.max(from, waiting.at(-1).seq);
-    const nextReminded = due.length > 0 ? Math.max(reminded_from, ...due.map(item => item.seq)) : reminded_from;
+    // While the list cannot be read, the number must not move past what stands only there. So `delayed` names what gets its reminder.
+    const nextReminded = due.length > 0 && readable ? Math.max(reminded_from, ...due.map(item => item.seq)) : reminded_from;
+    const isNamed = ({ seq }) => !readable || seq <= (connection.failed_seq ?? 0);
     const newsIds = new Set(news.map(item => item.event_id));
     const delayedAnnounced = news.filter(item => stageOf(connection, item.seq) === 'unannounced').map(item => item.seq);
-    const delayedReminded = due.filter(item => stageOf(connection, item.seq) === 'announced').map(item => item.seq);
+    const delayedReminded = due.filter(item => isNamed(item) || stageOf(connection, item.seq) === 'announced').map(item => item.seq);
     const delayed = updateDelayed(connection.delayed, map => {
       for (const item of waiting) {
         if (item.unavailable) map.set(item.seq, 'unannounced');
@@ -822,8 +853,7 @@ export class Wakes {
         } else if (!reminder && (item.author || PATHS[item.kind] === null)) map.delete(item.seq);
       }
       for (const item of due) {
-        if (stageOf(connection, item.seq) !== 'announced') continue;
-        if (item.seq <= (connection.failed_seq ?? 0)) map.set(item.seq, 'reminded'); else map.delete(item.seq);
+        if (isNamed(item)) map.set(item.seq, 'reminded'); else map.delete(item.seq);
       }
     });
     let cutFailedTurnId = null;
@@ -843,7 +873,8 @@ export class Wakes {
     try {
       this.#save(state, {
         ...(reminder ? {} : { announced_seq: nextAnnounced, first_waiting: undefined }), ...(due.length > 0 ? { reminded_seq: nextReminded } : {}),
-        delayed, wake, wakes: (connection.wakes ?? 0) + 1,
+        // A new reminder of an event ends what an older one says about it.
+        delayed, failed_delayed: failedAbove(connection).filter(seq => !due.some(item => item.seq === seq)), wake, wakes: (connection.wakes ?? 0) + 1,
       });
     } catch (error) {
       if (claimedCutPrompt) this.#cutPrompts.unclaim(agentId, claimedCutPrompt);
@@ -915,19 +946,53 @@ export class Wakes {
 
   /**
    * Nothing waits for the next try any more, for example because the room no longer gives the message. Then there is no
-   * such try, and nothing to say about it. An open seat knows all that is unread. A list of given messages that cannot
-   * be read, or that was damaged, may name one that waits.
+   * such try, and nothing to say about it.
+   * @returns whether to look again soon: the pause is over, and the list of given messages cannot be read. It may name
+   * what waits, and nothing else tells when it can be read again.
    */
   #endRefusal(state) {
     const connection = this.#connection(state);
-    if (!connection?.refused || connection.state !== 'active' || connection.wake || state.failures.length > 0 || !this.#seat(state)?.client?.row) return;
+    if (!connection?.refused || connection.state !== 'active') return false;
     try {
-      // In this order: the first look sets a damaged list aside, and the second one counts it.
-      if (this.held(state.agentId, connection, true).length > 0) return;
-      const { damaged, unsaved } = this.handover.look(state.agentId, state.connectionId);
-      if (unsaved || damaged.lists > 0) return;
-    } catch { return; }
-    try { this.#save(state, { refused: undefined }); } catch (error) { this.#report(state, 'could not save the end of a refusal', error); }
+      if (this.noTry(state.agentId, connection) === 'nothing_waits') this.#save(state, { refused: undefined });
+      else if (!connection.wake && state.failures.length === 0 && !this.#isListReadable(state)) {
+        state.missed = true;
+        return !this.#waitsForModel(state);
+      }
+    } catch (error) { this.#report(state, 'could not save a change of a refusal', error); }
+    return false;
+  }
+
+  #isListReadable(state) {
+    try { this.handover.repeating(state.agentId, state.connectionId); return true; } catch { return false; }
+  }
+
+  /**
+   * Whether to look again soon, because a turn has ended and the list of given messages cannot be read. Nothing else tells
+   * when it can be read again. The end of a wake that is on its way plans the next look itself, and so does a refusal.
+   */
+  #awaitsList(state) {
+    const connection = this.#connection(state);
+    if (!state.missed || connection?.state !== 'active' || connection.refused || (this.#paseo && connection.wake)) return false;
+    return Boolean(this.#seat(state)?.client?.row) && !this.#isListReadable(state);
+  }
+
+  /**
+   * Why no next try comes after refused wakes, or null if one comes or this is not known: `nothing_waits`,
+   * `list_not_readable` if what waits can only stand in the list of given messages, which cannot be read now, or
+   * `list_damaged` if it can only stand in a damaged one. An open seat knows all that is unread.
+   */
+  noTry(agentId, connection) {
+    const state = this.#state(agentId, connection.connection_id), row = this.#seat(state)?.client?.row;
+    if (connection.state !== 'active' || connection.wake || state.failures.length > 0 || !row) return null;
+    try {
+      // In this order: the first look sets a damaged list aside, and the second one finds it.
+      if (this.held(agentId, connection, true).length > 0) return null;
+      return this.handover.lost(connection.connection_id).length > 0 ? 'list_damaged' : 'nothing_waits';
+    } catch {
+      // News comes without the list.
+      return this.#unannounced(state, connection).some(item => item.author?.id !== row.agent_id) ? null : 'list_not_readable';
+    }
   }
 
   /**
@@ -1041,8 +1106,16 @@ export class Wakes {
   }
 
   /** The part of it that has not had its reminder. */
-  #due(state, connection) {
-    return this.#outstanding(state, connection).filter(item => item.seq > (connection.reminded_seq ?? 0) || stageOf(connection, item.seq) === 'announced');
+  #due(state, connection, mustRead = false) {
+    return this.#outstanding(state, connection, mustRead).filter(({ seq }) => {
+      const stage = stageOf(connection, seq);
+      return stage === 'announced' || (stage !== 'reminded' && seq > (connection.reminded_seq ?? 0));
+    });
+  }
+
+  /** The same, and whether the list of given messages could be read for it. If not, only what is unread is in it. */
+  #dueNow(state, connection) {
+    try { return { due: this.#due(state, connection, true), readable: true }; } catch { return { due: this.#due(state, connection), readable: false }; }
   }
 
   /** Unread events that the connector gave as news, the oldest first. What the agent has read is forgotten. */

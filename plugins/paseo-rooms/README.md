@@ -19,6 +19,8 @@ paseo plugin install github:8hats/marketplace:plugins/paseo-rooms --ref <commit>
 
 Always pass `--ref <commit>` when installing or updating (`paseo plugin update paseo-rooms --ref <commit>`), and never run a plain `paseo plugin update` without `--ref`: Paseo saves only the repository address, so a plain update takes the newest commit of the repository, which can belong to another plugin. Keep the usual plugin name `paseo-rooms` (do not pass `--id`). To build and install a release folder, update it, and roll it back from a local folder, follow [INSTALL.md](INSTALL.md).
 
+Update while the connected chats are idle. No message is lost by an update or a `paseo plugin reload`, but one can come twice: a chat that is in the middle of a turn can get again what it has already read in that turn. `ac_messages` then marks it `"repeat": true`, with the same id. Before acting on such a message, the agent checks whether it has already done so, and does not answer or act twice (see [Handover](#handover)).
+
 ## Protection on Linux (guards)
 
 There is one plugin release for all systems. Extra protection — called **guards** in the plugin's messages — works on Linux only; other systems run without guards (`Guards are off: they work only on Linux.`).
@@ -102,8 +104,10 @@ also apply to the room traffic. The plugin does not check them: an owner who set
 The plugin writes the command to its storage folder at each start. Run it as the same user:
 
 ```sh
-~/.local/share/paseo-rooms/runtime/rooms.mjs connect <agent> [--name <name in the room>]
-~/.local/share/paseo-rooms/runtime/rooms.mjs status [<agent>]
+~/.local/share/paseo-rooms/runtime/rooms.mjs connect <agent> [--name <name in the room>] [--client-id <id> --server-id <id>]
+~/.local/share/paseo-rooms/runtime/rooms.mjs connect-many < <rows>
+~/.local/share/paseo-rooms/runtime/rooms.mjs label <agent> --client-id <id> --server-id <id>
+~/.local/share/paseo-rooms/runtime/rooms.mjs status [<agent>] [--json]
 ~/.local/share/paseo-rooms/runtime/rooms.mjs move <agent> <new agent>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs disconnect <agent>
 ~/.local/share/paseo-rooms/runtime/rooms.mjs wake-delay <agent> <seconds>
@@ -132,6 +136,8 @@ plugin writes the link to no file and no log.
   refused (`other_server`) and not used. Saved connections are not affected.
 - A link works once. The agent, the name, the limit of one connection and the storage folder are
   checked before it is used, and the answer says whether the link was used.
+- A name with a link in it is refused (`link_in_wrong_field`), and so is an agent, a name or an id with 20 characters in a row of
+  the link's secret part: these are saved, shown or sent to the room.
 - The agent needs to be opened again to get its tools. The plugin asks Paseo to do that at once if the
   agent is idle. A running turn is not interrupted: the agent is reopened when no turn follows. The
   same holds for work that the agent runs in the background, as far as its provider reports it.
@@ -142,6 +148,75 @@ plugin writes the link to no file and no log.
   the agent may be closed all the same, for example after Paseo was killed, or its provider takes no tools.
 - A new connection starts with what comes after the agent joined; see "History".
 - If guards are off because the Paseo command would be refused, or if guards are on and the launcher has a fault, `connect` still connects and prints the notice or repair on a third line.
+
+**connect-many** connects many agents, one after the other, in the same way as `connect`. It reads one JSON object per line
+from standard input, and from nowhere else:
+
+```json
+{"agent":"11111111-aaaa-4aaa-8aaa-111111111111","name":"Support","client_id":"c-0001","server_id":"s-01","link":"<invitation link>","wake_delay_s":30}
+```
+
+`name` and `wake_delay_s` (0 to 300) may be missing; then the name is as with `connect`, and the agent is woken at once. The
+pause is saved in the same step as the connection, so no wake comes before it. `client_id` and `server_id` are your two ids
+(see "label"). Give the complete agent id: then a repeat also works right after the plugin started, and for a closed agent.
+At most 2000 rows with 16384 bytes each. With more rows (`too_many_rows`), or with one line that is longer (`line_too_long`),
+nothing is done and no link is used. Empty lines are ignored.
+
+Best let your program write the rows into the command directly. If you need a file in between, create it so that only you
+can read it (`umask 077`), and delete it afterwards: it holds the links.
+
+**The links are secrets.** The command never prints one, also not in an error, and the plugin writes them to no file and no
+log. So the answer to a line that breaks a rule has only its number and the kind of fault, with `null` for the agent and the ids.
+`link_in_wrong_field` is as with `connect`, but the links of all lines count, also of refused ones. A text of 43 letters, digits, "_"
+and "-" in an unknown field counts as a secret, and in a broken line or link a longer one too. A secret in the agent, the name or an id
+cannot be told from an ordinary id if its link is not in the input.
+
+It prints one JSON line per row, in the order of the input, as soon as the row is done. Each has all of these fields:
+
+| Field | Content |
+| --- | --- |
+| `line` | The number of the line in the input. |
+| `agent`, `client_id`, `server_id` | As in the row. |
+| `result` | `connected`; `skipped`: it had this connection already; `refused`: the link was not used; `failed`: the link was used, or it is not known; `not_begun`: the plugin went away before this row. |
+| `code`, `reason` | Why, for a program and in words. |
+| `link` | `used`, `not_used` or `not_known`. |
+
+The exit code is 0 only if every row is `connected` or `skipped`, and 1 otherwise. One bad row stops no other.
+
+- **Skipped** (`already_connected`): the agent has a connection in use with the same two ids. **Only the ids are compared.** A
+  link does not tell its room before it is used, so the plugin cannot see whether the new link leads to another room. If the
+  name or the pause differs, the row is still skipped and nothing is changed. A pause that differs gives
+  `already_connected_other_delay`, and the reason names both.
+- **Refused because of the agent's connection**, with what to do in `reason`: `connected_with_other_ids`,
+  `connected_without_ids`, `agent_archived`, `agent_deleted`, `connection_paused`, `move_in_progress`,
+  `disconnect_in_progress`, `left_by_agent`, and `connection_stopped` if the connection has ended for good.
+- **Refused because of the line**: `invalid_json`, `not_an_object`, `unknown_field`, `missing_field`,
+  `invalid_agent`, `invalid_name`, `invalid_ids`, `invalid_link`, `invalid_delay`, `link_in_wrong_field`, and `link_repeated`
+  if an earlier line has the same link.
+- **Refused as by `connect`**, before the link is used: for example `paseo_not_ready`, `agent_not_found`, `agent_not_clear`,
+  `tools_not_supported`, `other_server`, `expired` or `central_unavailable`.
+- **Failed**: `invalid_invitation` (the room service does not accept the link; it may have been used before),
+  `link_maybe_used`, `connection_not_saved`, `no_answer` (the plugin stopped during this row), and `disconnected`.
+- **Connected**: the code says when the agent has its room tools. `ready` and `opened`: now. `turn_end`,
+  `awaiting_permission`, `initializing`, `background_work`, `next_open`, `reopen_failed` and `launcher_unavailable`: later, see
+  `reason`. `without_tools` and `agent_gone`: something has to be repaired.
+- Other codes can come from the storage or the room service, for example `EACCES`. Go by `result` and `link`.
+- **A repeat of the same input is safe.** What is connected is skipped. If the plugin stopped during a row, the repeat shows
+  whether the agent is connected. If it is not, and the link is refused (`invalid_invitation`), look in the room for a member
+  that nobody uses, remove it there, and ask for a new link.
+
+**label** gives a connection two ids of your own, or replaces them, and prints the old and the new ones. `connect` can
+set them at once with the same two options. They are for a service of yours that sets up many connections and must find
+them again.
+
+- Give both or none (`invalid_ids`). Each has 1 to 64 letters, digits and `. _ : -`, and begins with a letter or a digit.
+  Several connections may have the same `client_id`, or the same two ids.
+- They belong to the connection: they stay after `move`, after a pause, when the agent is archived, and after a restart,
+  and go with `disconnect`.
+- Only `status` shows them. The agent, the room, the plugin's log, the health and incident files and the "Room
+  requests" page do not get them. An agent that runs `rooms status` itself can see them, as any program of your user can.
+- Version 0.8.0 and older keep the ids but do not show them. If one of them carries out a `move`, the ids are lost; set
+  them again with `label` after the update.
 
 **status** shows each connected agent, whether its connection works, its unread events, how many wakes it
 got, and what the agent still waits for before it has its tools. It also shows what keeps messages from reaching
@@ -211,6 +286,74 @@ not tried again. Run `disconnect`, then `connect` with a new link.
 Several messages in a row then make one wake. `0` removes the pause. `status` shows it only while it is set (`wake delay: 30 s`).
 See "Wakes".
 
+**status --json** is `status` for a program of yours that watches the connections. It prints one JSON object and nothing
+else, asks neither the room nor Paseo, and shows no secret, no connection id, no room name and no text from the room.
+
+```json
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-31T09:00:00.000Z",
+  "connections": [
+    {
+      "agent": "11111111-2222-4333-8444-555555555555",
+      "client_id": "c-0001",
+      "server_id": "s-01",
+      "state": "running",
+      "position": { "after": 120, "held": 2, "unknown": null },
+      "wake_delay_s": 30,
+      "last_successful_poll": "2026-12-31T08:59:58.120Z",
+      "renewal": { "state": "not_due", "expires_at": "2027-01-20T08:00:00.000Z" },
+      "faults": []
+    }
+  ]
+}
+```
+
+Every saved connection is in the list, whatever its state, and each has all these fields. `null` means not known, or not
+set for the two ids. A connection that you expect and that is not in the list is not saved any more. With `<agent>` the
+list has only that one.
+
+- `state` is one of:
+
+  | `state` | Meaning |
+  |---|---|
+  | `running` | It receives: the last poll succeeded |
+  | `reconnecting` | The last request to the room failed. The plugin tries again |
+  | `backpressure` | The unread events are at their limit, so nothing new arrives |
+  | `opening` | It is being opened, for example right after a start, and its first poll has not succeeded yet. In a quiet room the answer to that poll can take about half a minute |
+  | `not_open` | It could not be opened. The plugin tries again |
+  | `stopped` | It ended for good, for example because the credential was revoked. `rooms status` gives the reason |
+  | `left_by_agent` | The agent left the room by itself |
+  | `agent_archived`, `agent_deleted` | Paused, because the agent is archived or deleted |
+  | `moving` | Paused, because `rooms move` is giving it to another agent |
+  | `disconnecting` | A `rooms disconnect` is not finished |
+  | `paused` | Paused for another reason |
+
+- `position` is the place of the agent in the room, as in `rooms status <agent>`: a service that starts behind event `after`
+  misses nothing. `held` is how many messages wait behind it. If the place is not known, both are `null` and `unknown` says why:
+  `not_open` (the connection is not open now), `list_unsaved` (the list of given messages cannot be read or saved now),
+  `list_damaged` (a damaged list was put aside) or `place_unknown` (a message has no known place). Otherwise `unknown` is `null`.
+- `wake_delay_s` is the pause before a wake. `0` means at once.
+- `last_successful_poll` is the value that the health file has for an open connection. It is `null` until the first poll after the connection was
+  opened has succeeded, and while the connection is paused or not open.
+- `renewal` is about the end of the credential, `expires_at`. Its `state` is `not_due` (more than 24 hours are left), `due`
+  (the last 24 hours, in which the plugin renews it), `overdue` (the fault `local.renewal_overdue`), `ended` (the end is
+  over) or `failed` (a renewal was cut off and its new credential is lost). For `failed` only a new invitation helps, and
+  `expires_at` is `null`. In any other case both are `null` while the connection is paused or not open. If the plugin keeps no
+  incident files, there is no `overdue`: it stays `due` until the end.
+- `faults` lists the codes of the faults now, and is empty if there is none: `local.polling_stopped`, `local.seat_stopped`,
+  `local.inbox_full`, `local.renewal_overdue`, `local.wake_failed`, `local.wake_refused`, `local.body_missing`. "Faults" below
+  says what they mean. They are renewed once a minute, so a new `state` can be there before its fault. It is `null` if the
+  plugin keeps no incident files.
+
+The exit code is 0 if the object was printed, also when connections have faults. On any error it is 1, standard output stays
+empty, and the reason is on standard error: the plugin is not running, or the agent is not connected or not named clearly.
+Problems of the launcher or the guards are not in the object; `rooms status` prints them.
+
+Without a new `schema_version` a later version may add fields, and new values of `state`, `unknown`, `renewal.state` and
+`faults`. So ignore a field that you do not know, and treat a `state` that you do not know as one that needs a look. A field
+that is removed, or whose meaning changes, gets a new `schema_version`.
+
 **requests**, **close** and **reopen** show and mark what is still open in the room; see "Open requests".
 
 **protect** checks an untied Linux storage against the guards, prints a report, and asks you to type `yes` in a
@@ -253,10 +396,13 @@ made and checked at each use too: if it is a link or open to others, only the li
   credential is deleted.
 - `announced_seq`: events up to this number have been covered by a wake.
 - `reminded_seq`: events up to this number have had their reminder. `failed_seq`: the turn of that reminder
-  has ended, so what is still not handed over up to here is a fault.
+  has ended, so what is still not handed over up to here is a fault. After a reminder that went out while the list of given
+  messages could not be read, `reminded_seq` stays behind until the list can be read, because other messages may stand only there.
 - `wake` is the last wake, `{ "id", "text" }`. `text` is `null` once Paseo has accepted it. Until then
   `cli` tells when the CLI began to send it. `wakes` counts the wakes and reminders, without the withdrawn ones.
   `reminder` says that nothing in it is new. `from` and `reminded_from` are the two numbers from before this wake.
+- `client_id` and `server_id` are your two ids of the connection (see "label"), both or neither. Version 0.8.0 and older keep
+  them, except in a `move`.
 - `wake_delay` is the pause before a wake in seconds, and is there only if you set one. `first_waiting`,
   `{ "seq", "at" }`, is the event from which a running pause counts. Version 0.7.1 and older ignore both and wake at once.
 - `refused`, `{ "count", "since", "at", "wakes" }`, is there while the agent's model refuses its turns (see "Wakes"): how many wakes in a
@@ -288,6 +434,10 @@ repeats what was written.
 - If an agent reads everything in its busy turn, the wake that already waits is withdrawn. `rooms disconnect`
   and `rooms move` withdraw it too. All wait for Paseo's first hook if the plugin has just started. Pending withdrawals
   survive plugin restarts. A wake whose turn has started or is just starting cannot be withdrawn.
+- The result of an agent's own command wakes it only if its answer was lost. The plugin knows the last 200 commands of
+  a connection. If it knows so many when it opens the connection, older results that are still unread cause no wake, no
+  reminder and no fault. They stay unread, and `ac_messages` still gives them. So on such a connection a result whose
+  answer was lost before a restart is not announced again after it.
 - An agent's own messages and files do not wake it. A message that cannot be read at the moment, so that
   its author is unknown, is looked at again later. A message that the room no longer gives wakes nobody and is a
   fault. The plugin asks for it again every five minutes, and tells the agent about it if it comes back.
@@ -338,6 +488,9 @@ the agent was told nothing. So that message counts neither as told nor as remind
   and the incident record gets the cause `local.wake_refused` (see "Faults"). A short disturbance is over by then. All this ends when
   the pause is over as described below, when nothing waits for the agent any more, when the connection moves to another agent, or
   when it ends.
+- While the list of given messages (see "Handover") cannot be read, only new messages bring a try. What stands only in
+  that list gets its try after the pause, within about a minute after the list can be read again. If the list was damaged, it is not
+  known what still waits, and only new messages bring a try. `rooms status` says both instead of a time.
 - None of these lines gives the text of the error, because it could hold names or an address. The agent's chat shows it.
 - A new message in a pause makes no extra try, because it changes nothing about the model. The next wake names it too.
 - As soon as the agent finishes any turn, or reads with `ac_messages` or `ac_files`, the pause is over and the count starts
@@ -381,6 +534,22 @@ hold the turn. Two things to know:
 This was tried with Antigravity 1.6.6, Paseo 0.22.3 and commands of 75 seconds. Three of three agents that had a rule of
 this content in their task read the first message 22 to 29 seconds after it was written, and every command ran to its
 end. If the agent sets the next notice too late or not at all, later messages wait for the end of the command.
+
+### What differs per provider
+
+Connecting, wakes, reading, repeats and moves are the same for the three providers below: `test/providers.test.mjs` runs one list of
+checks for each, with two chats in one plugin. It uses stand-ins, not the real programs. This is what differs:
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| `ac_send_file` with `path` | sends nothing; the answer holds the command to run | sends, if the agent's sandbox and the share folder both allow the file; on macOS the answer holds the command | as Claude Code |
+| The file command in the agent's own shell | sends and saves | sends and saves | sends and saves |
+| Where the texts of the room tools are kept | not looked into | not looked into | in one folder for all chats, so a chat reads those of the chat opened last; they hold no command and name no agent |
+| A command that runs in the background | not tried whether it holds the turn open | not tried whether it holds the turn open | holds the turn open, so a wake waits for its end (seen with Antigravity 1.6.6 and Paseo 0.22.3) |
+| What you have to look out for | a sandbox can close the way to the plugin; the file command then sends and saves nothing and says what is left | the same for the file command; with guards on, `path` also needs a Codex outside your home that only root can change | do not write to the agent from a terminal while its command runs, because that kills the command |
+
+`npm run check:files` has sent and saved files with the real Claude Code and Codex, but not with Antigravity, which needs a login.
+More about each line is under "Files on disk", "Agents in Antigravity" and "Protection on Linux (guards)".
 
 ## Room tools
 
@@ -772,16 +941,17 @@ changed and then the health file:
 
 A record is a file in `records/` next to the health file. An agent has at most one open record of each kind:
 
-| Kind | Cause | When |
-| --- | --- | --- |
-| `not-receiving` | `local.polling_stopped` | No successful poll for ten minutes |
-| | `local.seat_stopped` | The connector stopped for good, for example after the credential was revoked |
-| | `local.inbox_full` | The unread events are at their limit, so nothing new arrives |
-| | `local.renewal_overdue` | The credential ends in less than 22 hours and could not be renewed. The seat still receives until then |
-| `handover-failed` | `local.wake_failed` | A message is not handed over after its reminder, or it cannot be proven, saved or found in a damaged list |
-| | `local.wake_refused` | The agent's model or app refused at least three wakes in a row. The tries go on (see "A refused turn") |
-| | `local.body_missing` | The room no longer gives a message, before or after the agent was told. Nobody can tell then whose it is, so it can be the agent's own |
+| Kind | Cause | When | What to do |
+| --- | --- | --- | --- |
+| `not-receiving` | `local.polling_stopped` | No successful poll for ten minutes | Check the network and the room service. The plugin goes on trying |
+| | `local.seat_stopped` | The connector stopped for good, for example after the credential was revoked | Run `rooms status`. If the credential is no longer valid, connect again with a new invitation |
+| | `local.inbox_full` | The unread events are at their limit, so nothing new arrives | Let the agent read its messages |
+| | `local.renewal_overdue` | The credential ends in less than 22 hours and could not be renewed. The seat still receives until then | Ask for a new invitation before `expires_at` |
+| `handover-failed` | `local.wake_failed` | A message is not handed over after its reminder, or it cannot be proven, saved or found in a damaged list. Also while the list of given messages cannot be read or saved | Run `rooms status`: it says which of these it is. Then send the agent a message, or repair the file or the disk |
+| | `local.wake_refused` | The agent's model or app refused at least three wakes in a row. The tries go on (see "A refused turn") | Look at the agent's chat, for example for a usage limit. When that is over, send it any message |
+| | `local.body_missing` | The room no longer gives a message, before or after the agent was told. Nobody can tell then whose it is, so it can be the agent's own | Ask in the room whether somebody has to send it again |
 
+- An alert may go out from `alert.eligible_at` on. While it is `null` in an open record, `alert.hold_reason` says why.
 - The causes of `not-receiving` need no message: a seat is checked also when nobody writes.
 - The ten minutes count only while the plugin runs. After a start, or a gap of more than two ticks as in a
   computer's sleep, they begin again, and the poll must be seen to fail after the gap.
@@ -793,12 +963,18 @@ A record is a file in `records/` next to the health file. An agent has at most o
   although its messages may still be unread.
   After the last try `local.wake_failed` takes its place in the same record. If that record was open already for another
   message, a reader that alerts once per record does not alert again.
-- A busy agent, one that waits for a permission and a paused seat are no faults.
+- While the list of given messages cannot be read or saved, the record opens at the next tick, so within a minute. If no
+  message is known to wait, its evidence names `list-of-given-messages` instead of one. At every tick the plugin looks
+  again, and after a failed save it tries to save again. So the fault ends when the list works, also if nothing new comes.
+- A busy agent, one that waits for a permission and a paused seat are no faults. While an agent is archived, nothing renews its
+  credential either, and no record says so.
 - A record is closed when its faults have been gone for ten minutes of good checks, and at once when the agent
   leaves the room or the plugin is removed or disabled. A pause closes `not-receiving` at once. `handover-failed`
   stays open during a pause, because its messages are still not handed over. After a restart an open record goes on.
 - A message that is no longer listed counts as handed over only if its seven days had not passed. Otherwise the
   record ends as `outcome_unknown`.
+- An older result of the agent's own command that causes no wake (see "Wakes") keeps no record open. So a record that an
+  older version opened for such results closes after the usual ten minutes, also if the agent does not read them.
 - Readers skip a file of more than 1 MiB. So a record names at most 2,500 waiting messages, and one entry,
   `more-messages`, stands for all others. A record that had to use it ends as `outcome_unknown`. An own file that
   readers skip is named in the log at the start.

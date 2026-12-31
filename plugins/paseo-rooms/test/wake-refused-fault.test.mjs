@@ -292,6 +292,13 @@ test('the page names the number of wakes as one would say it', () => {
   assert.match(onPage({ count: 3, next_at: null }), /refused the last 3 wakes in a row, so/);
 });
 
+test('the page promises no try that does not come', () => {
+  const unreadable = onPage({ count: 3, next_at: null, no_try: 'list_not_readable' }), damaged = onPage({ count: 3, next_at: null, no_try: 'list_damaged' });
+  assert.match(unreadable, /in a row, so its room messages still wait\. No try comes before the list of given messages can be read again\./);
+  assert.match(damaged, /in a row\. A list of given messages was damaged, so it is not known which of them still wait\. No try comes for them, only for new messages\./);
+  for (const text of [unreadable, damaged]) assert.doesNotMatch(text, /next try|tries again/);
+});
+
 test('without a list too, the page says of what is past that it is past', () => {
   const text = onPage({ count: 3, next_at: iso(0) }, { faults: [CODE, 'local.renewal_overdue'], expires_at: iso(0) });
   assert.match(text, /The next try is due now\./);
