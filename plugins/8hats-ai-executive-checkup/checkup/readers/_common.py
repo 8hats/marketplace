@@ -419,11 +419,13 @@ def parse_timestamp(value, event_window=None):
     return None
 
 
-def open_sqlite_readonly(path, health=None):
+def open_sqlite_readonly(path, health=None, *, check_sidecars=False):
     """Open a SQLite DB strictly read-only with WAL support and safe immutable fallback.
 
     1. Refuses symlinks on path and its immediate parent, and refuses non-regular files.
     2. Percent-encodes URI-reserved characters (?, #, %, etc.) in file: URI.
+    With check_sidecars, refuse unsafe WAL/index files, use immutable only
+    when closed and propagate live read failures. Default for other readers:
     3. Tries mode=ro first (with timeout=2.0 and a probe query) so live/uncheckpointed WAL rows are read.
     4. Only on sqlite3.OperationalError falls back to mode=ro&immutable=1; if a non-empty -wal file exists
        (checked via lstat, refusing symlinks), marks health.partial = True.
@@ -436,6 +438,31 @@ def open_sqlite_readonly(path, health=None):
         raise OSError(errno.EINVAL, 'Not a regular file', str(p))
     encoded = quote(p.resolve().as_posix(), safe='/:')
     uri_ro = f'file:{encoded}?mode=ro'
+    if check_sidecars:
+        # Closed WAL-mode files would create -wal and -shm even with mode=ro.
+        # Never retry a live DB as immutable: that would drop committed WAL rows.
+        live = False
+        for suffix in ('-wal', '-shm'):
+            sidecar = Path(f'{p}{suffix}')
+            try:
+                mode = sidecar.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(mode):
+                raise OSError(errno.ELOOP, 'Refusing symlink', str(sidecar))
+            if not stat.S_ISREG(mode):
+                raise OSError(errno.EINVAL, 'Not a regular file', str(sidecar))
+            live = True
+        uri = uri_ro if live else uri_ro + '&immutable=1'
+        con = sqlite3.connect(uri, uri=True, timeout=5.0)
+        try:
+            con.execute('PRAGMA busy_timeout = 5000')
+            con.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+            return con
+        except Exception:
+            con.close()
+            raise
+
     try:
         con = sqlite3.connect(uri_ro, uri=True, timeout=2.0)
         try:

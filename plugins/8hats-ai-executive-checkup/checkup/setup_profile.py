@@ -2012,6 +2012,25 @@ def environment_check(home, provider, sessions, *, bounded=False):
 # the Cabinet is live, 17.12). Off: a run with Kimi or Paseo-timeline sessions keeps its report local and offers no upload
 # (steps._after_report, flow share-check).
 KIMI_UPLOAD = True
+OPENCODE_UPLOAD = False
+WIRE_PROVIDERS = ('claude', 'codex', 'antigravity', 'gemini') + (
+    ('kimi',) if KIMI_UPLOAD else ()) + (('opencode',) if OPENCODE_UPLOAD else ())
+
+
+def wire_profile(pkg):
+    profile = pkg['setup']
+    population = profile.get('population', {})
+    if population.get('provider') != 'opencode' or OPENCODE_UPLOAD:
+        return profile
+    # Cabinet has no 'other' population. Use a measured supported setup if
+    # available, otherwise the default empty scan, as for Paseo-only history.
+    rows = pkg.get('providers', {})
+    supported = [rows[p] for p in WIRE_PROVIDERS if rows.get(p, {}).get('setup')]
+    if supported:
+        return max(supported, key=lambda row: row['sessions'])['setup']
+    empty = build_profile([], pkg['window'], 'claude', population['sdk_included'])
+    empty['values'].update(agent='other', delivery=None)
+    return empty
 
 
 def delivery_roots(home, environ=None):
@@ -2029,6 +2048,8 @@ def delivery_roots(home, environ=None):
             'codex': Path(codex).expanduser() if codex else home / '.codex',
             'antigravity': Path(antigravity).expanduser() if antigravity else home / '.gemini' / 'antigravity-cli',
             'gemini': Path(gemini).expanduser() if gemini else home / '.gemini',
+            'opencode': Path(environ.get('OPENCODE_DATA_DIR') or environ.get('OPENCODE_DATA') or
+                             Path(environ.get('XDG_DATA_HOME') or home / '.local/share') / 'opencode'),
             'kimi': Path(kimi).expanduser() if kimi else home / '.kimi-code'}
 
 
@@ -2502,7 +2523,7 @@ def build_profile(sessions, window, provider, sdk_included=False, home=None, tz=
     values = {k: None for k in FIELDS}
     reasons = {k: 'not_in_logs' for k in FIELDS}
     reasons['computer'] = 'not_supported'
-    if provider in ('codex', 'antigravity', 'gemini', 'kimi', 'other'):
+    if provider in ('codex', 'antigravity', 'gemini', 'kimi', 'opencode', 'other'):
         reasons.update({k: 'not_supported' for k in ('fast_mode_share', 'lines_changed_week', 'skills_used', 'memory_files', 'plugins_enabled')})
     def put(k, value, reason='not_in_logs'):
         values[k] = value
@@ -2511,7 +2532,7 @@ def build_profile(sessions, window, provider, sdk_included=False, home=None, tz=
         else:
             reasons.pop(k, None)
     put('agent', {'claude': 'claude-code', 'codex': 'codex', 'antigravity': 'antigravity', 'gemini': 'gemini-cli',
-                  'kimi': 'kimi-code'}.get(provider, 'other'))
+                  'opencode': 'opencode', 'kimi': 'kimi-code'}.get(provider, 'other'))
     host = host_snapshot(home, provider) if home is not None else {}
     for k, v in host.items():
         put(k, v, 'not_supported')
@@ -2846,7 +2867,7 @@ def _map(keys, values):
 
 P = _enum(*PERCENT); C = _enum(*COUNT)
 SCHEMA = {k: C for k in FIELDS}
-SCHEMA.update(agent=_enum('claude-code', 'codex', 'antigravity', 'gemini-cli', *(('kimi-code',) if KIMI_UPLOAD else ()), 'other'), surfaces=_map(SURFACES, P),
+SCHEMA.update(agent=_enum('claude-code', 'codex', 'antigravity', 'gemini-cli', *(('opencode',) if OPENCODE_UPLOAD else ()), *(('kimi-code',) if KIMI_UPLOAD else ()), 'other'), surfaces=_map(SURFACES, P),
     harness_version=lambda v: isinstance(v, str) and bool(re.fullmatch(r'\d{1,4}\.\d{1,4}', v)),
     effort=_map(EFFORT, P), permission_modes=_map(MODES, P), stop_reasons=_map(STOPS, P),
     context_window=_enum(*CONTEXT), tokens_per_active_day=_object({k: _enum(*TOKEN) for k in TOKENS}),
@@ -2986,7 +3007,7 @@ def validate_setup(obj, computer=True, environment=True, delivery=True):
         if obj.get(key) != version:
             errors.append('setup.' + key + ': value not allowed')
     population = obj.get('population')
-    if not _object({'provider': _enum('claude', 'codex', 'antigravity', 'gemini', *(('kimi',) if KIMI_UPLOAD else ())), 'window_days': lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 3660,
+    if not _object({'provider': _enum(*WIRE_PROVIDERS), 'window_days': lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 3660,
                     'sdk_included': lambda v: isinstance(v, bool)})(population):
         errors.append('setup.population: value not allowed')
     for key, check in SCHEMA.items():

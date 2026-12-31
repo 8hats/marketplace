@@ -3,7 +3,10 @@ import datetime as dt
 import errno
 import json
 import os
+import shutil
 import sqlite3
+import tempfile
+from contextlib import closing, contextmanager, nullcontext
 import stat
 from pathlib import Path
 
@@ -45,22 +48,40 @@ def map_tool(name):
 
 def _is_sqlite_path(path):
     p = Path(path)
+    override = os.environ.get('OPENCODE_DB')
+    if override and override != ':memory:':
+        custom = Path(override)
+        if p == custom or (not custom.is_absolute() and p.name == custom.name):
+            return True
     return p.name == 'opencode.db' or p.suffix in ('.db', '.sqlite', '.sqlite3')
+
+
+def _data_locations(home, env):
+    for key in ('OPENCODE_DATA_DIR', 'OPENCODE_DATA'):
+        if env.get(key):
+            yield Path(env[key]), Path()
+    if env.get('XDG_DATA_HOME'):
+        yield Path(env['XDG_DATA_HOME']), Path('opencode')
+    yield Path(home or env.get('USERPROFILE') or env['HOME']), Path('.local/share/opencode')
+
+
+def _data_roots(home, env):
+    for base, relative in _data_locations(home, env):
+        yield base / relative
 
 
 def _candidate_roots(home, env=None):
     env = os.environ if env is None else env
     roots = []
     seen = set()
-    raw_list = []
-    if env.get('OPENCODE_DATA'):
-        raw_list.append(Path(env['OPENCODE_DATA']))
-    if env.get('XDG_DATA_HOME'):
-        raw_list.append(Path(env['XDG_DATA_HOME']) / 'opencode')
-    raw_list.append(Path(home) / '.local' / 'share' / 'opencode')
-    for candidate in raw_list:
+    for base, relative in _data_locations(home, env):
         try:
-            if candidate.is_symlink():
+            # Ancestors above the configured base may be links (macOS /var).
+            # Never follow one in the history tree itself.
+            if not base.is_absolute() or base.is_symlink():
+                continue
+            candidate = base.resolve() / relative
+            if candidate.resolve() != candidate:
                 continue
             st = candidate.lstat()
             if not stat.S_ISDIR(st.st_mode):
@@ -69,7 +90,7 @@ def _candidate_roots(home, env=None):
             if key not in seen:
                 seen.add(key)
                 roots.append(candidate)
-        except OSError:
+        except (OSError, RuntimeError):
             continue
     return roots
 
@@ -79,47 +100,96 @@ def _read_json_nofollow(path):
         return json.loads(fh.read().decode('utf-8'))
 
 
+def _columns(con, table):
+    return {row[1] for row in con.execute(f'PRAGMA table_info({table})')}
+
+
 def _sqlite_session_ids(con):
     tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    ordered = []
-    seen = set()
-    if 'session' in tables:
-        scols = {row[1] for row in con.execute('PRAGMA table_info(session)')}
-        if 'id' in scols:
-            order = 'time_created, id' if 'time_created' in scols else 'id'
-            for (sid,) in con.execute(f'SELECT id FROM session ORDER BY {order}').fetchall():
-                if isinstance(sid, str) and sid and sid not in seen:
-                    seen.add(sid)
-                    ordered.append(sid)
-    if 'message' in tables:
-        mcols = {row[1] for row in con.execute('PRAGMA table_info(message)')}
-        if 'session_id' in mcols:
-            order = 'MIN(time_created), session_id' if 'time_created' in mcols else 'session_id'
-            query = f'SELECT session_id FROM message WHERE session_id IS NOT NULL GROUP BY session_id ORDER BY {order}'
-            for (sid,) in con.execute(query).fetchall():
-                if isinstance(sid, str) and sid and sid not in seen:
-                    seen.add(sid)
-                    ordered.append(sid)
-    return ordered
+    ordered = {}
+    for sessions, messages in (('session_v2', 'session_message'), ('session', 'message')):
+        if sessions in tables:
+            cols = _columns(con, sessions)
+            if 'id' in cols:
+                order = 'time_created, id' if 'time_created' in cols else 'id'
+                for (sid,) in con.execute(f'SELECT id FROM {sessions} ORDER BY {order}'):
+                    if isinstance(sid, str) and sid:
+                        ordered[sid] = None
+        if messages in tables:
+            cols = _columns(con, messages)
+            if 'session_id' in cols:
+                order = 'MIN(time_created), session_id' if 'time_created' in cols else 'session_id'
+                query = f'SELECT session_id FROM {messages} GROUP BY session_id ORDER BY {order}'
+                for (sid,) in con.execute(query):
+                    if isinstance(sid, str) and sid:
+                        ordered[sid] = None
+    return list(ordered)
+
+
+def _db_state(path):
+    """Capture identity and change markers without following any sidecar links."""
+    state = {}
+    for suffix in ('', '-wal', '-shm'):
+        file = Path(f'{path}{suffix}')
+        try:
+            st = file.lstat()
+        except FileNotFoundError:
+            if not suffix:
+                raise
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise OSError(errno.ELOOP, 'Refusing symlink', str(file))
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, 'Not a regular file', str(file))
+        state[suffix] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return state
+
+
+@contextmanager
+def _open_db(path, health=None):
+    # Even mode=ro can update SQLite read marks in the live shared-memory
+    # index. Give SQLite a private index and the matching committed WAL.
+    path = Path(path)
+    for parent in path.parents:
+        if parent.is_symlink():
+            raise OSError(errno.ELOOP, 'Refusing symlink', str(parent))
+    for _ in range(3):
+        before = _db_state(path)
+        if len(before) == 1:
+            with closing(open_sqlite_readonly(path, health=health, check_sidecars=True)) as con:
+                yield con
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'opencode.db'
+            try:
+                for suffix in ('', '-wal'):
+                    if suffix in before:
+                        target = Path(f'{db}{suffix}')
+                        with _open_nofollow(Path(f'{path}{suffix}')) as src, target.open('xb') as dst:
+                            shutil.copyfileobj(src, dst)
+            except FileNotFoundError:
+                continue
+            if before != _db_state(path):
+                continue
+            with closing(open_sqlite_readonly(db, health=health, check_sidecars=True)) as con:
+                yield con
+            return
+    raise sqlite3.OperationalError('OpenCode database changed during snapshot')
 
 
 def list_sessions(path):
     """List distinct session IDs in an OpenCode SQLite database or legacy session JSON file."""
     p = Path(path)
     if _is_sqlite_path(p):
-        con = None
         try:
-            con = open_sqlite_readonly(p)
-            return _sqlite_session_ids(con)
+            with _open_db(p) as con:
+                return _sqlite_session_ids(con)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise
             return []
         except sqlite3.Error:
             return []
-        finally:
-            if con is not None:
-                con.close()
     try:
         doc = _read_json_nofollow(p)
     except OSError as exc:
@@ -154,7 +224,7 @@ def discover(home, errors=None):
 
     def record_file(path_obj, bucket):
         try:
-            if path_obj.is_symlink() or path_obj.parent.is_symlink():
+            if path_obj.is_symlink() or any(parent.is_symlink() for parent in path_obj.parents):
                 return False
             st = path_obj.lstat()
             if not stat.S_ISREG(st.st_mode):
@@ -169,12 +239,25 @@ def discover(home, errors=None):
                 errors.append(getattr(error, 'filename', None) or str(path_obj))
         return False
 
-    if env.get('OPENCODE_DB'):
-        record_file(Path(env['OPENCODE_DB']), db_files)
+    import history_sources as sources
+    pinned = sources.CURRENT.get() is not None
+    selected = sources.selected('opencode', errors) if pinned else []
+    override = None if pinned else env.get('OPENCODE_DB')
+    if override and override != ':memory:':
+        custom = Path(override)
+        if not custom.is_absolute():
+            custom = next(_data_roots(home, env)) / custom
+        record_file(Path(os.path.normpath(custom)), db_files)
 
-    roots = _candidate_roots(home, env)
+    roots = _candidate_roots(home, env) if not pinned else []
+    for path in selected:
+        if path.name == 'opencode.db':
+            record_file(path, db_files)
     for root in roots:
         record_file(root / 'opencode.db', db_files)
+        if env.get('OPENCODE_DISABLE_CHANNEL_DB') not in ('1', 'true'):
+            for channel in sorted(root.glob('opencode-?*.db')):
+                record_file(channel, db_files)
 
     db_session_ids = set()
     for db_path in db_files:
@@ -183,6 +266,8 @@ def discover(home, errors=None):
         except OSError:
             continue
 
+    if pinned:
+        roots = [path.parent.parent for path in selected if path.name == 'session']
     for root in roots:
         storage_root = root / 'storage'
         sess_root = storage_root / 'session'
@@ -193,12 +278,12 @@ def discover(home, errors=None):
                 continue
             with os.scandir(sess_root) as top_entries:
                 for entry in sorted(top_entries, key=lambda e: e.name):
-                    if entry.name.startswith('.') or entry.is_symlink():
+                    if entry.name.startswith('.') or entry.is_symlink() or sources.excluded(entry.path):
                         continue
                     try:
                         if entry.is_file(follow_symlinks=False) and entry.name.endswith('.json'):
                             p_obj = Path(entry.path)
-                            if _legacy_session_id(p_obj) not in db_session_ids:
+                            if not sources.excluded(p_obj) and _legacy_session_id(p_obj) not in db_session_ids:
                                 record_file(p_obj, legacy_files)
                         elif entry.is_dir(follow_symlinks=False):
                             with os.scandir(entry.path) as sub_entries:
@@ -207,7 +292,7 @@ def discover(home, errors=None):
                                         continue
                                     if sub.is_file(follow_symlinks=False) and sub.name.endswith('.json'):
                                         p_obj = Path(sub.path)
-                                        if _legacy_session_id(p_obj) not in db_session_ids:
+                                        if not sources.excluded(p_obj) and _legacy_session_id(p_obj) not in db_session_ids:
                                             record_file(p_obj, legacy_files)
                     except OSError as error:
                         if errors is not None and not isinstance(error, FileNotFoundError):
@@ -216,6 +301,20 @@ def discover(home, errors=None):
             if errors is not None and not isinstance(error, FileNotFoundError):
                 errors.append(getattr(error, 'filename', None) or str(sess_root))
     return db_files + legacy_files
+
+
+def session_entries(files, errors):
+    """Keep one private snapshot open while the scanner creates a counter for each session."""
+    for path in files:
+        if not _is_sqlite_path(path):
+            yield path, None, None
+            continue
+        try:
+            with _open_db(path) as con:
+                for sid in _sqlite_session_ids(con):
+                    yield path, sid, con
+        except (OSError, sqlite3.Error):
+            errors.append(path)
 
 
 def native_ids(path, *, session_id=None):
@@ -353,128 +452,213 @@ def _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_
     return ev
 
 
-def _read_sqlite(path, lo, hi, setup_counter, health, au_log, event_window, session_id):
+def _payload(raw, health):
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            return obj
+    except (TypeError, ValueError):
+        pass
+    health.partial = True
+    return {}
+
+
+def _read_v2(con, tables, sid, health):
+    cols = _columns(con, 'session_message')
+    if not {'id', 'session_id', 'type', 'data'} <= cols:
+        raise sqlite3.DatabaseError('Incomplete OpenCode session_message schema')
+    created = 'time_created' if 'time_created' in cols else 'NULL'
+    order = 'time_created, id' if 'time_created' in cols else 'id'
+    if 'seq' in cols:
+        order = 'seq, id'
+    query = (f'SELECT id, type, {created}, data FROM session_message '
+             f'WHERE session_id = ? ORDER BY {order}')
+    messages = []
+    inline = {}
+    for mid, role, stamp, raw in con.execute(query, (sid,)):
+        if role not in ('user', 'assistant'):
+            continue
+        data = _payload(raw, health)
+        if not isinstance(mid, str) or not mid:
+            health.partial = True
+            continue
+        times = data.get('time')
+        created_at = times.get('created') if isinstance(times, dict) else None
+        messages.append({
+            'id': mid, 'role': role, 'timestamp': created_at or stamp,
+            # Failed steps still feed one norm.reply. Error bodies and tool
+            # results are not assistant text, even when there is no usage.
+            'text': data.get('text', '') if role == 'user' else '',
+            'model': _extract_model(data),
+            'tokens': data.get('tokens'),
+        })
+        if role == 'assistant':
+            content = data.get('content')
+            inline[mid] = content if isinstance(content, list) else []
+
+    parts = {mid: [] for mid in inline}
+    if inline and 'session_part' in tables:
+        cols = _columns(con, 'session_part')
+        if not {'message_id', 'data'} <= cols:
+            raise sqlite3.DatabaseError('Incomplete OpenCode session_part schema')
+        kind = 'type' if 'type' in cols else 'NULL'
+        call = 'call_id' if 'call_id' in cols else 'NULL'
+        order = 'time_created, rowid' if 'time_created' in cols else 'rowid'
+        if 'ordinal' in cols:
+            order = 'ordinal'
+        query = f'SELECT message_id, {kind}, {call}, data FROM session_part'
+        params = ()
+        if 'session_id' in cols:
+            query += ' WHERE session_id = ?'
+            params = (sid,)
+        for mid, ptype, call_id, raw in con.execute(query + f' ORDER BY message_id, {order}', params):
+            if mid not in parts:
+                continue
+            part = _payload(raw, health)
+            if ptype is not None:
+                part['type'] = ptype
+            if call_id:
+                part.setdefault('id', call_id)
+            if part.get('type') in ('text', 'tool'):
+                parts[mid].append(part)
+    for mid, content in inline.items():
+        parts[mid].extend(item for item in content
+                          if isinstance(item, dict) and item.get('type') in ('text', 'tool'))
+    return messages, parts
+
+
+def _read_v1(con, tables, target_sid, health):
+    if 'message' not in tables:
+        raise sqlite3.DatabaseError('Incomplete OpenCode message schema')
+    msg_cols = {row[1] for row in con.execute('PRAGMA table_info(message)')}
+    if 'id' not in msg_cols:
+        raise sqlite3.DatabaseError('Incomplete OpenCode message schema')
+
+    has_data = 'data' in msg_cols
+    has_sid = 'session_id' in msg_cols
+    has_tc = 'time_created' in msg_cols
+    select_cols = ['id']
+    if has_sid:
+        select_cols.append('session_id')
+    if has_tc:
+        select_cols.append('time_created')
+    if has_data:
+        select_cols.append('data')
+    for extra_col in ('role', 'content', 'text', 'model', 'model_id', 'tokens'):
+        if extra_col in msg_cols and extra_col not in select_cols:
+            select_cols.append(extra_col)
+
+    query = f"SELECT {', '.join(select_cols)} FROM message"
+    params = ()
+    if target_sid and has_sid:
+        query += ' WHERE session_id = ?'
+        params = (target_sid,)
+    order_col = 'time_created, id' if has_tc else 'id'
+    query += f' ORDER BY {order_col}'
+
+    rows = con.execute(query, params).fetchall()
+    messages = []
+    root_sid = target_sid
+    msg_ids = set()
+    for row in rows:
+        rec_map = dict(zip(select_cols, row))
+        data = {}
+        if has_data and isinstance(rec_map.get('data'), str):
+            try:
+                parsed = json.loads(rec_map['data'])
+                if isinstance(parsed, dict):
+                    data = parsed
+            except ValueError:
+                health.partial = True
+        sid = rec_map.get('session_id') or data.get('sessionID')
+        if target_sid is not None and isinstance(sid, str) and sid and sid != target_sid:
+            continue
+        if root_sid is None and isinstance(sid, str) and sid:
+            root_sid = sid
+        time_obj = data.get('time') if isinstance(data.get('time'), dict) else {}
+        raw_ts = time_obj.get('created') or rec_map.get('time_created') or data.get('timestamp')
+        tokens_val = data.get('tokens')
+        if tokens_val is None and isinstance(rec_map.get('tokens'), str):
+            try:
+                tokens_val = json.loads(rec_map['tokens'])
+            except ValueError:
+                tokens_val = None
+        mid_str = str(rec_map['id'])
+        msg_ids.add(mid_str)
+        messages.append({
+            'id': mid_str,
+            'session_id': sid,
+            'role': data.get('role') or rec_map.get('role'),
+            'timestamp': raw_ts,
+            'model': _extract_model(data) or rec_map.get('model') or rec_map.get('model_id'),
+            'tokens': tokens_val,
+            'text': data.get('text') or rec_map.get('content') or rec_map.get('text') or '',
+        })
+
+    parts_by_msg = {}
+    if 'part' in tables:
+        part_cols = {row[1] for row in con.execute('PRAGMA table_info(part)')}
+        if 'message_id' in part_cols:
+            p_select = ['id', 'message_id']
+            if 'time_created' in part_cols:
+                p_select.append('time_created')
+            if 'data' in part_cols:
+                p_select.append('data')
+            for extra_col in ('type', 'text', 'tool', 'state'):
+                if extra_col in part_cols and extra_col not in p_select:
+                    p_select.append(extra_col)
+            p_query = f"SELECT {', '.join(p_select)} FROM part"
+            p_params = ()
+            if target_sid and 'session_id' in part_cols:
+                p_query += ' WHERE session_id = ?'
+                p_params = (target_sid,)
+            p_order = 'time_created, id' if 'time_created' in part_cols else 'id'
+            p_query += f' ORDER BY {p_order}'
+            for prow in con.execute(p_query, p_params).fetchall():
+                pmap = dict(zip(p_select, prow))
+                pmid = str(pmap['message_id'])
+                if pmid not in msg_ids:
+                    continue
+                pdata = {}
+                if 'data' in pmap and isinstance(pmap.get('data'), str):
+                    try:
+                        parsed = json.loads(pmap['data'])
+                        if isinstance(parsed, dict):
+                            pdata = parsed
+                    except ValueError:
+                        health.partial = True
+                        continue
+                else:
+                    pdata = dict(pmap)
+                parts_by_msg.setdefault(pmid, []).append(pdata)
+    return messages, parts_by_msg, root_sid
+
+
+def _read_sqlite(path, lo, hi, setup_counter, health, au_log, event_window, session_id, *, connection=None):
     if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
         raise ValueError('OpenCode session_id must be a non-empty string when provided')
-    con = None
     try:
-        con = open_sqlite_readonly(path, health=health)
-        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if 'message' not in tables:
-            health.partial = True
-            return NormalizedSessionStream('opencode-tui', False, [])
-        msg_cols = {row[1] for row in con.execute('PRAGMA table_info(message)')}
-        if 'id' not in msg_cols:
-            health.partial = True
-            return NormalizedSessionStream('opencode-tui', False, [])
+        with (nullcontext(connection) if connection is not None else _open_db(path, health)) as con:
+            tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            target_sid = session_id.strip() if isinstance(session_id, str) else None
+            if target_sid is None:
+                sessions = _sqlite_session_ids(con)
+                if len(sessions) > 1:
+                    raise ValueError(
+                        f'Multiple sessions ({len(sessions)}) in {Path(path).name}; '
+                        'pass session_id=... or use list_sessions()/read_sessions()'
+                    )
+                target_sid = sessions[0] if sessions else None
 
-        target_sid = session_id.strip() if isinstance(session_id, str) else None
-        if target_sid is None:
-            sessions = _sqlite_session_ids(con)
-            if len(sessions) > 1:
-                raise ValueError(
-                    f'Multiple sessions ({len(sessions)}) in {Path(path).name}; '
-                    'pass session_id=... or use list_sessions()/read_sessions()'
-                )
-            target_sid = sessions[0] if sessions else None
-
-        has_data = 'data' in msg_cols
-        has_sid = 'session_id' in msg_cols
-        has_tc = 'time_created' in msg_cols
-        select_cols = ['id']
-        if has_sid:
-            select_cols.append('session_id')
-        if has_tc:
-            select_cols.append('time_created')
-        if has_data:
-            select_cols.append('data')
-        for extra_col in ('role', 'content', 'text', 'model', 'model_id', 'tokens'):
-            if extra_col in msg_cols and extra_col not in select_cols:
-                select_cols.append(extra_col)
-
-        query = f"SELECT {', '.join(select_cols)} FROM message"
-        params = ()
-        if target_sid and has_sid:
-            query += ' WHERE session_id = ?'
-            params = (target_sid,)
-        order_col = 'time_created, id' if has_tc else 'id'
-        query += f' ORDER BY {order_col}'
-
-        rows = con.execute(query, params).fetchall()
-        messages = []
-        root_sid = target_sid
-        msg_ids = set()
-        for row in rows:
-            rec_map = dict(zip(select_cols, row))
-            data = {}
-            if has_data and isinstance(rec_map.get('data'), str):
-                try:
-                    parsed = json.loads(rec_map['data'])
-                    if isinstance(parsed, dict):
-                        data = parsed
-                except ValueError:
-                    health.partial = True
-            sid = rec_map.get('session_id') or data.get('sessionID')
-            if target_sid is not None and isinstance(sid, str) and sid and sid != target_sid:
-                continue
-            if root_sid is None and isinstance(sid, str) and sid:
-                root_sid = sid
-            time_obj = data.get('time') if isinstance(data.get('time'), dict) else {}
-            raw_ts = time_obj.get('created') or rec_map.get('time_created') or data.get('timestamp')
-            tokens_val = data.get('tokens')
-            if tokens_val is None and isinstance(rec_map.get('tokens'), str):
-                try:
-                    tokens_val = json.loads(rec_map['tokens'])
-                except ValueError:
-                    tokens_val = None
-            mid_str = str(rec_map['id'])
-            msg_ids.add(mid_str)
-            messages.append({
-                'id': mid_str,
-                'session_id': sid,
-                'role': data.get('role') or rec_map.get('role'),
-                'timestamp': raw_ts,
-                'model': _extract_model(data) or rec_map.get('model') or rec_map.get('model_id'),
-                'tokens': tokens_val,
-                'text': data.get('text') or rec_map.get('content') or rec_map.get('text') or '',
-            })
-
-        parts_by_msg = {}
-        if 'part' in tables:
-            part_cols = {row[1] for row in con.execute('PRAGMA table_info(part)')}
-            if 'message_id' in part_cols:
-                p_select = ['id', 'message_id']
-                if 'time_created' in part_cols:
-                    p_select.append('time_created')
-                if 'data' in part_cols:
-                    p_select.append('data')
-                for extra_col in ('type', 'text', 'tool', 'state'):
-                    if extra_col in part_cols and extra_col not in p_select:
-                        p_select.append(extra_col)
-                p_query = f"SELECT {', '.join(p_select)} FROM part"
-                p_params = ()
-                if target_sid and 'session_id' in part_cols:
-                    p_query += ' WHERE session_id = ?'
-                    p_params = (target_sid,)
-                p_order = 'time_created, id' if 'time_created' in part_cols else 'id'
-                p_query += f' ORDER BY {p_order}'
-                for prow in con.execute(p_query, p_params).fetchall():
-                    pmap = dict(zip(p_select, prow))
-                    pmid = str(pmap['message_id'])
-                    if pmid not in msg_ids:
-                        continue
-                    pdata = {}
-                    if 'data' in pmap and isinstance(pmap.get('data'), str):
-                        try:
-                            parsed = json.loads(pmap['data'])
-                            if isinstance(parsed, dict):
-                                pdata = parsed
-                        except ValueError:
-                            health.partial = True
-                            continue
-                    else:
-                        pdata = dict(pmap)
-                    parts_by_msg.setdefault(pmid, []).append(pdata)
+            if 'session_message' in tables and (
+                'message' not in tables or con.execute(
+                    'SELECT 1 FROM session_message WHERE session_id = ? LIMIT 1', (target_sid,)
+                ).fetchone()
+            ):
+                root_sid = target_sid
+                messages, parts_by_msg = _read_v2(con, tables, target_sid, health)
+            else:
+                messages, parts_by_msg, root_sid = _read_v1(con, tables, target_sid, health)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise
@@ -483,9 +667,6 @@ def _read_sqlite(path, lo, hi, setup_counter, health, au_log, event_window, sess
     except sqlite3.Error:
         health.partial = True
         return NormalizedSessionStream('opencode-tui', False, [])
-    finally:
-        if con is not None:
-            con.close()
 
     if setup_counter is not None and root_sid:
         setup_counter.root_id = root_sid
@@ -622,6 +803,20 @@ def _read_legacy_json(path, lo, hi, setup_counter, health, au_log, event_window)
 
 def read_sessions(path, lo, hi, *, setup_counter_factory=None, health=None, event_window=None, **kwargs):
     """Yield (session_id, NormalizedSessionStream) for each session in an OpenCode store."""
+    if _is_sqlite_path(path):
+        # One snapshot for the entire enumeration, even with multiple sessions.
+        health = health or kwargs.get('au_log') or _ReadHealth()
+        try:
+            with _open_db(path, health) as con:
+                for sid in _sqlite_session_ids(con):
+                    counter = setup_counter_factory(sid) if setup_counter_factory is not None else None
+                    yield sid, _read_sqlite(path, lo, hi, counter, health, kwargs.get('au_log'),
+                                            event_window, sid, connection=con)
+        except (OSError, sqlite3.Error) as exc:
+            if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
+                raise
+            health.partial = True
+        return
     for sid in list_sessions(path):
         counter = setup_counter_factory(sid) if setup_counter_factory is not None else None
         yield sid, read_file(
@@ -636,5 +831,6 @@ def read_file(path, lo, hi, setup_counter=None, health=None, *, au_log=None, eve
     health = health or au_log or _ReadHealth()
     p = Path(path)
     if _is_sqlite_path(p):
-        return _read_sqlite(p, lo, hi, setup_counter, health, au_log, event_window, session_id)
+        return _read_sqlite(p, lo, hi, setup_counter, health, au_log, event_window, session_id,
+                            connection=kwargs.get('connection'))
     return _read_legacy_json(p, lo, hi, setup_counter, health, au_log, event_window)

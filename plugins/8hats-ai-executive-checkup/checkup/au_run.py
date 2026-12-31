@@ -211,7 +211,7 @@ def provider_profiles(sessions, window, primary, sdk, home, tz, *, bounded=False
     import diagnose as diagnostic
     import setup_profile as setup
     result = {}
-    for provider in ('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'other'):
+    for provider in ('claude', 'codex', 'antigravity', 'gemini', 'kimi', 'opencode', 'other'):
         selected = [s for s in sessions if s['provider'] == provider]
         if not selected and provider != primary:
             continue

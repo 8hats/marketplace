@@ -9,6 +9,7 @@ import re
 from au_metrics import (GUARD_AT, GUARD_CAP, METRICS, REASONS, SIGN_METRICS, Metric, bands,
                         guard_state, histories)
 from au_signs import SIGN_NAMES, SIGNS
+from setup_profile import WIRE_PROVIDERS, wire_profile
 
 # The sole wire field registry. The implementation below uses stable internal names.
 FIELDS = {name: name for name in (
@@ -56,6 +57,8 @@ def payload(pkg, *, include_ratings=False):
             signs[key]['rating'] = _rating(local, sign)
     coverage = {'partly_covered': 0, **method['talks_coverage']}
     run = _wire_run(local['run'])
+    if run.get('provider') == 'opencode':
+        run['provider'] = wire_profile(pkg)['population']['provider']
     # Share-3 uses an exclusive end date and reserves incomplete for missing labels.
     run['end_date'] = (date.fromisoformat(run['start_date']) + timedelta(days=run['days'])).isoformat()
     if run['quality'] == 'incomplete' and run['items'] == run['labelled']:
@@ -147,7 +150,7 @@ def _validate(obj):
         _require(count(run[k]), 'run.' + k)
     days = (_date(run['end_date']) - _date(run['start_date'])).days
     _require(days == run['days'] > 0 and run['active_days'] <= days + 1 and run['labelled'] <= run['items']
-             and run['tasks'] <= run['items'] and run['provider'] in ('claude', 'codex', 'antigravity', 'gemini', 'kimi') and type(run['sdk_included']) is bool
+             and run['tasks'] <= run['items'] and run['provider'] in WIRE_PROVIDERS and type(run['sdk_included']) is bool
              and run['window_mode'] in ('default', 'fallback', 'custom')
              and (run['window_mode'] == 'custom' or (days <= 60 if run['window_mode'] == 'default' else days == 30))
              and run['quality'] in ('ok', 'provisional', 'incomplete')
@@ -259,12 +262,11 @@ LOCAL_FIELDS = frozenset((
 ).split())
 
 
-WIRE_PROVIDERS = ('claude', 'codex', 'antigravity', 'gemini', 'kimi')
-
-
 def local_projection(pkg):
     # Keep the embedded legacy projection closed. Share-4 telemetry has its own top-level schemas.
     result = {key: pkg[key] for key in LOCAL_FIELDS if key in pkg}
+    if 'setup' in result:
+        result['setup'] = wire_profile(pkg)
     # The pinned Share-4 v3.1 `logs` enum is claude-code|codex and the Cabinet's Kimi view (checkup-kimi-1) does not
     # rewrite it: any other primary history (kimi-code, antigravity, gemini-cli) stays local; run.provider carries it.
     if result.get('logs') not in (None, 'claude-code', 'codex'):
@@ -283,6 +285,8 @@ def local_projection(pkg):
         result['au_signs'] = {k: v for k, v in signs.items() if k != 'full_window_tasks'}
         if 'run' in signs:
             run = _wire_run(signs['run'])
+            if run.get('provider') == 'opencode':
+                run['provider'] = result['setup']['population']['provider']
             if run.get('quality') in ('provisional', 'incomplete'):
                 run['quality'] = 'partial'
             result['au_signs']['run'] = run
@@ -484,7 +488,7 @@ def screen(payload):
 REPORT_COPY_REV = 'au_ateam_report_1'
 
 _SCOPE_PROVIDERS = ('claude', 'codex')
-_ALL_PROVIDERS = ('claude', 'codex', 'antigravity', 'gemini', 'kimi')
+_ALL_PROVIDERS = WIRE_PROVIDERS
 _HISTORY_STATUSES = ('read', 'partial', 'unreadable', 'not_selected', 'empty')
 _WINDOW_MODES = ('default', 'custom')
 _AUTHOR_POLICIES = ('exclude_labelled_non_person', 'unfiltered')
@@ -1117,7 +1121,7 @@ def extended_problems(obj, legacy_problems):
     else:
         readings = local.get('addon_counts')
         if (local['names_withheld'] is not True or not isinstance(local['providers'], dict)
-                or not local['providers'].keys() <= {'claude', 'codex', 'antigravity', 'gemini', 'kimi'}
+                or not local['providers'].keys() <= set(WIRE_PROVIDERS)
                 or not isinstance(readings, dict) or readings.keys() != local['providers'].keys()
                 or any(not isinstance(row, dict) or row.keys() != set(_ADDON_GROUPS)
                        or any(v is not None and not count(v) for v in row.values())
@@ -1264,7 +1268,7 @@ def preview_summary(obj, lang='en'):
     unavailable = 'not available'
     lines += ['', SHARE4_WITHHELD['en']]
     for provider, readings in sorted((local.get('addon_counts') or {}).items()):
-        lines.append({'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'kimi': 'Kimi Code'}[provider])
+        lines.append({'claude': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'gemini': 'Gemini CLI', 'opencode': 'OpenCode', 'kimi': 'Kimi Code'}[provider])
         for label, group in zip(labels, _ADDON_GROUPS):
             value = readings[group]
             lines.append(f"  {label}: {unavailable if value is None else value}")
@@ -1387,7 +1391,7 @@ SHARE4_SUMMARY = {'en': ('The file for 8Hats contains a summary of how you use A
 SHARE4_CONSENT = {'en': ('The file includes results for five ways of working, activity counts and dates, your time zone, working durations, the share of work at night, usage and estimated cost, as precise figures and as ranges, and details about your AI agent setup (OS, shell, setup model families, the exact labeller model ID (or "other"), and counts of skills, MCP servers and plugins). It includes permission and sandbox settings, hooks, and readings on whether standing instructions reach your AI agents.', 'It also includes how the readings were made and checked, work and handoff patterns, time-saving estimates, and the measure you chose to track, if any.', 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.', 'No computer name, user name, file paths or serial numbers are included.', 'The check removes values that look like keys, tokens or passwords, or hides them with [REDACTED]. It also hides email addresses and full file paths.', 'Only authorized 8Hats staff can see the full contents. In your 8Hats account, you see only a short line (AI agent and OS) and your report. On the Reports page of your 8Hats account, you can delete Checkups one by one or all at once.')}
 SHARE4_CATEGORIES = {'en': '- Your AI use and results\n- Aggregate activity counts over the 14 days: for each request, how many minutes the AI agent worked and how many tool calls it tried, plus overlapping sessions and a first-week/second-week split. No content, dates, names or file paths. The file can also include 14-day AI agent and chat peaks, active minutes including linked workers, SDK and automation counts, AI-reported business jobs and review coverage. Review the file and approve it separately before upload.\n- Results of a short practice exercise the assistant ran: which of 4 answers were correct, and how many seconds it took.\n- Your setup\n- A few basic facts about this computer\n- Counts of add-ons\n\nEverything in the file:'}
 SHARE4_OPEN = {'en': 'Open the file before deciding. If it changes, you need a fresh preview and must say yes again.'}
-SHARE4_BENEFIT = {'en': 'Uploading saves your checked results file to your 8Hats account → Reports so you can see the available result and track changes across runs. Benchmark participation and visibility are separate explicit choices in your 8Hats account — uploading does not opt you in or assign a public rank. If you say no, you keep this report on your computer.'}
+SHARE4_BENEFIT = {'en': 'Uploading saves your checked results file to your 8Hats account → Reports so you can see the available result and track changes across runs. Uploading does not opt you in. On a free account, opening the Detailed Report requires joining the 8Hats AI Executive Benchmark publicly or anonymously, sharing only aggregate metrics, never your chats. On a paid plan, you can keep your results private and still open the Detailed Report. If you say no, you keep this report on your computer.'}
 SHARE4_WITHHELD = {'en': 'Add-ons (counts only, no names)'}
 SHARE4_BINDING = 'We keep a few basic facts about this computer and your AI assistant — the operating system and its version, the chip type, which assistant you use and its version. To recognise this computer in your account, the Checkup sends a one-way code made from this computer’s system ID and your account; the ID itself never leaves the computer.'
 SHARE4_BINDING_NOTE = 'No computer name, user name, file paths or serial numbers are included.'

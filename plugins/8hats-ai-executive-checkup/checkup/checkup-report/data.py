@@ -2,7 +2,7 @@
 import json, re
 from driver import driver, is_count, per_day
 
-HARNESSES = ['Claude Code', 'Codex', 'Antigravity', 'Gemini CLI', 'Kimi Code']
+HARNESSES = ['Claude Code', 'Codex', 'Antigravity', 'Gemini CLI', 'Kimi Code', 'OpenCode']
 MAKERS = ['Anthropic', 'OpenAI', 'Google', 'Moonshot AI']
 REASONS = {'no_activity', 'partial_history', 'no_business_work', 'counts_disagree', 'not_read'}
 PROVIDERS = ['OpenAI', 'Anthropic', 'Google', 'Unidentified']

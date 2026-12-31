@@ -32,7 +32,7 @@ DATES = 14
 FOUNDER = {'name': '8Hats Lab founder', 'role': 'founder of 8Hats Lab', 'power': 19, 'usage': '36.4', 'usage_unit': 'AI agent-hours',
            'usage_minutes_per_day': '2184.0', 'output': 143, 'read': 1320, 'eligible': 3738}
 HARNESS_ORDER = (('claude', 'Claude Code'), ('codex', 'Codex'), ('antigravity', 'Antigravity'), ('gemini', 'Gemini CLI'),
-                 ('kimi', 'Kimi Code'))
+                 ('opencode', 'OpenCode'), ('kimi', 'Kimi Code'))
 HARNESS_NAMES = dict(HARNESS_ORDER)
 PROVIDERS = ('Anthropic', 'OpenAI', 'Google', 'Moonshot AI')
 MAKER = (('claude-', 'Anthropic'), ('gpt-', 'OpenAI'), ('gemini-', 'Google'), ('kimi-', 'Moonshot AI'),
@@ -259,9 +259,9 @@ def scan(pkg):
     if not pkg.get('scan_reasons'):
         return None
     if (pkg.get('counts') or {}).get('sessions') == 0:
-        return {'kind': 'setup_only', 'text': 'No AI history was found on this computer for this Checkup, so there is '
-                'nothing to measure yet. Run the Checkup again after you have used Claude Code, Codex, Antigravity, '
-                'Gemini CLI or Kimi Code.'}
+        return {'kind': 'setup_only', 'text': 'No eligible AI history was found across supported tools, including OpenCode. '
+                'Today’s chats are not counted until tomorrow. Connect this computer at https://app.8hats.ai/connect '
+                'and install 8Hats Base. You can run Checkup again after at least one full day of AI work.'}
     return {'kind': 'incomplete', 'text': 'Part of the history could not be read. Readings that depend on it say Not '
             'measured. Check log access and timestamps, then run a fresh scan.'}
 
@@ -504,7 +504,7 @@ def kit_input(pkg, *, example=False):
 # Fields marked «proposed» were asked of the kit (detailed link, driver gate) and may be renamed.
 SHORT_FORMAT = 'checkup-short-input-v1'
 REASONS = ('no_activity', 'partial_history', 'no_business_work', 'counts_disagree', 'not_read')
-SHORT_HARNESSES = ('Claude Code', 'Codex', 'Antigravity', 'Gemini CLI', 'Kimi Code', 'Unknown')
+SHORT_HARNESSES = ('Claude Code', 'Codex', 'Antigravity', 'Gemini CLI', 'Kimi Code', 'OpenCode', 'Unknown')
 SHORT_PROVIDERS = ('Anthropic', 'OpenAI', 'Google', 'Moonshot AI', 'Unknown')
 
 
@@ -790,13 +790,14 @@ def local_request(pkg, example):
     copied = f'Prompt copied. Paste it into the same {tool} chat where you ran Checkup.'
     return (f'<div class="detail-request" id="detail-prompt">'
             f'<h3>Send this prompt to {tool}</h3>'
-            f'<p class="detail-hint">Copy this prompt and paste it into the same {tool} chat where you ran Checkup.</p>'
+            f'<p class="detail-hint">Copy this prompt and paste it into the same {tool} chat on the computer or server where you ran Checkup. '
+            'For manual upload, you need the diagnostic-share.json file from that same machine.</p>'
             f'<textarea id="detail-phrase" class="field" aria-label="Prompt for {tool}" readonly rows="7">'
             f'{escape(request)}</textarea>'
             '<noscript><p class="nt">Select the prompt and use Copy on your device.</p></noscript>'
             '<div class="tr">'
             f'<button id="copy-detail-again" class="btn" type="button" hidden data-copied="{copied}">'
-            f'{v2.COPY_ICON}Get detailed report</button>'
+            f'{v2.COPY_ICON}Copy prompt</button>'
             f'<a class="manual-upload" href="{escape(report.DETAILS_URL)}" target="_blank" rel="noopener">'
             'Manual upload in Reports</a></div>'
             '<p class="nt" id="detail-copy-status" role="status"></p></div>')

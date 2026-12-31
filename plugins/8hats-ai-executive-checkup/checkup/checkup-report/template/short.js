@@ -7,7 +7,7 @@ const old=t=>{const a=document.createElement('textarea');a.value=t;a.setAttribut
 const copy=async t=>{if(window.isSecureContext&&navigator.clipboard?.writeText){try{await navigator.clipboard.writeText(t);return true}catch{}}return old(t)};
 $('[data-copy]').forEach(b=>{b.hidden=false;const was=b.textContent;b.onclick=async()=>{const src=id(b.dataset.copy),ok=await copy(src.textContent.trim());
  if(!ok){const r=document.createRange();r.selectNodeContents(src);getSelection().removeAllRanges();getSelection().addRange(r)}
- b.textContent=ok?'Copied':'Text selected. Press Cmd+C / Ctrl+C';b.focus();setTimeout(()=>b.textContent=was,2500)}});
+ b.textContent=ok?'Copied':'Text selected. Use Copy on your device.';b.focus();setTimeout(()=>b.textContent=was,2500)}});
 // The main action: show the upload instruction, then copy it within the same click. Without scripts it is already on the page.
 const box=id('detail-prompt');
 // A box inside a collapsed row is already out of the way.

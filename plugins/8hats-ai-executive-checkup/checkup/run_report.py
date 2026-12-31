@@ -45,7 +45,7 @@ KINDS = ('full', 'setup_only', 'problem_report', 'no_consent', 'cannot_run')
 CALIBRATION = ('verified', 'unverified', 'none')
 HARNESS_STATUS = ('read', 'partial', 'unreadable', 'found_not_read', 'not_found', 'not_selected', 'skipped')
 LAUNCHERS = ('paseo', 'terminal', 'ide', 'sdk', 'unknown')
-NATIVE = ('claude', 'codex', 'antigravity', 'gemini', 'kimi')
+from setup_profile import WIRE_PROVIDERS as NATIVE
 # debug-summary-1 file and record codes (Cabinet debug-summary.ts) + the run-report-1 codes
 REASON_CODES = frozenset((
     'file_older_than_window file_read_error file_missing file_subagent file_duplicate file_no_events_in_window '
@@ -339,6 +339,9 @@ def block(rr, identity=None):
     harnesses, model_cut = [], 0
     clean = []
     for row in rr.get('harnesses') or ():
+        # Older local accumulators may contain a reader Cabinet cannot yet accept.
+        if isinstance(row, dict) and row.get('name') == 'opencode' and 'opencode' not in NATIVE:
+            continue
         name = screen_name(row.get('name'), identity) if isinstance(row, dict) else None
         if name is None:
             names += 1
