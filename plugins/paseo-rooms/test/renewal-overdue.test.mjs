@@ -7,7 +7,7 @@ import { LocalFaults } from '../server/faults.mjs';
 import { Health } from '../server/health.mjs';
 import { LIMITS } from '../server/incident-state.mjs';
 import { checkRecord, readIncidents } from '../server/incidents.mjs';
-import { incidents, runRooms, SERVER_ID, start, withPaseo } from '../test-support/plugin.mjs';
+import { incidents, readHealth, runRooms, SERVER_ID, start, withPaseo } from '../test-support/plugin.mjs';
 import { changeRecord, readRecord, scratch, until } from '../test-support/storage.mjs';
 
 const a = 'agent-a', CODE = 'local.renewal_overdue', MINUTE = 60000, HOUR = 60, DAY = 24 * HOUR, T = Date.parse('2026-12-17T08:00:00Z');
@@ -128,6 +128,24 @@ test('rooms status and the page say when the connection ends and what to do, unt
   assert.doesNotMatch(await status(), /renewed|It ends/, 'at once, before the next tick');
   assert.doesNotMatch((await page()).text ?? '', /renewed/);
   await until(() => codes(records()[0]).length === 0, 'the cause that has ended', 5000);
+});
+
+test('one failed renewal of the real connector, followed by a good one, leaves no record', async t => {
+  const { noPoll } = LIMITS, { tickSeconds } = Health;
+  LIMITS.noPoll = 1500; Health.tickSeconds = 1;
+  t.after(() => { LIMITS.noPoll = noPoll; Health.tickSeconds = tickSeconds; });
+  const context = await withPaseo(t), { root, room, ids } = context;
+  await context.plugin.cleanup();
+  changeRecord(root, a, ids[a], { expires_at: new Date(Date.now() + 23.5 * HOUR * MINUTE).toISOString() });
+  const { credential } = readRecord(root, a, ids[a]);
+  let tries = 0;
+  room.onRenewal = renew => { if (tries++ === 0) throw new TypeError('fetch failed'); return renew(); };
+  start(t, root, room);
+  await until(() => readRecord(root, a, ids[a]).credential !== credential, 'the second try', 15000);
+  assert.equal(tries, 2);
+  const from = Date.now(), tickAt = () => Date.parse(readHealth(root).last_tick);
+  await until(() => tickAt() - from > 2 * LIMITS.noPoll, 'ticks after the renewal', 15000);
+  assert.deepEqual(readIncidents(incidents(root)).instances.flatMap(item => item.records).filter(record => record.target === a), []);
 });
 
 test('the last minute of a connection reads as a time', async t => {

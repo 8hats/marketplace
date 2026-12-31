@@ -73,6 +73,12 @@ const connectionIdPattern = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export function checkAgentId(agentId) {
   if (typeof agentId !== 'string' || !agentIdPattern.test(agentId)) throw failure('invalid_agent_id', 'This is not a Paseo agent id. "paseo ls" shows the ids.');
 }
+/** The ids that the owner's own service gives a connection. They are for the owner only: never for the model, the room, a log or the page. */
+const ownerIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+/** Whether these are both ids. One alone says nothing. */
+export const areOwnerIds = (...ids) => ids.length === 2 && ids.every(id => typeof id === 'string' && ownerIdPattern.test(id));
+/** The two ids of a connection as fields to copy, or no field. */
+export const ownerIdsOf = ({ client_id, server_id }) => (client_id === undefined ? {} : { client_id, server_id });
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const invalid = where => failure('invalid_bindings', `bindings.json is not valid at ${where}. The file was left unchanged.`);
 
@@ -85,6 +91,7 @@ function checkConnection(connection, where) {
     const value = key === 'announced_seq' ? connection[key] : connection[key] ?? 0;
     if (!Number.isSafeInteger(value) || value < 0) throw invalid(`${where}.${key}`);
   }
+  if ((connection.client_id !== undefined || connection.server_id !== undefined) && !areOwnerIds(connection.client_id, connection.server_id)) throw invalid(`${where}.client_id or server_id`);
   if (connection.reason !== undefined && typeof connection.reason !== 'string') throw invalid(`${where}.reason`);
   if (connection.reopen_for !== undefined && (typeof connection.reopen_for !== 'string' || connection.reopen_for === '')) throw invalid(`${where}.reopen_for`);
   const { move } = connection;
@@ -101,6 +108,7 @@ function checkConnection(connection, where) {
   const { delayed } = connection;
   if (delayed !== undefined && (!isObject(delayed) || Object.entries(delayed).some(([seq, stage]) => !/^[1-9]\d*$/.test(seq) || !['unannounced', 'announced', 'reminded'].includes(stage)))) throw invalid(`${where}.delayed`);
   const isSeqList = value => value === undefined || (Array.isArray(value) && value.every(seq => Number.isSafeInteger(seq) && seq > 0));
+  if (!isSeqList(connection.failed_delayed)) throw invalid(`${where}.failed_delayed`);
   const isCount = value => value === undefined || (Number.isSafeInteger(value) && value >= 0);
   const wake = connection.wake ?? null;
   // `from` and `reminded_from` are copied into `cleared` when the agent is archived, which is checked the same way.
@@ -185,11 +193,12 @@ export class Bindings {
     }
   }
 
-  add(agentId, { connection_id, room_id, room_name }) {
+  /** @param connection may also bring the owner's two ids and the pause before a wake, which are then saved in the same write. */
+  add(agentId, { connection_id, room_id, room_name, ...more }) {
     this.assertCanConnect(agentId);
     const next = structuredClone(this.#value);
     const agent = Object.hasOwn(next.agents, agentId) ? next.agents[agentId] : (next.agents[agentId] = { connections: [] });
-    agent.connections.push({ connection_id, room_id, room_name, state: 'active', announced_seq: 0 });
+    agent.connections.push({ connection_id, room_id, room_name, state: 'active', announced_seq: 0, ...ownerIdsOf(more), ...(more.wake_delay && { wake_delay: more.wake_delay }) });
     this.#save(next);
   }
 
@@ -210,8 +219,8 @@ export class Bindings {
 
   /**
    * Gives a connection that is on its way to its new agent, in one write. For that agent nothing is announced
-   * yet. `move.from` stays until the record of the old agent is deleted. The pause before a wake belongs to the
-   * connection, so it goes along, with the moment from which it counts.
+   * yet. `move.from` stays until the record of the old agent is deleted. The owner's ids and the pause before a wake belong
+   * to the connection, so they go along, the pause with the moment from which it counts.
    */
   finishMove(agentId, connectionId) {
     const next = structuredClone(this.#value), connection = this.connections(agentId).find(item => item.connection_id === connectionId), to = connection?.move?.to;
@@ -221,7 +230,7 @@ export class Bindings {
     const left = next.agents[agentId].connections.filter(item => item.connection_id !== connectionId);
     if (left.length > 0) next.agents[agentId].connections = left; else delete next.agents[agentId];
     const { room_id, room_name, wake_delay, first_waiting, move: { id } } = connection;
-    next.agents[to] = { ...next.agents[to], connections: [{ connection_id: connectionId, room_id, room_name, state: 'active', announced_seq: 0, ...(wake_delay && { wake_delay }), ...(first_waiting && { first_waiting }), move: { id, from: agentId } }] };
+    next.agents[to] = { ...next.agents[to], connections: [{ connection_id: connectionId, room_id, room_name, state: 'active', announced_seq: 0, ...ownerIdsOf(connection), ...(wake_delay && { wake_delay }), ...(first_waiting && { first_waiting }), move: { id, from: agentId } }] };
     this.#save(next);
   }
 
