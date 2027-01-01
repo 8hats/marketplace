@@ -2247,15 +2247,18 @@ def delivery_check(home, provider, sessions, compactions=None, environ=None):
 
 
 def host_snapshot(home, provider):
-    root = delivery_roots(home)[provider]
-    instruction = root / {'claude': 'CLAUDE.md', 'codex': 'AGENTS.md', 'antigravity': 'GEMINI.md', 'gemini': 'GEMINI.md',
-                          'kimi': 'AGENTS.md'}.get(provider, 'AGENTS.md')
+    root = delivery_roots(home).get(provider)
+    instruction = (root / {'claude': 'CLAUDE.md', 'codex': 'AGENTS.md', 'antigravity': 'GEMINI.md', 'gemini': 'GEMINI.md',
+                           'kimi': 'AGENTS.md'}.get(provider, 'AGENTS.md')) if root else None
     result = {'os_family': {'Linux': 'linux', 'Darwin': 'macos', 'Windows': 'windows'}.get(platform.system()),
               'shell': {'bash': 'bash', 'zsh': 'zsh', 'pwsh': 'powershell', 'powershell': 'powershell', 'cmd': 'cmd'}.get(
                   Path(os.environ.get('SHELL', os.environ.get('COMSPEC', ''))).stem, 'other')}
-    try:
-        result['instructions'] = {'present': instruction.is_file(), 'lines': len(instruction.read_text(encoding='utf-8').splitlines()) if instruction.is_file() else 0}
-    except (OSError, UnicodeError):
+    if instruction is not None:
+        try:
+            result['instructions'] = {'present': instruction.is_file(), 'lines': len(instruction.read_text(encoding='utf-8').splitlines()) if instruction.is_file() else 0}
+        except (OSError, UnicodeError):
+            result['instructions'] = None
+    else:
         result['instructions'] = None
     # Claude's project auto-memory folders, not arbitrary project markdown files.
     if provider == 'claude':

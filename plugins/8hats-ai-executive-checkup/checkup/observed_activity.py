@@ -367,7 +367,7 @@ def set_choice(out, choice, flow, au_share):
     pkg_file, share_file = out / 'diagnostic-package.json', out / 'diagnostic-share.json'
     local = flow._try_json(pkg_file)
     if isinstance(local, dict) and local.get('_local_only'):
-        raise SystemExit(flow.LOCAL_ONLY)
+        raise SystemExit(flow.UPLOAD_HOLD if local['_local_only'] == 'other' else flow.LOCAL_ONLY)
     pkg = local.get('_upload', local) if isinstance(local, dict) else None
     share = flow._try_json(share_file)
     if not isinstance(pkg, dict) or not isinstance(share, dict) or not au_share.is_extended(share):

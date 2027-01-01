@@ -697,7 +697,7 @@ def how_we_count(a, rs, chat_note):
     parts = [f'<p><b>{k}</b> {html.escape(str(val))}</p>' for k, val in a['setup']]
     if a.get('chats') is not None:
         parts.append(f'<p><b>{f(a["chats"])} AI {pl(a["chats"], "chat")}</b></p>')
-    if v:
+    if v and any(r['text'] is not None for r in rs):
         names = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'opencode': 'OpenCode'}
         readers = ' and '.join(names[r] for r in v['readers'])
         parts.append(f'<p>Power, Usage and Output cover {readers} and linked AI agent activity.</p>')
