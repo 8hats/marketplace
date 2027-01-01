@@ -377,7 +377,7 @@ REWORK_CAUSES = ('wrong_context', 'wrong_tone_format', 'missing_verification',
                  'hallucinated_fact', 'misunderstood_goal', 'tool_or_env_error')
 LOOP_DEPTHS = ('d0', 'd1', 'd2', 'd3plus')
 OUTCOMES = ('shipped', 'edited_by_hand', 'dropped', 'unrecorded')
-READER_HARNESSES = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
+READER_HARNESSES = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'opencode': 'OpenCode'}
 
 
 def telemetry_keys(obj, expected, where):
@@ -486,6 +486,9 @@ def valid_activity_v2(v):
         or (v['scope_rev'] == 'confirmed-roots-claude-codex-antigravity-v1'
             and v['readers'] in (['antigravity'], ['claude-code', 'antigravity'],
                                  ['codex', 'antigravity'], ['claude-code', 'codex', 'antigravity']))
+        or (v['scope_rev'] == 'confirmed-roots-local-opencode-v1'
+            and isinstance(v['readers'], list) and 'opencode' in v['readers']
+            and v['readers'] == [r for r in ('claude-code', 'codex', 'antigravity', 'opencode') if r in v['readers']])
     )
     if (v['method_rev'] != 'stage1-stream-job-v2' or not valid_scope
             or not safe(v['window_days']) or v['window_days'] != 14):

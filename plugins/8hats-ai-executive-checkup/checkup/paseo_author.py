@@ -9,9 +9,15 @@ The database is opened read-only. The query returns only the provider message id
 never reaches this process and nothing from the database is stored. Any problem (no database, locked, unreadable,
 another schema) gives ``None`` and the readers keep their usual author rules.
 """
+import errno
+import json
 import os
 import re
+import shutil
 import sqlite3
+import stat
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -81,13 +87,108 @@ def _open(path, immutable):
     return sqlite3.connect(uri, uri=True, timeout=2)
 
 
-def _read(path):
+def _open_nofollow(path):
+    p = Path(path)
+    if p.is_symlink():
+        raise OSError(errno.ELOOP, 'Refusing symlink', str(p))
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    fd = os.open(str(p), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, 'Not a regular file', str(p))
+        return os.fdopen(fd, 'rb')
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _db_state(path):
+    """Capture identity and change markers for a SQLite DB and its WAL/SHM sidecars without following links."""
+    state = {}
+    for suffix in ('', '-wal', '-shm'):
+        file = Path(f'{path}{suffix}')
+        try:
+            st = file.lstat()
+        except FileNotFoundError:
+            if not suffix:
+                raise
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise OSError(errno.ELOOP, 'Refusing symlink', str(file))
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, 'Not a regular file', str(file))
+        state[suffix] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return state
+
+
+def _is_wal_header(path):
+    """SQLite header bytes 18-19 equal 2 when the database file uses WAL journal mode."""
+    with _open_nofollow(path) as fh:
+        hdr = fh.read(20)
+    return len(hdr) >= 20 and hdr[:16] == b'SQLite format 3\x00' and (hdr[18] == 2 or hdr[19] == 2)
+
+
+def _connect_readonly(path):
+    last = None
     for immutable in (False, True):
+        con = None
         try:
             con = _open(path, immutable)
-        except sqlite3.Error:
-            continue
+            con.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+            return con
+        except sqlite3.Error as err:
+            last = err
+            if con is not None:
+                con.close()
+    raise last or sqlite3.OperationalError('cannot open read-only')
+
+
+@contextmanager
+def open_db(path):
+    """Open paseo.db read-only without mutating live WAL/SHM sidecars or directory mtimes."""
+    path = Path(path)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise OSError(errno.ELOOP, 'Refusing symlink', str(path))
+    before = _db_state(path)
+    if len(before) > 1 or _is_wal_header(path):
+        for _ in range(3):
+            before = _db_state(path)
+            with tempfile.TemporaryDirectory() as tmp:
+                snap = Path(tmp) / 'paseo.db'
+                try:
+                    for suffix in ('', '-wal'):
+                        if suffix in before:
+                            target = Path(f'{snap}{suffix}')
+                            with _open_nofollow(Path(f'{path}{suffix}')) as src, target.open('xb') as dst:
+                                shutil.copyfileobj(src, dst)
+                except FileNotFoundError:
+                    continue
+                if before != _db_state(path):
+                    continue
+                con = _connect_readonly(snap)
+                try:
+                    yield con
+                finally:
+                    con.close()
+                return
+        con = _open(path, True)
         try:
+            con.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+            yield con
+        finally:
+            con.close()
+        return
+    con = _connect_readonly(path)
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def _read(path):
+    try:
+        with open_db(path) as con:
             for table, needed in COLUMNS.items():
                 have = {row[1] for row in con.execute(f'PRAGMA table_info({table})')}
                 if not needed <= have:
@@ -99,11 +200,18 @@ def _read(path):
                     if authors.get(provider_id) != PERSON:
                         authors[provider_id] = author_of(client_id)
             return authors
-        except sqlite3.Error:
-            continue
-        finally:
-            con.close()
-    return None
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def _file_marker(path):
+    try:
+        st = Path(path).lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    return (st.st_mtime_ns, st.st_size)
 
 
 def load(home):
@@ -112,7 +220,10 @@ def load(home):
     try:
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
             return None
-        key = (str(path), path.stat().st_mtime_ns)
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return None
+        key = (str(path), st.st_mtime_ns, st.st_size, _file_marker(f'{path}-wal'))
     except OSError:
         return None
     if key not in _cache:
@@ -121,44 +232,185 @@ def load(home):
     return _cache[key]
 
 
-def load_automated(home):
-    """Session ids of worker and schedule-run agents from <paseo>/agents/*/*.json; only labels and persistence.sessionId are
-    looked at and nothing else is kept. Any problem gives an empty set (today's rules)."""
-    import json
+def _plain_session_id(value):
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s or s.startswith('plugin:') or s.startswith('{') or s.startswith('['):
+        return None
+    return s
 
-    base = db_path(home).parent / 'agents'
-    key = str(base)
+
+def unwrap_session_id(raw, persistence=None, runtime=None):
+    """Extract a plain native session id from Paseo persistence/runtime metadata."""
+    if isinstance(raw, str) and raw:
+        if raw.startswith('plugin:'):
+            try:
+                parsed = json.loads(raw[len('plugin:'):])
+                if isinstance(parsed, dict):
+                    data = parsed.get('data')
+                    if isinstance(data, dict):
+                        inner = _plain_session_id(data.get('sessionId'))
+                        if inner:
+                            return inner
+            except ValueError:
+                pass
+        else:
+            plain = _plain_session_id(raw)
+            if plain:
+                return plain
+    if isinstance(persistence, dict):
+        meta = persistence.get('metadata')
+        if isinstance(meta, dict):
+            plugin_meta = meta.get('pluginProviderPersistence')
+            if isinstance(plugin_meta, dict):
+                data = plugin_meta.get('data')
+                if isinstance(data, dict):
+                    inner = _plain_session_id(data.get('sessionId'))
+                    if inner:
+                        return inner
+    if isinstance(runtime, dict):
+        rsid = _plain_session_id(runtime.get('sessionId'))
+        if rsid:
+            return rsid
+    return None
+
+
+def _sanitize_agent_record(record):
+    """Keep strictly scalar metadata fields (id, provider, persistence, runtimeInfo, config, labels, internal).
+    Never retain raw plugin:{...} envelopes, persistence.metadata, cwd, title, prompts, or arbitrary label payloads."""
+    if not isinstance(record, dict):
+        return None
+    aid = record.get('id')
+    if not isinstance(aid, str) or not aid:
+        return None
+    out = {'id': aid}
+    provider = record.get('provider')
+    if isinstance(provider, str) and provider:
+        out['provider'] = provider
+    raw_pers = record.get('persistence')
+    if isinstance(raw_pers, dict):
+        pers = {}
+        if isinstance(raw_pers.get('provider'), str) and raw_pers['provider']:
+            pers['provider'] = raw_pers['provider']
+        sid = _plain_session_id(unwrap_session_id(raw_pers.get('sessionId'), raw_pers, None))
+        if sid:
+            pers['sessionId'] = sid
+        if pers:
+            out['persistence'] = pers
+    raw_rt = record.get('runtimeInfo')
+    if isinstance(raw_rt, dict):
+        rt = {}
+        rsid = _plain_session_id(raw_rt.get('sessionId'))
+        if rsid:
+            rt['sessionId'] = rsid
+        if isinstance(raw_rt.get('model'), str) and raw_rt['model']:
+            rt['model'] = raw_rt['model']
+        if rt:
+            out['runtimeInfo'] = rt
+    raw_cfg = record.get('config')
+    if isinstance(raw_cfg, dict) and isinstance(raw_cfg.get('model'), str) and raw_cfg['model']:
+        out['config'] = {'model': raw_cfg['model']}
+    raw_labels = record.get('labels')
+    if isinstance(raw_labels, dict):
+        labels = {}
+        parent_id = _plain_session_id(raw_labels.get('paseo.parent-agent-id'))
+        if parent_id:
+            labels['paseo.parent-agent-id'] = parent_id
+        for flag_key in ('paseo.schedule-id', 'paseo.schedule-run'):
+            if flag_key in raw_labels:
+                labels[flag_key] = True
+        if labels:
+            out['labels'] = labels
+    if record.get('internal') is True:
+        out['internal'] = True
+    return out
+
+
+def iter_agent_records(home):
+    """Yield sanitized metadata-only Paseo agent records: primary paseo.db agents.record_json (Paseo 0.23.0+),
+    falling back to legacy <paseo>/agents/*/*.json. Deduplicates by id with paseo.db taking precedence."""
+    seen = set()
+    db = db_path(home)
+    if isinstance(home, Profile):
+        from history_sources import excluded, link
+    else:
+        link, excluded = os.path.islink, lambda _p: False
+    try:
+        db_ok = not link(db) and not link(db.parent) and not excluded(db) and db.is_file()
+    except OSError:
+        db_ok = False
+    if db_ok:
+        try:
+            with open_db(db) as con:
+                cols = {row[1] for row in con.execute('PRAGMA table_info(agents)')}
+                if 'record_json' in cols:
+                    for (raw_json,) in con.execute('SELECT record_json FROM agents'):
+                        if not isinstance(raw_json, str) or not raw_json:
+                            continue
+                        try:
+                            parsed = json.loads(raw_json)
+                        except ValueError:
+                            continue
+                        clean = _sanitize_agent_record(parsed)
+                        if clean and clean['id'] not in seen:
+                            seen.add(clean['id'])
+                            yield clean
+        except (OSError, sqlite3.Error):
+            pass
+    base = db.parent / 'agents'
+    try:
+        if link(base) or link(base.parent) or excluded(base):
+            return
+        paths = sorted(agent_paths(home))
+    except OSError:
+        return
+    for path in paths:
+        try:
+            if link(path) or not path.is_file():
+                continue
+            parsed = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        clean = _sanitize_agent_record(parsed)
+        if clean and clean['id'] not in seen:
+            seen.add(clean['id'])
+            yield clean
+
+
+def _agents_cache_key(home):
+    db = db_path(home)
+    base = db.parent / 'agents'
+    try:
+        agents_dir = base.is_dir() and not base.is_symlink() and not base.parent.is_symlink()
+    except OSError:
+        agents_dir = False
+    legacy = ()
+    if agents_dir:
+        try:
+            legacy = tuple((str(p), _file_marker(p)) for p in sorted(agent_paths(home)))
+        except OSError:
+            legacy = ()
+    return (str(db), _file_marker(db), _file_marker(f'{db}-wal'), agents_dir, legacy)
+
+
+def load_automated(home):
+    """Session ids of worker and schedule-run agents from paseo.db agents.record_json and legacy
+    <paseo>/agents/*/*.json; only labels and persistence/runtime sessionId are looked at. Any problem gives an empty set."""
+    key = _agents_cache_key(home)
     if key in _agents_cache:
         return _agents_cache[key]
     found = set()
     try:
-        for path in agent_paths(home):
-            try:
-                record = json.loads(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
+        for record in iter_agent_records(home):
+            labels = record.get('labels')
+            if not isinstance(labels, dict) or not any(k in labels for k in AUTOMATED_LABELS):
                 continue
-            labels = record.get('labels') if isinstance(record, dict) else None
-            persistence = record.get('persistence') if isinstance(record, dict) else None
-            runtime = record.get('runtimeInfo') if isinstance(record, dict) else None
-            raw_session = persistence.get('sessionId') if isinstance(persistence, dict) else None
-            session = None
-            if isinstance(raw_session, str) and raw_session:
-                if raw_session.startswith('plugin:'):
-                    try:
-                        parsed = json.loads(raw_session[len('plugin:'):])
-                        data = parsed.get('data') if isinstance(parsed, dict) else None
-                        inner = data.get('sessionId') if isinstance(data, dict) else None
-                        if isinstance(inner, str) and inner:
-                            session = inner
-                    except ValueError:
-                        pass
-                else:
-                    session = raw_session
-            if not session and isinstance(runtime, dict):
-                rsid = runtime.get('sessionId')
-                if isinstance(rsid, str) and rsid and not rsid.startswith('plugin:'):
-                    session = rsid
-            if isinstance(labels, dict) and isinstance(session, str) and session and any(k in labels for k in AUTOMATED_LABELS):
+            persistence = record.get('persistence') if isinstance(record.get('persistence'), dict) else None
+            runtime = record.get('runtimeInfo') if isinstance(record.get('runtimeInfo'), dict) else None
+            raw_session = persistence.get('sessionId') if persistence else None
+            session = unwrap_session_id(raw_session, persistence, runtime)
+            if isinstance(session, str) and session:
                 found.add(session)
     except OSError:
         found = set()

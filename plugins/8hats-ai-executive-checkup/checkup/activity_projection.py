@@ -13,7 +13,9 @@ from raw_skeleton import RELAY, task_kind
 METHOD = 'stage1-stream-job-v2'
 SCOPE = 'confirmed-roots-claude-codex-v1'
 SCOPE_V2 = 'confirmed-roots-claude-codex-antigravity-v1'
+SCOPE_LOCAL = 'confirmed-roots-local-opencode-v1'
 _DEFAULT_READERS = {'claude': 'claude-code', 'codex': 'codex', 'antigravity': 'antigravity'}
+_LOCAL_READER_ORDER = ('claude-code', 'codex', 'antigravity', 'opencode')
 _VALID_READERS_V1 = (['claude-code'], ['codex'], ['claude-code', 'codex'])
 _VALID_READERS_V2 = (
     ['antigravity'],
@@ -61,8 +63,14 @@ def _count(value):
     return type(value) is int and 0 <= value < 2**53
 
 
-def valid(block, *, minute_limit=20280):
-    """Closed candidate check. Arithmetic cannot by itself establish source or review coverage."""
+def _valid_local_readers(readers):
+    return (isinstance(readers, list) and 'opencode' in readers
+            and readers == [r for r in _LOCAL_READER_ORDER if r in readers])
+
+
+def valid(block, *, minute_limit=20280, allow_local=False):
+    """Closed candidate check. Arithmetic cannot by itself establish source or review coverage.
+    Upload callers keep allow_local=False (closed Cabinet enum); local report/chat may pass allow_local=True."""
     if type(minute_limit) is not int or not 0 < minute_limit <= 20280:
         return False
     if not isinstance(block, dict) or set(block) != {
@@ -74,6 +82,7 @@ def valid(block, *, minute_limit=20280):
     valid_scope = (
         (scope_rev == SCOPE and readers in _VALID_READERS_V1)
         or (scope_rev == SCOPE_V2 and readers in _VALID_READERS_V2)
+        or (allow_local and scope_rev == SCOPE_LOCAL and _valid_local_readers(readers))
     )
     if (block['method_rev'] != METHOD or not valid_scope or
             type(block['window_days']) is not int or block['window_days'] != 14):
@@ -131,8 +140,10 @@ def valid(block, *, minute_limit=20280):
 
 class Scope:
     """In-memory read evidence. Never serialize the selected folders, source IDs or graph."""
-    def __init__(self, providers, *, include_antigravity=True):
+    def __init__(self, providers, *, include_antigravity=True, include_opencode=False):
         active_readers = READERS if include_antigravity else {k: v for k, v in READERS.items() if k != 'antigravity'}
+        if include_opencode:
+            active_readers = {**active_readers, 'opencode': 'opencode'}
         self.allowed = set(providers).intersection(active_readers)
         self.readers = set()
         self.readable = self.partial = self.job_gap = False
@@ -207,15 +218,18 @@ def _units(sessions, all_items, readers):
         yield root, tuple(units)
 
 
-def capture(start, end, sessions, all_items, stats, *, window_mode=None):
+def capture(start, end, sessions, all_items, stats, *, window_mode=None, local=False):
     """Freeze the actual read before sampling. The local clock boundaries are resolved by flow."""
-    scope = stats.get('activity_scope')
+    scope = stats.get('local_activity_scope' if local else 'activity_scope')
     if (window_mode != 'calendar_14d' or not scope or not scope.readers or start.tzinfo is None or end.tzinfo is None
             or start.time() != dt.time() or end.time() != dt.time() or (end.date() - start.date()).days != 14):
         return None
-    readers = tuple(p for p in READERS if p in scope.readers)
+    if local and 'opencode' not in scope.readers:
+        return None
+    reader_map = {**READERS, 'opencode': 'opencode'} if local else READERS
+    readers = tuple(p for p in reader_map if p in scope.readers)
     limit = int((end.timestamp() - start.timestamp()) // 60)
-    observed = stats.get('agent_activity')
+    observed = stats.get('local_agent_activity' if local else 'agent_activity')
     actual_readers = observed.get('activity_readers') if isinstance(observed, dict) else None
     if (not isinstance(actual_readers, (list, tuple)) or tuple(actual_readers) != tuple(sorted(readers))
             or not 0 < limit <= 20280):
@@ -261,13 +275,15 @@ def label_state(check, drift):
 
 
 def local_readings(state, labels):
-    """The blocks of the local page and the chat, from the same evidence as the upload's blocks. Never in the upload: they keep
-    counts from usable labels that missed the check and messages with no task link."""
-    saved = state.get('activity_review')
+    """The blocks of the local page and the chat, from the same evidence as the upload's blocks (or local OpenCode-inclusive
+    evidence when present). Never in the upload: they keep counts from usable labels that missed the check, local OpenCode
+    sessions while OPENCODE_UPLOAD is False, and messages with no task link."""
+    key = 'local_activity_review' if state.get('local_activity_review') is not None else 'activity_review'
+    saved = state.get(key)
     if saved is None:
         return None
     page = {}
-    detail = attach(page, state, labels)
+    detail = attach(page, state, labels, key=key, allow_local=(key == 'local_activity_review'))
     if 'agent_activity_v2' not in page:
         return None
     return {**page, 'business_detail_v1': detail,
@@ -294,9 +310,9 @@ def rework_messages(groups, labels):
     return {'messages': messages, 'unlinked': unlinked}
 
 
-def attach(pkg, state, labels):
+def attach(pkg, state, labels, *, key='activity_review', allow_local=False):
     """Only validated, sampled batch handles from this run can supply human or job evidence."""
-    saved = state.get('activity_review')
+    saved = state.get(key)
     if saved is None:
         return
     try:
@@ -309,7 +325,7 @@ def attach(pkg, state, labels):
             return
         snapshot = _Snapshot(**{**saved, 'groups': groups})
         reviewed = {item['id']: labels[item['id']] for item in state['items'] if item['id'] in labels}
-        block, all_tasks, detail = _project(snapshot, reviewed)
+        block, all_tasks, detail = _project(snapshot, reviewed, allow_local=allow_local)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         return  # a damaged optional snapshot supplies no reading
     if block is not None:
@@ -421,8 +437,8 @@ def business_detail(counts, confirmed):
                 uncertain_claimed=len(counts.claimed - confirmed))
 
 
-def valid_business_detail(detail, parent):
-    if not valid(parent) or parent['jobs_coverage'] != 'complete':
+def valid_business_detail(detail, parent, *, allow_local=False):
+    if not valid(parent, allow_local=allow_local) or parent['jobs_coverage'] != 'complete':
         return False
     if type(detail) is not dict or detail.keys() != {'accepted_claimed', 'uncertain', 'uncertain_claimed'}:
         return False
@@ -464,13 +480,13 @@ def _all_tasks_value(counts, parent_coverage):
                 unresolved_claims=unresolved, coverage=coverage)
 
 
-def project(snapshot, labels):
+def project(snapshot, labels, *, allow_local=False):
     """Preserve the existing agent_activity_v2 projection for callers."""
-    block, _, _ = _project(snapshot, labels)
+    block, _, _ = _project(snapshot, labels, allow_local=allow_local)
     return block
 
 
-def _project(snapshot, labels):
+def _project(snapshot, labels, *, allow_local=False):
     """Build both optional values after batch validation. No persistence or transport."""
     if snapshot is None:
         return None, None, None
@@ -485,8 +501,9 @@ def _project(snapshot, labels):
         else:
             a['peak_user_chats'] = None
     jobs, jc, all_tasks, detail = _jobs(snapshot, labels or {})
-    readers = [READERS[p] for p in snapshot.readers]
-    scope_rev = SCOPE_V2 if 'antigravity' in readers else SCOPE
+    reader_map = {**READERS, 'opencode': 'opencode'} if allow_local else READERS
+    readers = [reader_map[p] for p in snapshot.readers]
+    scope_rev = SCOPE_LOCAL if 'opencode' in readers else (SCOPE_V2 if 'antigravity' in readers else SCOPE)
     block = dict(method_rev=METHOD, scope_rev=scope_rev, readers=readers,
                  window_days=14, activity=a, activity_coverage=ac, chat_coverage=cc, jobs=jobs, jobs_coverage=jc)
-    return (block, all_tasks, detail) if valid(block, minute_limit=snapshot.minute_limit) else (None, None, None)
+    return (block, all_tasks, detail) if valid(block, minute_limit=snapshot.minute_limit, allow_local=allow_local) else (None, None, None)

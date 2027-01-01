@@ -406,8 +406,9 @@ def _extract_parts(parts):
     return '\n'.join(t for t in texts if t), calls, step_usage, step_total
 
 
-def _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_window):
+def _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_window, *, health=None, suppress_human=False):
     contains = event_window.contains if event_window else lambda stamp: stamp is not None and lo <= stamp < hi
+    activity = getattr(health, 'activity', None) if health is not None else None
     ev = []
     for msg in messages:
         role = msg.get('role')
@@ -420,16 +421,33 @@ def _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_
         txt = part_text or (raw_text if isinstance(raw_text, str) else '')
         if role == 'user':
             person = person_text(txt)
-            rec = {'type': 'norm.input', 'content': txt, 'human': True if person else None}
+            before_hi = (
+                (stamp is not None and not event_window.window.after(stamp))
+                if event_window else (stamp is not None and stamp < hi)
+            )
+            if activity is not None:
+                if activity.sdk is None:
+                    activity.sdk = False
+                if person:
+                    if before_hi and not suppress_human:
+                        activity.human = True
+                    activity.input(txt)
+            rec = {
+                'type': 'norm.input',
+                'content': txt,
+                'human': False if suppress_human else (True if person else None),
+            }
             if setup_counter is not None:
                 setup_counter.feed(rec, stamp, contains(stamp))
             if not contains(stamp):
                 continue
             if au_log is not None:
                 au_log.feed(rec, len(ev), stamp)
-            if person:
+            if person and not suppress_human:
                 ev.append((stamp, 'person', person, 0))
         elif role == 'assistant':
+            if activity is not None and activity.sdk is None:
+                activity.sdk = False
             usage, total = _extract_usage(msg.get('tokens'))
             if usage is None and step_usage is not None:
                 usage, total = step_usage, step_total
@@ -448,6 +466,8 @@ def _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_
             if au_log is not None:
                 au_log.feed(rec, len(ev), stamp)
             if txt or calls or total:
+                if activity is not None and isinstance(msg.get('id'), str) and msg['id']:
+                    activity.ids[len(ev)] = msg['id']
                 ev.append((stamp, 'agent', txt, total))
     return ev
 
@@ -634,6 +654,173 @@ def _read_v1(con, tables, target_sid, health):
     return messages, parts_by_msg, root_sid
 
 
+def _extract_parent_from_fields(raw_parent_id, raw_parent_camel, raw_data=None, *, data_required=False):
+    """Extract parent session id from explicit columns/keys or JSON data; returns (parent_id, malformed)."""
+    for candidate in (raw_parent_id, raw_parent_camel):
+        if candidate is not None:
+            if isinstance(candidate, str):
+                if candidate.strip():
+                    return candidate.strip(), False
+            else:
+                return None, True
+    if raw_data is None:
+        return (None, True) if data_required else (None, False)
+    if isinstance(raw_data, (bytes, bytearray, memoryview)):
+        try:
+            raw_data = bytes(raw_data).decode('utf-8')
+        except UnicodeDecodeError:
+            return None, True
+    if isinstance(raw_data, str):
+        try:
+            parsed = json.loads(raw_data)
+        except ValueError:
+            return None, True
+    elif isinstance(raw_data, dict):
+        parsed = raw_data
+    else:
+        return None, True
+    if not isinstance(parsed, dict):
+        return None, True
+    for key in ('parent_id', 'parentID'):
+        if key in parsed and parsed[key] is not None:
+            val = parsed[key]
+            if isinstance(val, str):
+                if val.strip():
+                    return val.strip(), False
+            else:
+                return None, True
+    return None, False
+
+
+def _sqlite_session_info(con, tables, sid):
+    """Look up (exists, direct_parent, malformed_parent) for one session id across v2 and v1 tables.
+
+    When a session metadata table (`session_v2` or `session`) exists, a session ID discovered only
+    via surviving message rows without a corresponding metadata row has unverified ancestry
+    (`exists=False`) and must never be promoted to a verified human root.
+    """
+    has_session_table = False
+    for table in ('session_v2', 'session'):
+        if table in tables:
+            has_session_table = True
+            cols = _columns(con, table)
+            if 'id' in cols:
+                p_snake = 'parent_id' if 'parent_id' in cols else 'NULL'
+                p_camel = 'parentID' if 'parentID' in cols else 'NULL'
+                data_col = 'data' if 'data' in cols else 'NULL'
+                data_required = 'data' in cols and 'parent_id' not in cols and 'parentID' not in cols
+                row = con.execute(
+                    f'SELECT {p_snake}, {p_camel}, {data_col} FROM {table} WHERE id = ? LIMIT 1',
+                    (sid,),
+                ).fetchone()
+                if row is not None:
+                    parent, bad = _extract_parent_from_fields(
+                        row[0], row[1], row[2], data_required=data_required,
+                    )
+                    return True, parent, bad
+    if has_session_table:
+        return False, None, False
+    for table in ('session_message', 'message'):
+        if table in tables and 'session_id' in _columns(con, table):
+            if con.execute(f'SELECT 1 FROM {table} WHERE session_id = ? LIMIT 1', (sid,)).fetchone():
+                return True, None, False
+    return False, None, False
+
+
+def _resolve_parent_chain(sid, lookup):
+    """Walk parent linkage with cycle and orphan detection. Returns (direct_parent, verified_root, status)."""
+    if not sid:
+        return None, None, 'root'
+    exists, direct, bad = lookup(sid)
+    if not exists or bad:
+        return None, None, 'orphan'
+    if not direct:
+        return None, sid, 'root'
+    visited = {sid}
+    cur = direct
+    while True:
+        if cur in visited:
+            return direct, None, 'cycle'
+        exists, nxt, c_bad = lookup(cur)
+        if not exists or c_bad:
+            return direct, None, 'orphan'
+        visited.add(cur)
+        if not nxt:
+            return direct, cur, 'child'
+        cur = nxt
+
+
+def _legacy_session_map(session_file, storage_dir):
+    """Scan sibling legacy session JSON files (nofollow) to verify parent chains."""
+    known = {}
+    roots = []
+    if storage_dir is not None:
+        sess_root = storage_dir / 'session'
+        try:
+            if not sess_root.is_symlink() and sess_root.exists() and stat.S_ISDIR(sess_root.lstat().st_mode):
+                roots.append(sess_root)
+        except OSError:
+            pass
+    if not roots:
+        roots.append(session_file.parent)
+
+    def _scan_file(fpath):
+        try:
+            doc = _read_json_nofollow(fpath)
+        except (OSError, ValueError, UnicodeDecodeError):
+            return
+        if not isinstance(doc, dict):
+            return
+        raw_id = doc['id'] if 'id' in doc else fpath.stem
+        if not is_safe_id(raw_id):
+            return
+        parent, bad = _extract_parent_from_fields(doc.get('parent_id'), doc.get('parentID'))
+        known[raw_id] = (parent, bad)
+
+    for root in roots:
+        try:
+            with os.scandir(root) as entries:
+                for entry in sorted(entries, key=lambda e: e.name):
+                    if entry.name.startswith('.') or entry.is_symlink():
+                        continue
+                    if entry.is_file(follow_symlinks=False) and entry.name.endswith('.json'):
+                        _scan_file(Path(entry.path))
+                    elif entry.is_dir(follow_symlinks=False):
+                        with os.scandir(entry.path) as subs:
+                            for sub in sorted(subs, key=lambda e: e.name):
+                                if sub.name.startswith('.') or sub.is_symlink():
+                                    continue
+                                if sub.is_file(follow_symlinks=False) and sub.name.endswith('.json'):
+                                    _scan_file(Path(sub.path))
+        except OSError:
+            continue
+    return known
+
+
+def _finalize_stream(sid, direct_parent, status, messages, parts_by_msg, lo, hi, setup_counter, health, au_log, event_window):
+    import paseo_author as pa
+    is_child = status != 'root'
+    is_paseo_automated = bool(sid and sid in pa.AUTOMATED)
+    if status in ('orphan', 'cycle'):
+        health.partial = True
+    if setup_counter is not None and sid and not is_child:
+        setup_counter.root_id = sid
+    if getattr(health, 'activity', None) is not None and sid:
+        health.activity.session = health.activity.session or sid
+        if is_child and direct_parent:
+            health.activity.parent = direct_parent
+        if status in ('orphan', 'cycle'):
+            health.activity.partial = True
+        if is_paseo_automated:
+            health.activity.automated = True
+    ev = _emit_messages(
+        messages, parts_by_msg, lo, hi, setup_counter, au_log, event_window,
+        health=health, suppress_human=(is_child or is_paseo_automated),
+    )
+    interactive = 'sub' if is_child else (False if is_paseo_automated else True)
+    return NormalizedSessionStream('opencode-tui', interactive, ev)
+
+
 def _read_sqlite(path, lo, hi, setup_counter, health, au_log, event_window, session_id, *, connection=None):
     if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
         raise ValueError('OpenCode session_id must be a non-empty string when provided')
@@ -655,10 +842,13 @@ def _read_sqlite(path, lo, hi, setup_counter, health, au_log, event_window, sess
                     'SELECT 1 FROM session_message WHERE session_id = ? LIMIT 1', (target_sid,)
                 ).fetchone()
             ):
-                root_sid = target_sid
+                sid = target_sid
                 messages, parts_by_msg = _read_v2(con, tables, target_sid, health)
             else:
-                messages, parts_by_msg, root_sid = _read_v1(con, tables, target_sid, health)
+                messages, parts_by_msg, sid = _read_v1(con, tables, target_sid, health)
+            direct_parent, _, status = _resolve_parent_chain(
+                sid, lambda cur: _sqlite_session_info(con, tables, cur)
+            )
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise
@@ -668,10 +858,10 @@ def _read_sqlite(path, lo, hi, setup_counter, health, au_log, event_window, sess
         health.partial = True
         return NormalizedSessionStream('opencode-tui', False, [])
 
-    if setup_counter is not None and root_sid:
-        setup_counter.root_id = root_sid
-    ev = _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_window)
-    return NormalizedSessionStream('opencode-tui', True, ev)
+    health.parsed += 1
+    return _finalize_stream(
+        sid, direct_parent, status, messages, parts_by_msg, lo, hi, setup_counter, health, au_log, event_window
+    )
 
 
 def _find_storage_dir(session_file):
@@ -711,13 +901,23 @@ def _read_legacy_json(path, lo, hi, setup_counter, health, au_log, event_window)
         return NormalizedSessionStream('opencode-tui', False, [])
     sid = raw_sid
 
-    if setup_counter is not None:
-        setup_counter.root_id = sid
-
+    health.parsed += 1
     storage_dir, hit_symlink = _find_storage_dir(p)
     if hit_symlink:
         health.partial = True
         return NormalizedSessionStream('opencode-tui', False, [])
+
+    raw_parent, bad_parent = _extract_parent_from_fields(sess_doc.get('parent_id'), sess_doc.get('parentID'))
+    if bad_parent:
+        direct_parent, status = None, 'orphan'
+    elif not raw_parent:
+        direct_parent, status = None, 'root'
+    else:
+        known = _legacy_session_map(p, storage_dir)
+        known[sid] = (raw_parent, False)
+        direct_parent, _, status = _resolve_parent_chain(
+            sid, lambda cur: (True, known[cur][0], known[cur][1]) if cur in known else (False, None, False)
+        )
 
     messages = []
     parts_by_msg = {}
@@ -797,8 +997,9 @@ def _read_legacy_json(path, lo, hi, setup_counter, health, au_log, event_window)
             health.partial = True
 
     messages.sort(key=lambda m: (parse_timestamp(m.get('timestamp')) or dt.datetime.min.replace(tzinfo=dt.timezone.utc), m['id']))
-    ev = _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_window)
-    return NormalizedSessionStream('opencode-tui', True, ev)
+    return _finalize_stream(
+        sid, direct_parent, status, messages, parts_by_msg, lo, hi, setup_counter, health, au_log, event_window
+    )
 
 
 def read_sessions(path, lo, hi, *, setup_counter_factory=None, health=None, event_window=None, **kwargs):

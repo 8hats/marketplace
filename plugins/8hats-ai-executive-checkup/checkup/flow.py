@@ -868,6 +868,10 @@ def collect(a, keep_text=True, *, scan_index=None, progress=None):
         if PROJECT_ACTIVITY and sources.CURRENT.get() is not None and keep_text and calendar and days == 14:
             import activity_projection
             stats['activity_scope'] = activity_projection.Scope(providers)
+            if 'opencode' in providers:
+                ls = activity_projection.Scope(providers, include_opencode=True)
+                if 'opencode' in ls.readers:
+                    stats['local_activity_scope'] = ls
         skip_empty = (_matching_scan_empty(scan_index, lo, hi, a.include_sdk, providers)
                       if keep_text and measurement is None else None)
         sessions = d.read_sessions(home, lo, hi, False, a.include_sdk, providers=providers, stats=stats,
@@ -991,12 +995,16 @@ def collect(a, keep_text=True, *, scan_index=None, progress=None):
         info['lines'], info['persons'] = d.item_counts(sessions)
         return sessions, mech, None, window, tz, author_filter, info
     units = d.items(sessions)
-    if 'activity_scope' in stats:
+    if 'activity_scope' in stats or 'local_activity_scope' in stats:
         import activity_projection
-        snapshot = activity_projection.capture(local(lo, tz), local(hi, tz), sessions, units, stats,
-                                               window_mode='calendar_14d' if calendar and days == 14 else 'custom')
-        if snapshot is not None:
-            info['activity_review'] = snapshot
+        wmode = 'calendar_14d' if calendar and days == 14 else 'custom'
+        for skey, ikey, is_local in (('activity_scope', 'activity_review', False),
+                                     ('local_activity_scope', 'local_activity_review', True)):
+            if skey in stats:
+                snap = activity_projection.capture(local(lo, tz), local(hi, tz), sessions, units, stats,
+                                                   window_mode=wmode, local=is_local)
+                if snap is not None:
+                    info[ikey] = snap
     return sessions, mech, units, window, tz, author_filter, info
 
 
@@ -1569,6 +1577,9 @@ def cmd_prepare(a):
         state['quality_marks_v1'] = quality_changes.stage(sessions)
     elif not PROJECT_ACTIVITY and info.get('agent_activity') is not None:
         state['agent_activity'] = info['agent_activity']  # local only
+    if 'local_activity_review' in info:
+        import activity_projection
+        state['local_activity_review'] = activity_projection.stage(info['local_activity_review'], its)
     state['label_sampling'] = sampling
     if label_starts is not None:
         state['label_starts'] = label_starts
@@ -2245,15 +2256,17 @@ def cmd_report(a):
             pkg['benchmark_daily'] = counters
     pkg.pop('business_detail_v1', None)
     detail = None
-    if PROJECT_ACTIVITY and 'activity_review' in state:
+    if PROJECT_ACTIVITY and ('activity_review' in state or 'local_activity_review' in state):
         import activity_projection
-        detail = activity_projection.attach(pkg, state, labels if check['passed'] and not drift else {})
+        if 'activity_review' in state:
+            detail = activity_projection.attach(pkg, state, labels if check['passed'] and not drift else {})
         # The local page keeps a counted answer that the upload leaves out: usable labels that missed the check.
         usable = labels if activity_projection.label_state(check, drift) != 'unusable' else {}
         page_blocks = activity_projection.local_readings(state, usable)
         if page_blocks is not None:
             pkg['_page_readings'] = page_blocks
-        if check['passed'] and not drift and (cal is None or cal.get('passed')) and state.get('quality_marks_v1'):
+        if ('activity_review' in state and check['passed'] and not drift and (cal is None or cal.get('passed'))
+                and state.get('quality_marks_v1')):
             import quality_changes
             try:
                 zone = resolve_tz(state['window']['timezone'])[0]
@@ -2875,8 +2888,8 @@ and to track your progress; only authorised 8Hats staff can see it, and you can 
 account. Allow lets your assistant add this one file to your account, once; it cannot see anything else there. Your
 assistant uploads the file as soon as you click Allow. The page works for 30 minutes; if it runs out, your
 assistant offers a new one.
-Your checked results file is then saved in your 8Hats account → Reports, where you can view the available
-result and delete it at any time. The run is saved as a measurement point: the first one is your starting point.
+Your checked results file is then saved in your 8Hats account → Reports, where you can open your Short Report
+and delete it at any time. The run is saved as a measurement point: the first one is your starting point.
 Run the Checkup again in two weeks: your account compares runs two weeks apart and shows how your numbers changed.
 If you would rather not, there are two other ways:
   - open {app} to upload this file: {path}

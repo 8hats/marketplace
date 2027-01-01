@@ -174,8 +174,10 @@ def _rating(value):
 
 def clean(work, out, state, answers, answers_file):
     """Once the memo is written, keep no staged AU readings or ratings in the run files."""
-    if 'activity_review' in state or 'au_evidence' in state or 'au_evidence' in state.get('benchmark_boundary', {}):
+    if ('activity_review' in state or 'local_activity_review' in state or 'au_evidence' in state
+            or 'au_evidence' in state.get('benchmark_boundary', {})):
         state.pop('activity_review', None)
+        state.pop('local_activity_review', None)
         state.pop('au_evidence', None)
         state.get('benchmark_boundary', {}).pop('au_evidence', None)
         (work / 'state.json').write_text(json.dumps(state), encoding='utf-8')
