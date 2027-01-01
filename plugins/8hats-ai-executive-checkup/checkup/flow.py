@@ -400,6 +400,8 @@ def choose_agent(sessions, limit=None):
     # A launcher with an empty store is not evidence for a provider.
     if host == 'opencode' and not counts[host]:
         host = None
+    if sessions and not any(counts.values()):
+        return 'other'
     return max(AGENTS, key=lambda p: (counts[p], p == host))
 
 
@@ -2347,13 +2349,14 @@ def cmd_report(a):
     pkg, labels, missing = compute(state)
     upload_labels = labels
     share_file = out / 'diagnostic-share.json'
-    if not setup.OPENCODE_UPLOAD and 'opencode' in state.get('session_providers', ()):
-        if state.get('upload_state'):
-            pkg['_upload'], upload_labels, _ = compute(state['upload_state'], True)
-        else:
-            pkg['_local_only'] = True
-            for artifact in (share_file.name, SHARE_PREVIEW_FILE, SHARE_PREVIEW_JSON, CHECKED_FILE):
-                _clear_artifact(out / artifact)
+    local_only = (True if not setup.OPENCODE_UPLOAD and ('opencode' in state.get('session_providers', ()) or state.get('agent') == 'opencode')
+                  else 'other' if state.get('agent') == 'other' else False)
+    if local_only is True and state.get('upload_state'):
+        pkg['_upload'], upload_labels, _ = compute(state['upload_state'], True)
+    elif local_only:
+        pkg['_local_only'] = local_only
+        for artifact in (share_file.name, SHARE_PREVIEW_FILE, SHARE_PREVIEW_JSON, CHECKED_FILE):
+            _clear_artifact(out / artifact)
     if not pkg.get('_local_only'):
         _write_share(out, pkg.get('_upload', pkg), upload_labels, check, control_labels)
     package_file.write_text(json.dumps(pkg, indent=1), encoding='utf-8')
@@ -3090,8 +3093,8 @@ def cmd_share_check(a):
     if upload_hold(a.work):
         sys.exit(UPLOAD_HOLD)
     f = Path(a.out).resolve() / 'diagnostic-share.json'
-    if (_try_json(f.parent / 'diagnostic-package.json') or {}).get('_local_only'):
-        sys.exit(LOCAL_ONLY)
+    if lo := (_try_json(f.parent / 'diagnostic-package.json') or {}).get('_local_only'):
+        sys.exit(UPLOAD_HOLD if lo == 'other' else LOCAL_ONLY)
     if not f.exists():
         sys.exit(f'no {f}: run report first')
     data = f.read_bytes()                     # one snapshot: what is checked is what is hashed (upload sends only that)
@@ -3941,7 +3944,7 @@ def cmd_link(a):
     out = Path(a.out).resolve()
     pkg = _try_json(out / 'diagnostic-package.json')
     if isinstance(pkg, dict) and pkg.get('_local_only'):
-        sys.exit(LOCAL_ONLY)
+        sys.exit(UPLOAD_HOLD if pkg['_local_only'] == 'other' else LOCAL_ONLY)
     if isinstance(pkg, dict) and pkg.get('run_kind') == 'health_check':
         sys.exit('Submit the approved health-check file through Base.')
     up = _try_json(out / UPLOADED_FILE)
@@ -4350,7 +4353,7 @@ def cmd_upload(a):
     out = Path(a.out).resolve()
     pkg = _try_json(out / 'diagnostic-package.json')
     if isinstance(pkg, dict) and pkg.get('_local_only'):
-        sys.exit(LOCAL_ONLY)
+        sys.exit(UPLOAD_HOLD if pkg['_local_only'] == 'other' else LOCAL_ONLY)
     if isinstance(pkg, dict) and pkg.get('run_kind') == 'health_check':
         sys.exit('Submit the approved health-check file through Base.')
     # 7.11: two acts of the person, no third question — the yes to the detailed report in the conversation

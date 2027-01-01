@@ -882,11 +882,15 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     data = short_input(pkg, example=example, brand=brand)
     kit = _kit_build()
     upload = _upload_doc(pkg, example=example, brand=brand)
+    excluded_note = ''
+    if not example and not results and '_upload' in pkg:
+        from flow import LOCAL_EXCLUDED
+        excluded_note = f'<p class="nt mt8">{escape(LOCAL_EXCLUDED)}</p>'
     pkg = _on_page(pkg)
     import short_view
     # The request for the detailed report sits under the page's main button. The note about approval stays beside it.
     slot = ('<section class="local-next" aria-label="Detailed report request">'
-            + local_request(pkg, example) + f'<p class="nt mt12">{escape(note)}</p></section>')
+            + local_request(pkg, example) + f'<p class="nt mt12">{escape(note)}</p>{excluded_note}</section>')
     about = ('' if example or settled else f'<p>{escape(v2.PRIVACY)}</p>') + f'<p class="nt mt8">{escape(short_view.PROVIDER_NOTE)}</p>'
     head = (f'<meta name="referrer" content="no-referrer"><meta name="diagnostic-report-copy" content="{escape(copy_rev)}">'
             f'<meta name="checkup-report-kit" content="{KIT_SHA}"><style>{SLOT_CSS}</style>')
@@ -895,8 +899,8 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     host = pkg.get('_report_host')
     local_only = bool(pkg.get('_local_only'))
     if local_only:
-        from flow import LOCAL_ONLY
-        status += f'<p role="status">{escape(LOCAL_ONLY)}</p>'
+        from flow import LOCAL_ONLY, UPLOAD_HOLD
+        status += f'<p role="status">{escape(UPLOAD_HOLD if pkg.get("_local_only") == "other" else LOCAL_ONLY)}</p>'
         slot = ''
     page, _ = kit.short_page(data, slot, head, scripts, local_only=local_only, local_profile=local_profile, upload=upload,
                              labelled_in_part=data['short_page_v1']['limits'] is not None and _labelled_in_part(pkg),

@@ -132,7 +132,7 @@ def share_v3(a, flow):
     flow._gate(out, 'consent', work=a.work)
     pkg = flow._try_json(out / 'diagnostic-package.json') or {}
     if pkg.get('_local_only'):
-        raise SystemExit(flow.LOCAL_ONLY)
+        raise SystemExit(flow.UPLOAD_HOLD if pkg['_local_only'] == 'other' else flow.LOCAL_ONLY)
     pkg = pkg.get('_upload', pkg)
     if 'canonical' not in pkg.get('au_signs', {}):
         raise SystemExit('Run the A-team report before previewing v3.')
@@ -224,7 +224,7 @@ def provider_profiles(sessions, window, primary, sdk, home, tz, *, bounded=False
         persons = [e for s in selected for e in s['events'] if e[1] == 'person']
         result[provider] = {'sessions': len(selected), 'candidate_messages': len(persons),
                             'active_days': len({e[0].astimezone(tz).date() for e in persons})}
-        if provider == 'other':
+        if provider == 'other' and provider != primary:
             continue        # another AI agent run in Paseo (structure only): counts, no setup reading; kept off the upload
         result[provider]['setup'] = setup.build_profile(
             selected, window, provider, sdk, home, tz, diagnostic.mechanics(selected)['agent_active_minutes'],

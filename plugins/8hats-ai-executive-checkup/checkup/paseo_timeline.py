@@ -41,7 +41,7 @@ class UnsupportedTimeline(OSError):
 
 def family(provider_id):
     """A Paseo provider id → the package's provider key: the native ones as they are, any Kimi variant «kimi» (the
-    observed_activity_v1 family key), everything else «other». Never dropped."""
+    observed_activity_v1 family key), OpenCode «opencode», everything else «other». Never dropped."""
     if not isinstance(provider_id, str) or not provider_id:
         return 'other'
     low = provider_id.lower()
@@ -49,6 +49,8 @@ def family(provider_id):
         return low
     if 'kimi' in low:
         return 'kimi'
+    if 'opencode' in low:
+        return 'opencode'
     return 'other'
 
 

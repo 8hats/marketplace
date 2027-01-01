@@ -715,6 +715,8 @@ def _offer_question(pkg, lang='en'):
                 return teaser + '\n\n' + SHARE_QUESTION
         except Exception:
             pass
+    if lang == 'en' and isinstance(pkg, dict) and '_upload' in pkg:
+        return flow.LOCAL_EXCLUDED + '\n\n' + SHARE_QUESTION
     return SHARE_QUESTION
 
 
@@ -918,7 +920,8 @@ def next_steps_text(out):
     if pkg.get('_automated_left_out'):
         import au_report
         lines.extend(['', '- ' + au_report.no_chat_note(pkg)])
-    lines.append(flow.LOCAL_ONLY if pkg.get('_local_only') else detail_next_line(out))
+    lines.append((flow.UPLOAD_HOLD if pkg.get('_local_only') == 'other' else flow.LOCAL_ONLY)
+                 if pkg.get('_local_only') else detail_next_line(out))
     for step, label in (('consent', 'reading and labelling the excerpts'),
                         ('offer', 'uploading the file for the detailed report')):
         if _value(ans, step):

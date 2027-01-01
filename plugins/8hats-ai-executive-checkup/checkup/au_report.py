@@ -1005,11 +1005,15 @@ def detailed_report_teaser(pkg):
     if not isinstance(pkg, dict):
         return DETAILED_REPORT_TEASER_CLEAN
     if pkg.get('_local_only'):
-        from flow import LOCAL_ONLY
-        return LOCAL_ONLY
-    pkg = pkg.get('_upload', pkg)
+        from flow import LOCAL_ONLY, UPLOAD_HOLD
+        return UPLOAD_HOLD if pkg.get('_local_only') == 'other' else LOCAL_ONLY
+    excluded = ''
+    if '_upload' in pkg:
+        from flow import LOCAL_EXCLUDED
+        excluded = LOCAL_EXCLUDED + ' '
+        pkg = pkg['_upload']
     if pkg.get('scan_reasons'):
-        return DETAILED_REPORT_TEASER_CLEAN
+        return excluded + DETAILED_REPORT_TEASER_CLEAN
     local = pkg.get('au_signs') or {}
     readings = local.get('readings') if isinstance(local, dict) else None
     readings = readings if isinstance(readings, dict) else {}
@@ -1074,9 +1078,9 @@ def detailed_report_teaser(pkg):
         *first, last = findings[:most]
         joined = f"{', '.join(first)} and {last}" if first else last
         return (
-            f'This run spotted {joined}. Uploading lets you get the breakdown and 7 copy-paste fixes in your Detailed Report.{limits}'
+            f'{excluded}This run spotted {joined}. Uploading lets you get the breakdown and 7 copy-paste fixes in your Detailed Report.{limits}'
         )
-    return DETAILED_REPORT_TEASER_CLEAN + limits
+    return excluded + DETAILED_REPORT_TEASER_CLEAN + limits
 
 
 def _compact_tokens(tokens):
