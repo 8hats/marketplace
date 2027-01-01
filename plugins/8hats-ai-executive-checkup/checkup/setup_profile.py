@@ -2018,19 +2018,10 @@ WIRE_PROVIDERS = ('claude', 'codex', 'antigravity', 'gemini') + (
 
 
 def wire_profile(pkg):
-    profile = pkg['setup']
-    population = profile.get('population', {})
-    if population.get('provider') != 'opencode' or OPENCODE_UPLOAD:
-        return profile
-    # Cabinet has no 'other' population. Use a measured supported setup if
-    # available, otherwise the default empty scan, as for Paseo-only history.
-    rows = pkg.get('providers', {})
-    supported = [rows[p] for p in WIRE_PROVIDERS if rows.get(p, {}).get('setup')]
-    if supported:
-        return max(supported, key=lambda row: row['sessions'])['setup']
-    empty = build_profile([], pkg['window'], 'claude', population['sdk_included'])
-    empty['values'].update(agent='other', delivery=None)
-    return empty
+    profile = pkg.get('_upload', pkg)['setup']
+    if not OPENCODE_UPLOAD and profile.get('population', {}).get('provider') == 'opencode':
+        raise ValueError('OpenCode is local only')
+    return profile
 
 
 def delivery_roots(home, environ=None):

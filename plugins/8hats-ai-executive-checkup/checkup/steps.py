@@ -723,6 +723,12 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
         return _after_share(work, out, ans, pkg, repeat=handoff)
     opened = flow._try_json(out / flow.OPENED_FILE) or {}
     memo = out / 'report.html'
+    if pkg.get('_local_only'):
+        if _mtime(memo) != opened.get('mtime'):
+            args = [] if flow.has_browser() else ['--no-browser']
+            return _step('memo', _run(cmd(work, out, 'open', *args, '--say')),
+                         _do('Show the report-ready SAY once. Then run next. Do not ask about uploading.'))
+        return _step('done', _say('## Next step\n' + next_step.detect().sentence), done='no-offer')
     if opened.get('mtime') != _mtime(memo):
         browser_args = [] if flow.has_browser() else ['--no-browser']
         return _step('memo', _do(show_memo(work, out)), _run(cmd(work, out, 'open', *browser_args, '--say')),
@@ -912,7 +918,7 @@ def next_steps_text(out):
     if pkg.get('_automated_left_out'):
         import au_report
         lines.extend(['', '- ' + au_report.no_chat_note(pkg)])
-    lines.append(detail_next_line(out))
+    lines.append(flow.LOCAL_ONLY if pkg.get('_local_only') else detail_next_line(out))
     for step, label in (('consent', 'reading and labelling the excerpts'),
                         ('offer', 'uploading the file for the detailed report')):
         if _value(ans, step):
@@ -956,6 +962,8 @@ def _pending(work, out):
 
 def show(s):
     """The step as text for the agent."""
+    if s.get("done") == "empty-window":
+        return "\n".join(b["text"] for b in s["blocks"] if b["kind"] == "say")
     head = (f"STEP {s['number']} of {s['of']} · {s['step']}" if s['number']
             else f"DONE · {s['done']}" if s['done'] else f"OPTIONAL · {s['step']}")
     lines = [] if s.get('step') == 'opening' else [head]     # 17.12: the opening SAY is the very first thing printed

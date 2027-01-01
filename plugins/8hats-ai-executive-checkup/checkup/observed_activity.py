@@ -365,7 +365,10 @@ def set_choice(out, choice, flow, au_share):
         raise SystemExit('Upload consent is already recorded for the current file. Run answer offer no first, then '
                          'observed-share, then preview again. Nothing was sent.')
     pkg_file, share_file = out / 'diagnostic-package.json', out / 'diagnostic-share.json'
-    pkg = flow._try_json(pkg_file)
+    local = flow._try_json(pkg_file)
+    if isinstance(local, dict) and local.get('_local_only'):
+        raise SystemExit(flow.LOCAL_ONLY)
+    pkg = local.get('_upload', local) if isinstance(local, dict) else None
     share = flow._try_json(share_file)
     if not isinstance(pkg, dict) or not isinstance(share, dict) or not au_share.is_extended(share):
         raise SystemExit('No results file to change. Run report first. Nothing was sent.')
@@ -383,7 +386,7 @@ def set_choice(out, choice, flow, au_share):
         pkg.pop(KEY, None)
     share = au_share.extended_payload(share, pkg)
     (out / flow.ANSWERS_FILE).write_text(json.dumps(answers, indent=1, ensure_ascii=False), encoding='utf-8')
-    pkg_file.write_text(json.dumps(pkg, indent=1), encoding='utf-8')
+    pkg_file.write_text(json.dumps(local, indent=1), encoding='utf-8')
     share_file.write_text(json.dumps(share, indent=1), encoding='utf-8')
     for name in ('share-checked.json', 'share-check.json', flow.SHARE_PREVIEW_FILE):
         (out / name).unlink(missing_ok=True)

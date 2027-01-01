@@ -599,3 +599,36 @@ class Activity:
                     sdk_minutes=transport[True], sdk_unknown_minutes=transport[None],
                     automation_origin_minutes=origin['automation'], human_origin_minutes=origin['human'],
                     origin_unknown_minutes=origin['unknown'])
+
+
+def upload_history(sessions, selected, items, starts, sampling, day_of):
+    """Project the approved scan and its actual sample before any upload counters are built."""
+    kept = [i for i, s in enumerate(sessions) if s['provider'] != 'opencode']
+    index = {i: n for n, i in enumerate(kept)}
+    if not index:
+        return None
+    rows = [sessions[i] for i in index]
+
+    def project_items(values):
+        return [dict(item, session=index[item['session']]) for item in values if item['session'] in index]
+
+    chosen, eligible = project_items(selected), project_items(items)
+
+    def days(values):
+        return Counter(day_of(item, rows) for item in values)
+
+    counts, labelled = days(eligible), days(chosen)
+    dates = [dict(date=k, eligible=n, labelled=labelled[k]) for k, n in sorted(counts.items())]
+    sample = dict(method='all', eligible_n=len(eligible), labelled_n=len(chosen),
+                  cap=sampling['cap'], days=dates, clusters=[])
+    offsets = None
+    if len(chosen) < len(eligible):
+        offsets = [starts[i] for i in index]
+        clusters = project_items(sampling['clusters'])
+        for day in dates:
+            group = [c for c in clusters if c['date'] == day['date']]
+            day.update(units=len(group), drawn=sum(c['selected'] for c in group))
+            for c in group:
+                c['pi'] = round(day['drawn'] / len(group), 6)
+        sample.update(method=sampling['method'], overshoot=max(0, len(chosen) - sampling['cap']), clusters=clusters)
+    return rows, chosen, eligible, offsets, sample

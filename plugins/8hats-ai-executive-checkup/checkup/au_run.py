@@ -131,6 +131,9 @@ def share_v3(a, flow):
     out = flow.Path(a.out).resolve()
     flow._gate(out, 'consent', work=a.work)
     pkg = flow._try_json(out / 'diagnostic-package.json') or {}
+    if pkg.get('_local_only'):
+        raise SystemExit(flow.LOCAL_ONLY)
+    pkg = pkg.get('_upload', pkg)
     if 'canonical' not in pkg.get('au_signs', {}):
         raise SystemExit('Run the A-team report before previewing v3.')
     include = ASK_SELF_RATINGS and flow.answered(out, 'au_share_ratings') == 'yes'
@@ -176,6 +179,7 @@ def clean(work, out, state, answers, answers_file):
     """Once the memo is written, keep no staged AU readings or ratings in the run files."""
     if ('activity_review' in state or 'local_activity_review' in state or 'au_evidence' in state
             or 'au_evidence' in state.get('benchmark_boundary', {})):
+        state.pop('upload_state', None)
         state.pop('activity_review', None)
         state.pop('local_activity_review', None)
         state.pop('au_evidence', None)
