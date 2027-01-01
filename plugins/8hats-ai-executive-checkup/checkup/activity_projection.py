@@ -236,7 +236,12 @@ def capture(start, end, sessions, all_items, stats, *, window_mode=None, local=F
         return None
     gap = scope.partial or observed['partial'] or bool(observed['identity_conflicts'])
     gap |= any(not s.get('root_id') and not s.get('structure_only') for s in sessions if s['provider'] in readers)
+    uncovered = any(s['provider'] not in readers or s.get('structure_only') for s in sessions
+                    if local or s['provider'] != 'opencode')
+    gap |= uncovered
     activity = {key: observed[key] for key in ACTIVITY} if scope.readable or observed['agent_minutes'] else None
+    if uncovered and not observed['agent_minutes']:
+        activity = None
     job_gap = gap or scope.job_gap or bool(observed['origin_unknown_minutes'] or observed['timeline_agents'])
     return _Snapshot(readers, limit, activity, gap, tuple(_units(sessions, all_items, readers)), job_gap)
 

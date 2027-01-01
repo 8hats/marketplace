@@ -953,6 +953,10 @@ def _sign_lines(pkg):
     return lines, lead
 
 
+PASEO_ONLY = ['Paseo supplied session structure and timing only.']
+PASEO_NOTE = 'These Paseo chats include only session structure and timing. Power, Usage and Output could not be measured.'
+
+
 def chat_summary(pkg, runner='this chat'):
     """Summarize the short report using only fixed copy and aggregate numbers."""
     counts = page_counts(pkg)
@@ -961,7 +965,7 @@ def chat_summary(pkg, runner='this chat'):
     if pkg.get('scan_reasons'):
         setup_only = pkg['scan_reasons'] == [SETUP_ONLY_REASON] and (pkg.get('counts') or {}).get('sessions') == 0
         return '\n'.join(x for x in (
-            no_chat_note(pkg) if setup_only else 'Incomplete scan. ' + ' '.join(pkg['scan_reasons']) + ' Run a fresh scan.',
+            no_chat_note(pkg) if setup_only else PASEO_NOTE if pkg['scan_reasons'] == PASEO_ONLY else 'Incomplete scan. ' + ' '.join(pkg['scan_reasons']) + ' Run a fresh scan.',
             *lines,
             advice,
             detailed_report_teaser(pkg),
@@ -997,8 +1001,14 @@ DETAILED_REPORT_TEASER_CLEAN = (
 
 
 def detailed_report_teaser(pkg):
-    """Build 1 concrete, zero-PII, English-only teaser line from local aggregate counts (fix 3.1b)."""
-    if not isinstance(pkg, dict) or pkg.get('scan_reasons'):
+    """Describe only the readings available to the account."""
+    if not isinstance(pkg, dict):
+        return DETAILED_REPORT_TEASER_CLEAN
+    if pkg.get('_local_only'):
+        from flow import LOCAL_ONLY
+        return LOCAL_ONLY
+    pkg = pkg.get('_upload', pkg)
+    if pkg.get('scan_reasons'):
         return DETAILED_REPORT_TEASER_CLEAN
     local = pkg.get('au_signs') or {}
     readings = local.get('readings') if isinstance(local, dict) else None
@@ -1502,6 +1512,8 @@ def scan_banner(pkg):
     reasons = pkg.get('scan_reasons')
     if not reasons:
         return ''
+    if reasons == PASEO_ONLY:
+        return f'<p role="status">{PASEO_NOTE}</p>'
     if reasons == [SCAN_ONLY_REASON]:
         # 7.25 scan-only (no labelling model): a calm line, not «Incomplete scan … run a fresh scan».
         return f'<p role="status">{esc(SCAN_ONLY_REASON)}</p>'

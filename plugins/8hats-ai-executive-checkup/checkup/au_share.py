@@ -48,7 +48,18 @@ def _wire_run(run):
     return result
 
 
+def _upload_source(pkg):
+    """Older packages with combined counts cannot be safely projected after the fact."""
+    source = pkg.get('_upload', pkg)
+    if 'opencode' not in WIRE_PROVIDERS and (
+            source.get('_local_only') or 'opencode' in (source.get('providers') or {})
+            or (source.get('au_signs') or {}).get('run', {}).get('provider') == 'opencode'):
+        raise ValueError('OpenCode is local only')
+    return source
+
+
 def payload(pkg, *, include_ratings=False):
+    pkg = _upload_source(pkg)
     local = pkg['au_signs']
     method = local['canonical']
     signs = {key: {'history': method['signs'][key]} for key in SIGN_METRICS}
@@ -57,8 +68,6 @@ def payload(pkg, *, include_ratings=False):
             signs[key]['rating'] = _rating(local, sign)
     coverage = {'partly_covered': 0, **method['talks_coverage']}
     run = _wire_run(local['run'])
-    if run.get('provider') == 'opencode':
-        run['provider'] = wire_profile(pkg)['population']['provider']
     # Share-3 uses an exclusive end date and reserves incomplete for missing labels.
     run['end_date'] = (date.fromisoformat(run['start_date']) + timedelta(days=run['days'])).isoformat()
     if run['quality'] == 'incomplete' and run['items'] == run['labelled']:
@@ -263,6 +272,7 @@ LOCAL_FIELDS = frozenset((
 
 
 def local_projection(pkg):
+    pkg = _upload_source(pkg)
     # Keep the embedded legacy projection closed. Share-4 telemetry has its own top-level schemas.
     result = {key: pkg[key] for key in LOCAL_FIELDS if key in pkg}
     if 'setup' in result:
@@ -285,8 +295,6 @@ def local_projection(pkg):
         result['au_signs'] = {k: v for k, v in signs.items() if k != 'full_window_tasks'}
         if 'run' in signs:
             run = _wire_run(signs['run'])
-            if run.get('provider') == 'opencode':
-                run['provider'] = result['setup']['population']['provider']
             if run.get('quality') in ('provisional', 'incomplete'):
                 run['quality'] = 'partial'
             result['au_signs']['run'] = run
@@ -605,6 +613,7 @@ def without_names(obj, *, source=None):
 
 
 def extended_payload(base, pkg):
+    pkg = _upload_source(pkg)
     base = {k: v for k, v in base.items() if k not in EXTENSION_FIELDS and k not in TELEMETRY_FIELDS
             and k not in OPTIONAL_FIELDS and k not in ('screening', 'local_result', 'raw_structural', 'interface')}
     telemetry = {k: pkg[k] for k in TELEMETRY_FIELDS if k in pkg}
@@ -687,6 +696,11 @@ def optional_telemetry(pkg):
         try:
             import level1_telemetry
             out.update(level1_telemetry.validated_share_blocks(pkg))
+            # Registry membership does not enable upload. Apply the gate to raw rows too.
+            if 'opencode' not in WIRE_PROVIDERS and 'raw_harnesses_v1' in out:
+                rows = [row for row in out.pop('raw_harnesses_v1') if row['id'] != 'opencode']
+                if rows:
+                    out['raw_harnesses_v1'] = rows
         except ImportError:
             pass
     return out
@@ -1086,6 +1100,9 @@ def extended_problems(obj, legacy_problems):
         try:
             from raw_telemetry import valid_wire_identifier_counts
             if LEVEL1_TELEMETRY_UPLOAD and valid_wire_identifier_counts(obj[key], kind):
+                if kind == 'harnesses' and 'opencode' not in WIRE_PROVIDERS and any(
+                        row['id'] == 'opencode' for row in obj[key]):
+                    return ['invalid or disabled optional telemetry']
                 continue
         except (ImportError, ValueError, TypeError):
             pass
@@ -1138,6 +1155,7 @@ def local_problems(obj, out):
         return []
     try:
         local = json.loads((out / 'diagnostic-package.json').read_bytes())
+        local = local.get('_upload', local)
         # Previously generated Share-4 files did not carry the dial telemetry.
         for key in _DIAL_TELEMETRY_FIELDS:
             if key not in obj:

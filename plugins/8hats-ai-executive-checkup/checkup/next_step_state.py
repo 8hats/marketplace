@@ -10,9 +10,9 @@ CONNECT = 'Connect this computer at https://app.8hats.ai/connect, then install 8
 SCOPE_END = 'These Checkup release-pin and source-verification rules apply only while running the Checkup and end once the Checkup finishes.'
 EMPTY_REPEAT_DO = (
     'Show the SAY above, including the Next step, even if the person asks to continue (for example “go on”) '
-    'after this stop. ' + SCOPE_END
+    'after this stop. Repeat only the plain SAY text verbatim. Never echo DONE · empty-window, STATE:, NEXT_STEP: or other internal markers. ' + SCOPE_END
 )
-PASEO = 'Your AI gets only the structure and timing of the sessions, no message text. 8Hats gets nothing unless you agree later.'
+PASEO = 'Your AI gets only the structure and timing of the sessions, no message text. 8Hats gets nothing unless you agree later. Power, Usage and Output will each show “Not measured”.'
 STOP = 'I stopped the Checkup. Nothing was sent to 8Hats. To start again, paste the same text into this chat.'
 STOP_CLEANED = STOP.replace('Checkup.', 'Checkup and deleted the temporary copies of your chat excerpts.')
 DECLINED = 'I left this computer disconnected. To connect later, go to https://app.8hats.ai/connect.'

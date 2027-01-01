@@ -457,7 +457,7 @@ def reminder(cls, text, on):
             f'Add a {REPEAT_DAYS}-day reminder</button>')
 
 
-def first_screen(a, case, fx, rs, window, slot, tool, status_html):
+def first_screen(a, case, fx, rs, window, slot, tool, status_html, local_only=False):
     """(extra class, left column, picture)."""
     ev, chats = fx['done_evidence'], a.get('chats')
     problem = fx['advice']['headline'] if case == 'problem' else None
@@ -499,6 +499,8 @@ def first_screen(a, case, fx, rs, window, slot, tool, status_html):
         ask = 'See your tasks in detail, and s' + compare if rs[2]['count'] else 'S' + compare
     lead = f'<p class="big">{ask}</p>' if asks else ''
     note = f'<p class="nt">Copies a prompt for your {html.escape(tool)} chat. You approve what is uploaded.</p>' if asks else ''
+    if local_only:
+        return ('', body + status_html, 'r-lanes' if problem else 'r-proof')
     body += f'<div class="act">{lead}{detail_link(a, "btn xl")}{note}{slot}{status_html}</div>'
     return ('', body, 'r-lanes' if problem else 'r-proof')
 
@@ -568,7 +570,7 @@ def comparison(a, case, fx, rs, share):
                          f'AI reported finishing a {"smaller" if mine < theirs else "larger"} share of your business tasks.')
     if can:
         keep = ('<p class="mt12">Get the detailed report to keep this comparison in your account. Only you can see it.</p>'
-                if a['href'] == '#detail-prompt' else '')
+                if not a.get('local_only') and a['href'] == '#detail-prompt' else '')
         tail = ('<p class="cav">More AI agents or hours does not mean better results. Two AI agents working for one hour count as two AI agent-hours. '
                 'This is one example, not a target.</p>'
                 f'<p class="duo mt16"><a class="ghost" href="{link("https://app.8hats.ai/best-performers", "compare")}">See how I compare</a>{share_button}</p>'
@@ -617,12 +619,14 @@ def locks(a, fx):
             f'<div class="three mt16">{"".join(cards)}</div>{"".join(f"""<p class="mt12">{x}</p>""" for x in rest)}<p class="mt16">{detail_link(a, "btn")}</p></section>')
 
 
-def fix(case, advice, where='', uncertain=False):
+def fix(case, advice, where='', uncertain=False, local_only=False):
     """The one action: the prompt for the main problem, why it is for this person, and the number to watch."""
     # «Fix» names a problem, so it is used only when one was found.
     title = ('Not ready for the full report? Fix this one thing.' if advice['named'] else
              'One thing you can set up today' if case == 'limited' else 'Keep it that way' if case == 'clean' and advice['id'] == 'nothing' else
              'Not ready for the full report? Try this one thing.')
+    if local_only and title.startswith('Not ready'):
+        title = 'One thing you can set up today'
     told = advice['headline'] or advice['id'] == 'proof' and advice['reading']['n'] > 1         # the first screen already says it
     say = '' if told else f'<p data-finding>{html.escape(advice["say"], False)}</p>'
     why = why_line(advice, where)
@@ -731,17 +735,19 @@ def more(a, case, rs, chat_note, local, findings_html, image):
     if insight and profile and (page.get('limits') or {}).get('labels'):
         insight += f'<p class="nt">{LESS_CERTAIN}</p>'
     body += insight + evidence + how_we_count(a, rs, chat_note)
-    body += f'<p><a class="quiet" href="{to("#prompts")}"{opens}>Explore the prompts in your free detailed report →</a></p>'      # no second prompt here
+    if not a.get('local_only'):
+        body += f'<p><a class="quiet" href="{to("#prompts")}"{opens}>Explore the prompts in your free detailed report →</a></p>'      # no second prompt here
     if local:
         body += setup_change(a, to)
     d = a['driver']
     if d:
         caveat = '<p class="nt">Based on the available history.</p>' if a.get('partial') else ''
         opened = 'Open the detailed report' if local else 'See your driving style in the detailed report'
+        driver_link = '' if a.get('local_only') else f'<a class="quiet" href="{to("#driver")}"{opens}>{opened} →</a>'
         button = f'<div class="tr">{CARD_BUTTON}</div>' if image else ''
         body += (f'<details class="tap driver-link"><summary>Discover your AI driver style</summary><div class="in" id="driver">'
                  f'<p class="nt">What kind of AI driver are you?</p><h3>{d["title"]}</h3><p>{d["teaser"]}</p>{caveat}'
-                 f'<a class="quiet" href="{to("#driver")}"{opens}>{opened} →</a>{button}{im("r-" + d["key"], ALT["r-" + d["key"]], "pic")}</div></details>')
+                 f'{driver_link}{button}{im("r-" + d["key"], ALT["r-" + d["key"]], "pic")}</div></details>')
     if not evidence:
         body += retention(a, active, tasks)
     body += invite(a)      # the LinkedIn card and post, where this report has them
@@ -767,8 +773,10 @@ def result_dialog(share, sample):
             f'<p class="nt mt8" id="result-text">{html.escape(share_text(share, sample))}</p></dialog>')
 
 
-def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI agent', about_html=None, status_html=''):
+def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI agent', about_html=None, status_html='', local_only=False):
     """slot, findings_html, about_html and status_html are trusted HTML from the caller. slot holds the upload instruction."""
+    if local_only:
+        a = dict(a, local_only=True)
     fx, window = facts(a, upload), window_of(a)
     rs, chat_note = readings(a)
     case = case_of(a, fx, rs, status_html)
@@ -780,10 +788,10 @@ def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI ag
     sample = '<span class="sample">Sample data</span>' if a['ex'] else ''
     header = f'<header><div class="lg">{im("logo", "8Hats Lab")}<span class="tag">{tag}</span>{sample}</div>{header_share}</header>'
     compared = comparison(a, case, fx, rs, share)
-    screen, body, art = first_screen(a, case, fx, rs, window, '' if limited else slot, tool, status_html)
+    screen, body, art = first_screen(a, case, fx, rs, window, '' if limited else slot, tool, status_html, local_only)
     panel = (f'<section class="w" aria-labelledby="finding"><div class="band find {screen}" data-case="{case}"><div>{body}</div>'
              f'<div class="side">{im(art, ALT.get(art, ""), "")}</div></div></section>')
-    middle = compared + ('' if limited else locks(a, fx))
+    middle = compared + ('' if limited or local_only else locks(a, fx))
     why = request = ''
     if limited:
         chats = a.get('chats')
@@ -793,11 +801,15 @@ def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI ag
                'one message moves a share a long way, and the reading says more about chance than about how you work.</p>'
                f'<p class="mt8">{method("limited")}</p></div></details>')
         # No main upload action on a history this short; the instruction stays one tap away.
-        if slot or a['href'] != '#detail-prompt':
+        if not local_only and (slot or a['href'] != '#detail-prompt'):
             action = '' if a['href'] == '#detail-prompt' else f'<p>{detail_link(a, "ghost")}</p>'
             request = f'<details class="fold send"><summary>Get the detailed report</summary><div class="in">{slot}{action}</div></details>'
     about = f'<details class="fold" id="upload"><summary>What is uploaded</summary><div class="in">{ABOUT if about_html is None else about_html}</div></details>'
+    if local_only:
+        about = ''
     rest = f'<section class="sec w" aria-label="More">{why}{request}{more(a, case, rs, chat_note, local, findings_html, image)}{about}</section>'
     footer = f'<footer><span>8Hats AI Executive Checkup. Your chats stay private. Free accounts join the Benchmark to open the Detailed Report. Paid accounts can keep results private.</span>{method("footer")}</footer>'
-    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, fx['advice'], fx['where'], fx['limits']['labels']) + comeback(case, fx, window) + rest + '</main>' + footer
+    if local_only:
+        footer = f'<footer><span>8Hats AI Executive Checkup. Your chats stay private.</span>{method("footer")}</footer>'
+    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, fx['advice'], fx['where'], fx['limits']['labels'], local_only) + comeback(case, fx, window) + rest + '</main>' + footer
             + result_dialog(share, a['ex']) + (share_preview(image) if image else '') + dialogs(a))

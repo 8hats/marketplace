@@ -877,7 +877,7 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
             'This run has no verified 8Hats receipt link. Open your 8Hats account → Reports to check whether the result arrived before uploading again.' if upload_status == 'unverified-receipt' else
             'Review the file with your AI agent before you approve the upload. You can also keep this report local.')
     # Keep empty/setup and scan-only explanations. Failure details stay in local diagnostics.
-    explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') == [au_report.SCAN_ONLY_REASON])
+    explain = ((pkg.get('counts') or {}).get('sessions') == 0 or pkg.get('scan_reasons') in ([au_report.SCAN_ONLY_REASON], au_report.PASEO_ONLY))
     status = au_report.scan_banner(pkg) if explain and not example else ''
     data = short_input(pkg, example=example, brand=brand)
     kit = _kit_build()
@@ -893,7 +893,12 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     scripts = copy_script or au_report.COPY
     local_profile = not example and not pkg.get('scan_reasons') and data['setup']['status'] == 'tested'
     host = pkg.get('_report_host')
-    page, _ = kit.short_page(data, slot, head, scripts, local_profile=local_profile, upload=upload,
+    local_only = bool(pkg.get('_local_only'))
+    if local_only:
+        from flow import LOCAL_ONLY
+        status += f'<p role="status">{escape(LOCAL_ONLY)}</p>'
+        slot = ''
+    page, _ = kit.short_page(data, slot, head, scripts, local_only=local_only, local_profile=local_profile, upload=upload,
                              labelled_in_part=data['short_page_v1']['limits'] is not None and _labelled_in_part(pkg),
                              findings_html=_output_note(pkg, data) + _business_note(pkg, data),
                              tool=host if host in ('Claude Code', 'Codex') else 'AI agent',

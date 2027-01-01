@@ -110,6 +110,9 @@ HTTP_TIMEOUT = 20
 RAW_SKELETON_FILE = 'diagnostic-raw-skeleton.json'
 BENCHMARK_DAILY_FILE = 'diagnostic-benchmark-daily.json'
 ANSWERS_FILE = 'answers.json'       # in checkup-out: the person's answers (consent, the number to watch, the offer, …)
+LOCAL_ONLY = ('Your Short Report is ready on this computer. Uploading OpenCode results to your 8Hats account '
+              'is not enabled yet, so nothing was sent.')
+LOCAL_EXCLUDED = 'OpenCode sessions are in your local report only. This upload excludes them.'
 PREVIEW_FILE = 'preview.json'       # in checkup-work: counts only, from prepare --preview; no message text
 SCAN_INDEX_FILE = 'scan-index.json' # in checkup-work: empty/out-of-window file cache (size, mtime_ns); no message text
 PROGRESS_FILE = 'progress.json'     # in checkup-work: aggregate scan heartbeat counters only (no paths, no text)
@@ -394,6 +397,9 @@ def choose_agent(sessions, limit=None):
         return limit
     counts = {p: sum(s['provider'] == p for s in sessions) for p in AGENTS}
     host = detect_agent()
+    # A launcher with an empty store is not evidence for a provider.
+    if host == 'opencode' and not counts[host]:
+        host = None
     return max(AGENTS, key=lambda p: (counts[p], p == host))
 
 
@@ -1345,7 +1351,7 @@ def _state_events(sessions, tz):
     return saved
 
 
-def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts, *, scan_index=None, progress=None):
+def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts, *, upload=False, scan_index=None, progress=None):
     """The Share-4 counters' own continuous read.
 
     The counters cover the 14 completed UTC days before the scan end, which begin before the local window. They are
@@ -1364,6 +1370,8 @@ def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_start
     if start >= lo:
         return None
     providers = (a.agent,) if a.agent else tuple(AGENTS)
+    if upload or (not setup.OPENCODE_UPLOAD and not any(s['provider'] == 'opencode' for s in sessions)):
+        providers = tuple(p for p in providers if p != 'opencode')
     skip_empty = _matching_scan_empty(scan_index, start, hi, a.include_sdk, providers, for_boundary=True)
     stats = {}
     wide = d.read_sessions(Path(a.home), start, hi, False, a.include_sdk, providers=providers, stats=stats,
@@ -1394,6 +1402,8 @@ def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_start
     # before the window start: a crossing session replaces its run copy, one wholly before it is added.
     kept, replaces, moved_its, moved_all, starts = [], [], [], [], []
     for session in wide:
+        if upload and session['provider'] == 'opencode':
+            continue
         events = session['events']
         before = sum(e[0] < lo for e in events)
         if not before:
@@ -1433,9 +1443,118 @@ def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_start
     return boundary
 
 
-def cmd_prepare(a):
+def _stage_history(a, work, window, tz, author_filter, measurement, scan_index,
+                   names, gold_key, gold_batch, cal_keys, sessions, mech, its, all_items,
+                   label_starts, sampling, info, upload):
     import au_run
     import au_signs
+    # Event times are stored in the person's zone (with their offset), so the report needs no time-zone database.
+    primary = [s for s in sessions if s['provider'] == info['agent']]
+    primary_minutes = d.mechanics(primary)['agent_active_minutes']
+    primary_days = len({local(e[0], tz).date() for s in primary for e in s['events'] if e[1] == 'person'})
+    profiles = au_run.provider_profiles(sessions, window, info['agent'], a.include_sdk, a.home, tz, bounded=measurement is not None)
+    state = {'tool_version': TOOL_VERSION, 'window': window, 'author_filter': author_filter, 'mech': mech,
+             'agent': info['agent'], 'local_times': True,
+             'agent_limit': a.agent, 'history_errors': info['history_errors'],
+             'scan_bounds': info['scan_bounds'], 'include_sdk': bool(a.include_sdk),
+             'clock_skew': info['clock_skew'], 'partial_dates': info.get('partial_dates', False),
+             'warnings': info['warnings'], 'lost_stores': info['lost_stores'],
+             'unreadable_by_harness': info['unreadable_by_harness'],
+             'unreadable_until': info['unreadable_until'],
+             'eligible_items': len(all_items), 'benchmark_lookback': info['benchmark_lookback'],
+             'sdk_excluded': info['sdk_sessions'] if not a.include_sdk else 0,
+             'session_providers': [s['provider'] for s in sessions],
+             'setup_profile': profiles[info['agent']].pop('setup'),
+             'events': _state_events(sessions, tz),
+             'items': [{'id': i['id'], 'session': i['session'], 'event': i.get('event'), 'person': bool(i['person']),
+                        'agent_before': bool(i['agent_before'])} for i in its],
+             'batches': names, 'gold': gold_key, 'gold_batch': gold_batch,
+             'calibration': {'files': list(CAL_FILES[:len(cal_keys)]), 'keys': cal_keys} if cal_keys else None}
+    if info.get('paseo_used'):
+        state['interface'] = 'paseo'
+    if not sessions and info.get('automated_left_out'):
+        state['automated_left_out'] = info['automated_left_out']
+    if _paseo_left_out(a.home):
+        state['paseo_left_out'] = True
+    if info.get('tz_source'):
+        state.update(tz_source=info['tz_source'], tz_certainty=info['tz_certainty'])
+    if 'activity_review' in info:
+        import activity_projection
+        state['activity_review'] = activity_projection.stage(info['activity_review'], its)
+        import quality_changes
+        state['quality_marks_v1'] = quality_changes.stage(sessions)
+    elif not PROJECT_ACTIVITY and info.get('agent_activity') is not None:
+        state['agent_activity'] = info['agent_activity']  # local only
+    if 'local_activity_review' in info:
+        import activity_projection
+        state['local_activity_review'] = activity_projection.stage(info['local_activity_review'], its)
+    state['label_sampling'] = sampling
+    if label_starts is not None:
+        state['label_starts'] = label_starts
+        if its:
+            earliest = _label_item_time(its[0], sessions)
+            latest = _label_item_time(its[-1], sessions)
+            state['label_span_seconds'] = (latest - earliest).total_seconds()
+    if info.get('setup_only'):
+        state['setup_only'] = True
+    elif sessions and not its and all(s.get('structure_only') for s in sessions):
+        state['structure_only_only'] = True
+    if a.request:
+        state['request'] = a.request
+    if measurement:
+        state['incomplete_coverage'] = info['incomplete_coverage'] or any(
+            s.get('setup_counter', {}).get('boundary_fields') for s in sessions)
+    state.update(setup.local_telemetry(sessions, a.home, mech['days'], tz, [state['setup_profile'], *(row['setup'] for row in profiles.values() if 'setup' in row)],
+                                       bounded=measurement is not None, as_of=dt.datetime.fromisoformat(info['scan_bounds'][1])))
+    # 7.24: the minimal machine/agent binding (SPEC-checkup-extended §1); absent if the id cannot be stored.
+    binding = setup.checkup_binding(info['agent'])
+    if binding is not None:
+        state['binding'] = binding
+    if importlib.util.find_spec('raw_skeleton') is not None:
+        try:
+            import raw_skeleton
+
+            state['raw_skeleton_v1'] = raw_skeleton.stage(sessions, its, label_starts, tz)
+            if label_starts is not None:
+                _mark_omitted(state['raw_skeleton_v1'], sessions, all_items, its)
+        except Exception:
+            _clear_artifact(Path(a.out).resolve() / RAW_SKELETON_FILE)
+            print('Warning: raw telemetry staging failed and was skipped.', file=sys.stderr)
+    if 'raw_skeleton_v1' in state and not a.days and not (state.get('request') or {}).get('measurement_window'):
+        try:
+            boundary = benchmark_boundary(a, info['scan_bounds'], tz, sessions, its, all_items, label_starts,
+                                          upload=upload, scan_index=scan_index, progress=_progress_callback(work, 'scan_boundary'))
+        except Exception:
+            boundary = None
+            print('Warning: the benchmark boundary read failed; the first benchmark day stays partial.', file=sys.stderr)
+        if boundary:
+            state['benchmark_boundary'] = boundary
+    if 'raw_skeleton_v1' in state:
+        state['cursor_rules_present'] = setup.cursor_rules_present(sessions, a.home)
+    if importlib.util.find_spec('provider_minutes') is not None:
+        # provider-minutes-1: vendor codes per session from the recorded reply/turn models; no model names are kept
+        import provider_minutes
+        try:
+            state[provider_minutes.STATE_KEY] = provider_minutes.stage(sessions)
+        except Exception:
+            state.pop(provider_minutes.STATE_KEY, None)
+    if importlib.util.find_spec('level1_telemetry') is not None:
+        import level1_telemetry
+        try:
+            state[level1_telemetry.STATE_KEY] = level1_telemetry.stage(sessions)
+        except Exception:
+            state.pop(level1_telemetry.STATE_KEY, None)
+    state['au_evidence'] = au_signs.prepare(sessions, its, starts=label_starts)
+    state['au_dropped_lines'] = info['dropped_lines']
+    state['au_sdk_included'] = a.include_sdk
+    state['au_window_mode'] = 'custom' if a.days or measurement else 'default'
+    state['au_providers'] = profiles
+    state['au_provider_order'] = [s['provider'] for s in sessions]
+    return state  # staged history
+
+
+def cmd_prepare(a):
+    import au_run
     work = Path(a.work).resolve()
     if sources.LAUNCH and sources.CURRENT.get() is None:
         sys.exit('Run next and confirm the history folders first.')
@@ -1540,107 +1659,29 @@ def cmd_prepare(a):
         name = f'batch-{b:03d}.jsonl'
         names.append(name)
         (work / 'units' / name).write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
-    # Event times are stored in the person's zone (with their offset), so the report needs no time-zone database.
-    primary = [s for s in sessions if s['provider'] == info['agent']]
-    primary_minutes = d.mechanics(primary)['agent_active_minutes']
-    primary_days = len({local(e[0], tz).date() for s in primary for e in s['events'] if e[1] == 'person'})
-    profiles = au_run.provider_profiles(sessions, window, info['agent'], a.include_sdk, a.home, tz, bounded=measurement is not None)
-    state = {'tool_version': TOOL_VERSION, 'window': window, 'author_filter': author_filter, 'mech': mech,
-             'agent': info['agent'], 'local_times': True,
-             'agent_limit': a.agent, 'history_errors': info['history_errors'],
-             'scan_bounds': info['scan_bounds'], 'include_sdk': bool(a.include_sdk),
-             'clock_skew': info['clock_skew'], 'partial_dates': info.get('partial_dates', False),
-             'warnings': info['warnings'], 'lost_stores': info['lost_stores'],
-             'unreadable_by_harness': info['unreadable_by_harness'],
-             'unreadable_until': info['unreadable_until'],
-             'eligible_items': len(all_items), 'benchmark_lookback': info['benchmark_lookback'],
-             'sdk_excluded': info['sdk_sessions'] if not a.include_sdk else 0,
-             'session_providers': [s['provider'] for s in sessions],
-             'setup_profile': profiles[info['agent']].pop('setup'),
-             'events': _state_events(sessions, tz),
-             'items': [{'id': i['id'], 'session': i['session'], 'event': i.get('event'), 'person': bool(i['person']),
-                        'agent_before': bool(i['agent_before'])} for i in its],
-             'batches': names, 'gold': gold_key, 'gold_batch': gold_batch,
-             'calibration': {'files': list(CAL_FILES[:len(cal_keys)]), 'keys': cal_keys} if cal_keys else None}
-    if info.get('paseo_used'):
-        state['interface'] = 'paseo'
-    if not sessions and info.get('automated_left_out'):
-        state['automated_left_out'] = info['automated_left_out']
-    if _paseo_left_out(a.home):
-        state['paseo_left_out'] = True
-    if info.get('tz_source'):
-        state.update(tz_source=info['tz_source'], tz_certainty=info['tz_certainty'])
-    if 'activity_review' in info:
-        import activity_projection
-        state['activity_review'] = activity_projection.stage(info['activity_review'], its)
-        import quality_changes
-        state['quality_marks_v1'] = quality_changes.stage(sessions)
-    elif not PROJECT_ACTIVITY and info.get('agent_activity') is not None:
-        state['agent_activity'] = info['agent_activity']  # local only
-    if 'local_activity_review' in info:
-        import activity_projection
-        state['local_activity_review'] = activity_projection.stage(info['local_activity_review'], its)
-    state['label_sampling'] = sampling
-    if label_starts is not None:
-        state['label_starts'] = label_starts
-        earliest = _label_item_time(its[0], sessions)
-        latest = _label_item_time(its[-1], sessions)
-        state['label_span_seconds'] = (latest - earliest).total_seconds()
-    if info.get('setup_only'):
-        state['setup_only'] = True
-    elif preview.get('structure_only_only') and not its:
-        state['structure_only_only'] = True
-    if a.request:
-        state['request'] = a.request
-    if measurement:
-        state['incomplete_coverage'] = info['incomplete_coverage'] or any(
-            s.get('setup_counter', {}).get('boundary_fields') for s in sessions)
-    state.update(setup.local_telemetry(sessions, a.home, mech['days'], tz, [state['setup_profile'], *(row['setup'] for row in profiles.values() if 'setup' in row)],
-                                       bounded=measurement is not None, as_of=dt.datetime.fromisoformat(info['scan_bounds'][1])))
-    # 7.24: the minimal machine/agent binding (SPEC-checkup-extended §1); absent if the id cannot be stored.
-    binding = setup.checkup_binding(info['agent'])
-    if binding is not None:
-        state['binding'] = binding
-    if importlib.util.find_spec('raw_skeleton') is not None:
-        try:
-            import raw_skeleton
 
-            state['raw_skeleton_v1'] = raw_skeleton.stage(sessions, its, label_starts, tz)
-            if label_starts is not None:
-                _mark_omitted(state['raw_skeleton_v1'], sessions, all_items, its)
-        except Exception:
-            _clear_artifact(Path(a.out).resolve() / RAW_SKELETON_FILE)
-            print('Warning: raw telemetry staging failed and was skipped.', file=sys.stderr)
-    if 'raw_skeleton_v1' in state and not a.days and not (state.get('request') or {}).get('measurement_window'):
-        try:
-            boundary = benchmark_boundary(a, info['scan_bounds'], tz, sessions, its, all_items, label_starts,
-                                          scan_index=scan_index, progress=_progress_callback(work, 'scan_boundary'))
-        except Exception:
-            boundary = None
-            print('Warning: the benchmark boundary read failed; the first benchmark day stays partial.', file=sys.stderr)
-        if boundary:
-            state['benchmark_boundary'] = boundary
-    if 'raw_skeleton_v1' in state:
-        state['cursor_rules_present'] = setup.cursor_rules_present(sessions, a.home)
-    if importlib.util.find_spec('provider_minutes') is not None:
-        # provider-minutes-1: vendor codes per session from the recorded reply/turn models; no model names are kept
-        import provider_minutes
-        try:
-            state[provider_minutes.STATE_KEY] = provider_minutes.stage(sessions)
-        except Exception:
-            state.pop(provider_minutes.STATE_KEY, None)
-    if importlib.util.find_spec('level1_telemetry') is not None:
-        import level1_telemetry
-        try:
-            state[level1_telemetry.STATE_KEY] = level1_telemetry.stage(sessions)
-        except Exception:
-            state.pop(level1_telemetry.STATE_KEY, None)
-    state['au_evidence'] = au_signs.prepare(sessions, its, starts=label_starts)
-    state['au_dropped_lines'] = info['dropped_lines']
-    state['au_sdk_included'] = a.include_sdk
-    state['au_window_mode'] = 'custom' if a.days or measurement else 'default'
-    state['au_providers'] = profiles
-    state['au_provider_order'] = [s['provider'] for s in sessions]
+    def stage(rows, totals, selected, eligible, starts, sample, scan, *, upload=False):
+        return _stage_history(a, work, window, tz, author_filter, measurement, scan_index,
+                              names, gold_key, gold_batch, cal_keys, rows, totals, selected, eligible,
+                              starts, sample, scan, upload)
+
+    state = stage(sessions, mech, its, all_items, label_starts, sampling, info)
+    if (not setup.OPENCODE_UPLOAD and 'opencode' in state['session_providers']
+            and set(state['session_providers']).intersection(setup.WIRE_PROVIDERS)):
+        from agent_activity import upload_history
+        kept = upload_history(sessions, its, all_items, label_starts, sampling,
+                              lambda item, rows: local(_label_item_time(item, rows), tz).date().isoformat())
+        if kept:
+            rows = kept[0]
+            scan = dict(info, agent=choose_agent(rows), paseo_used=any(
+                s.get('launcher') == 'paseo' or s.get('structure_only') for s in rows))
+            scan.pop('local_activity_review', None)
+            for key in ('history_errors', 'lost_stores', 'benchmark_lookback'):
+                scan[key] = [p for p in scan[key] if p != 'opencode']
+            totals = d.mechanics(rows)
+            totals.update(days=mech['days'], active_days=len({
+                local(e[0], tz).date() for row in rows for e in row['events'] if e[1] == 'person'}))
+            state['upload_state'] = stage(rows, totals, *kept[1:], scan, upload=True)
     (work / 'state.json').write_text(json.dumps(state), encoding='utf-8')
     try:
         (work / SCAN_INDEX_FILE).unlink(missing_ok=True)
@@ -1987,75 +2028,9 @@ def work_potential(state, sessions, items, labels, reliable):
     return result
 
 
-def cmd_report(a):
-    import au_run
-    import steps
-    work = Path(a.work).resolve()
-    _gate(Path(a.out).resolve(), 'consent', work=work)
+def _report_history(a, work, state, labels, lab, check, control, drift, cal, scan_only, upload):
+    import au_run, steps
     answers = steps.answers(a.out)
-    au_run.require_ratings(answers)
-    state = _state(work)
-    # 7.25 scan-only: no labelling worker. The run still ends with a report from the scan; every reading that needs labels
-    # stays unavailable (null, never a made-up zero) and the stage is recorded for our analysis.
-    scan_only = (state.get('structure_only_only') or labeller_unavailable(work)) and not state.get('setup_only')
-    if scan_only:
-        _rr('stage', work, 'label', 'skipped:no_worker')
-        _rr('calibration', work, 'none')
-        print('Paseo supplied structure and timing only.' if state.get('structure_only_only') else
-              NO_WORKER + ' The report shows the scan results.')
-    if not (work / 'units').exists():
-        if getattr(a, 'benchmark_role', None):
-            import benchmark_daily
-
-            path = Path(a.out).resolve() / BENCHMARK_DAILY_FILE
-            try:
-                daily = benchmark_daily.read_export(path)
-                if (a.benchmark_days is not None and a.benchmark_days != daily['window_days']
-                        or a.benchmark_day_policy is not None and a.benchmark_day_policy != daily['day_policy']):
-                    raise ValueError('Benchmark window does not match the saved export.')
-                daily.pop('role_sub', None)
-                daily.update(a.benchmark_role, role_confirmed=True)
-                if benchmark_daily.problems(daily):
-                    raise ValueError('Benchmark role failed validation.')
-                _write_private_bytes(path, benchmark_daily.export_bytes(daily))
-            except (OSError, ValueError):
-                sys.exit('Benchmark role could not be confirmed on the saved local export.')
-            print('Benchmark role confirmed in the local export.')
-            return 0
-        sys.exit('the text was already deleted: this run has been reported; see the output folder')
-    cal = None if scan_only else calibration_result(work, state)
-    if cal is not None and not cal.get('passed'):  # spec v2 step 5a: no numbers from a labelling that failed its check
-        _rr('stage', work, 'label', 'failed:batches_incomplete' if cal.get('pending') else 'failed:calibration_failed')
-        sys.exit('not reported: ' + (f"label {cal['pending']} first ({cal['problem']})" if cal.get('pending') else
-                 "the labelling check before the batches did not pass twice, so the numbers would not be comparable") +
-                 '. Run ' + _cmd(work, a.out, 'next') + '. Nothing was sent.')
-    all_labels, problems = ({}, {}) if scan_only else load_labels(work, state)
-    if problems:                              # finding 14: no memo from part of the labels, and the batches stay to fix them
-        _rr('stage', work, 'label', 'failed:batches_incomplete')
-        sys.exit('not reported, nothing deleted: ' + '; '.join(f'{k}: {v}' for k, v in sorted(problems.items()))
-                 + ' — redo those batches as TASK.md says, then run status and report again')
-    lab = labeller(work)
-    if not lab and not state.get('setup_only') and not scan_only:       # E10
-        _rr('stage', work, 'label', 'failed:no_known_model')
-        sys.exit('labels/LABELLER.txt ' + labeller_problem(_labeller_line(work)) + ': write one line with your product and '
-                 'the worker model, then run report again')
-    gold = state['gold']
-    items_ = _read_json(HERE / 'gold.json')['items']
-    scored = [(uid, all_labels[uid]) for uid in gold if uid in all_labels]
-    # the in-run check scores the pair (kind, claims_done), as the calibration does
-    ok_ = lambda it, x: _gold_ok(it, x['kind'], x['claims_done'])
-    agree = sum(1 for uid, x in scored if ok_(items_[gold[uid]], x))
-    control_labels = [{'index': gold[uid], 'kind': x['kind'], 'claims_done': x['claims_done'], 'work': x['work']} for uid, x in scored]
-    check = {'control_messages': len(gold), 'labelled': len(scored), 'agreed': agree,
-             'passed': bool(scored) and len(scored) == len(gold) and agree / len(scored) >= RELIABLE}
-    by_batch = state.get('gold_batch') or {}
-    half = math.ceil(len(state['batches']) / 2)
-    halves = [[(uid, x) for uid, x in scored if (by_batch.get(uid) or 0) <= half], [(uid, x) for uid, x in scored if (by_batch.get(uid) or 0) > half]]
-    hits = [sum(1 for uid, x in h if ok_(items_[gold[uid]], x)) for h in halves]
-    control = {'agreed': agree, 'of': len(scored), 'first_half_agreed': hits[0], 'first_half_of': len(halves[0]),
-               'second_half_agreed': hits[1], 'second_half_of': len(halves[1])}
-    drift = bool(halves[0] and halves[1]) and hits[1] / len(halves[1]) < hits[0] / len(halves[0]) - DRIFT
-    labels = {k: v for k, v in all_labels.items() if k not in gold}
     if state.get('raw_skeleton_v1') and state.get('activity_review'):
         import raw_skeleton
         labels = raw_skeleton.resolve_turns(state['raw_skeleton_v1'], state['items'], labels)
@@ -2144,12 +2119,7 @@ def cmd_report(a):
         pkg['logs'] = LOG_CODES[state['agent']]
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    package_file = out / 'diagnostic-package.json'
-    regenerating = package_file.is_file()
-    try:                                      # a choice made with `choose` survives a later report in the same folder
-        old = _read_json(package_file)
-    except (OSError, ValueError):
-        old = {}
+    old = _try_json(out / 'diagnostic-package.json') or {}
     if old.get('chosen_metric') in CHOICES:
         pkg['chosen_metric'] = old['chosen_metric']
         if old['chosen_metric'] == 'own' and old.get('chosen_metric_text'):
@@ -2215,9 +2185,11 @@ def cmd_report(a):
             raw = raw_skeleton.document(state, labels, domain_tasks=domain_tasks, coverage=coverage, jobs=jobs)
             if raw_structural_problems(raw):
                 raise ValueError('raw telemetry failed its privacy check')
-            _write_private(out / RAW_SKELETON_FILE, raw)
+            if not upload:
+                _write_private(out / RAW_SKELETON_FILE, raw)
         except Exception:
-            _clear_artifact(out / RAW_SKELETON_FILE)
+            if not upload:
+                _clear_artifact(out / RAW_SKELETON_FILE)
             print('Warning: raw telemetry could not be safely written and was skipped.', file=sys.stderr)
         else:
             from au_domain import compute_slices
@@ -2225,7 +2197,7 @@ def cmd_report(a):
             if jobs is not None:
                 state['agent_activity'].update(jobs.result(state))
                 # Normal AU cleanup saves this state. With --keep-text there is no cleanup pass.
-                if a.keep_text:
+                if a.keep_text and not upload:
                     _write_private(work / 'state.json', state)
             pkg['domain_slices'] = compute_slices(domain_tasks)
             import observed_activity
@@ -2241,7 +2213,10 @@ def cmd_report(a):
 
         pkg['ateam_v2_dials'] = from_package(pkg, batch_cap_hit='label_starts' in state,
                                             cursor_rules=state.get('cursor_rules_present', False))
-    if 'raw_skeleton_v1' in pkg and importlib.util.find_spec('benchmark_daily') is not None:
+    # Share-4 requires numeric outcomes. Omit this optional block when no estimate is possible.
+    undrawn = any(day.get('drawn') == 0 for day in state.get('label_sampling', {}).get('days', ()))
+    if (not state.get('structure_only_only') and not undrawn and 'raw_skeleton_v1' in pkg
+            and importlib.util.find_spec('benchmark_daily') is not None):
         # Share-4: raw 14-calendar-day counts so the server can recompute any index formula later.
         try:
             import benchmark_daily
@@ -2278,16 +2253,113 @@ def cmd_report(a):
         pkg['business_detail_v1'] = detail
     import observed_activity
     observed_activity.attach(pkg, state, labels, (_try_json(out / ANSWERS_FILE) or {}).get(observed_activity.ANSWER))
+    return pkg, labels, missing
+
+
+def _write_share(out, pkg, labels, check, control_labels):
     share = share_payload(pkg, labels, check, control_labels)
     if pkg.get('chosen_metric'):
-        share['chosen_metric'] = pkg['chosen_metric']      # the code only; own words are not in the file
+        share['chosen_metric'] = pkg['chosen_metric']
     if au_share.SHARE_EXTENDED:
         share = au_share.extended_payload(share, pkg)
     (out / 'diagnostic-share.json').write_text(json.dumps(share, indent=1), encoding='utf-8')
+
+
+def cmd_report(a):
+    import au_run
+    import steps
+    work = Path(a.work).resolve()
+    _gate(Path(a.out).resolve(), 'consent', work=work)
+    answers = steps.answers(a.out)
+    au_run.require_ratings(answers)
+    state = _state(work)
+    # 7.25 scan-only: no labelling worker. The run still ends with a report from the scan; every reading that needs labels
+    # stays unavailable (null, never a made-up zero) and the stage is recorded for our analysis.
+    scan_only = (state.get('structure_only_only') or labeller_unavailable(work)) and not state.get('setup_only')
+    if scan_only:
+        _rr('stage', work, 'label', 'skipped:no_worker')
+        _rr('calibration', work, 'none')
+        print('Paseo supplied structure and timing only.' if state.get('structure_only_only') else
+              NO_WORKER + ' The report shows the scan results.')
+    if not (work / 'units').exists():
+        if getattr(a, 'benchmark_role', None):
+            import benchmark_daily
+
+            path = Path(a.out).resolve() / BENCHMARK_DAILY_FILE
+            try:
+                daily = benchmark_daily.read_export(path)
+                if (a.benchmark_days is not None and a.benchmark_days != daily['window_days']
+                        or a.benchmark_day_policy is not None and a.benchmark_day_policy != daily['day_policy']):
+                    raise ValueError('Benchmark window does not match the saved export.')
+                daily.pop('role_sub', None)
+                daily.update(a.benchmark_role, role_confirmed=True)
+                if benchmark_daily.problems(daily):
+                    raise ValueError('Benchmark role failed validation.')
+                _write_private_bytes(path, benchmark_daily.export_bytes(daily))
+            except (OSError, ValueError):
+                sys.exit('Benchmark role could not be confirmed on the saved local export.')
+            print('Benchmark role confirmed in the local export.')
+            return 0
+        sys.exit('the text was already deleted: this run has been reported; see the output folder')
+    cal = None if scan_only else calibration_result(work, state)
+    if cal is not None and not cal.get('passed'):  # spec v2 step 5a: no numbers from a labelling that failed its check
+        _rr('stage', work, 'label', 'failed:batches_incomplete' if cal.get('pending') else 'failed:calibration_failed')
+        sys.exit('not reported: ' + (f"label {cal['pending']} first ({cal['problem']})" if cal.get('pending') else
+                 "the labelling check before the batches did not pass twice, so the numbers would not be comparable") +
+                 '. Run ' + _cmd(work, a.out, 'next') + '. Nothing was sent.')
+    all_labels, problems = ({}, {}) if scan_only else load_labels(work, state)
+    if problems:                              # finding 14: no memo from part of the labels, and the batches stay to fix them
+        _rr('stage', work, 'label', 'failed:batches_incomplete')
+        sys.exit('not reported, nothing deleted: ' + '; '.join(f'{k}: {v}' for k, v in sorted(problems.items()))
+                 + ' — redo those batches as TASK.md says, then run status and report again')
+    lab = labeller(work)
+    if not lab and not state.get('setup_only') and not scan_only:       # E10
+        _rr('stage', work, 'label', 'failed:no_known_model')
+        sys.exit('labels/LABELLER.txt ' + labeller_problem(_labeller_line(work)) + ': write one line with your product and '
+                 'the worker model, then run report again')
+    gold = state['gold']
+    items_ = _read_json(HERE / 'gold.json')['items']
+    scored = [(uid, all_labels[uid]) for uid in gold if uid in all_labels]
+    # the in-run check scores the pair (kind, claims_done), as the calibration does
+    ok_ = lambda it, x: _gold_ok(it, x['kind'], x['claims_done'])
+    agree = sum(1 for uid, x in scored if ok_(items_[gold[uid]], x))
+    control_labels = [{'index': gold[uid], 'kind': x['kind'], 'claims_done': x['claims_done'], 'work': x['work']} for uid, x in scored]
+    check = {'control_messages': len(gold), 'labelled': len(scored), 'agreed': agree,
+             'passed': bool(scored) and len(scored) == len(gold) and agree / len(scored) >= RELIABLE}
+    by_batch = state.get('gold_batch') or {}
+    half = math.ceil(len(state['batches']) / 2)
+    halves = [[(uid, x) for uid, x in scored if (by_batch.get(uid) or 0) <= half], [(uid, x) for uid, x in scored if (by_batch.get(uid) or 0) > half]]
+    hits = [sum(1 for uid, x in h if ok_(items_[gold[uid]], x)) for h in halves]
+    control = {'agreed': agree, 'of': len(scored), 'first_half_agreed': hits[0], 'first_half_of': len(halves[0]),
+               'second_half_agreed': hits[1], 'second_half_of': len(halves[1])}
+    drift = bool(halves[0] and halves[1]) and hits[1] / len(halves[1]) < hits[0] / len(halves[0]) - DRIFT
+    out = Path(a.out).resolve()
+    package_file = out / 'diagnostic-package.json'
+    regenerating = package_file.is_file()
+    old = _try_json(package_file) or {}
+
+    def compute(source, upload=False):
+        selected = {item['id'] for item in source['items']}
+        subset = {k: v for k, v in all_labels.items() if k in selected}
+        return _report_history(a, work, source, subset, lab, check, control, drift, cal,
+                               scan_only or bool(source.get('structure_only_only')), upload)
+
+    pkg, labels, missing = compute(state)
+    upload_labels = labels
+    share_file = out / 'diagnostic-share.json'
+    if not setup.OPENCODE_UPLOAD and 'opencode' in state.get('session_providers', ()):
+        if state.get('upload_state'):
+            pkg['_upload'], upload_labels, _ = compute(state['upload_state'], True)
+        else:
+            pkg['_local_only'] = True
+            for artifact in (share_file.name, SHARE_PREVIEW_FILE, SHARE_PREVIEW_JSON, CHECKED_FILE):
+                _clear_artifact(out / artifact)
+    if not pkg.get('_local_only'):
+        _write_share(out, pkg.get('_upload', pkg), upload_labels, check, control_labels)
     package_file.write_text(json.dumps(pkg, indent=1), encoding='utf-8')
     pending_handoff = None if regenerating else active_handoff(out)
     # 7.15: the memo's two calls carry the share file's own bytes (the one-click import), so it is made after the file
-    d.report_html(report_context(pkg, work, out), out / 'report.html', a.lang, (out / 'diagnostic-share.json').read_bytes())
+    d.report_html(report_context(pkg, work, out), out / 'report.html', a.lang, share_file.read_bytes() if share_file.exists() else None)
     _rr('stage', work, 'label', 'skipped:setup_only' if state.get('setup_only') else
         'skipped:no_worker' if scan_only else 'ok')        # 7.25 scan-only: kind stays 'full' (closed KINDS), the stage tells
     _rr('calibration', work, 'none' if state.get('setup_only') or scan_only else
@@ -2462,8 +2534,8 @@ def cmd_open(a):
         _gate(f.parent, 'consent', work=a.work)
         pkg = _try_json(f.parent / 'diagnostic-package.json')
         share = f.parent / 'diagnostic-share.json'
-        if isinstance(pkg, dict) and share.is_file():
-            d.report_html(report_context(pkg, a.work, f.parent), f, pkg.get('memo_lang', a.lang), share.read_bytes())
+        if isinstance(pkg, dict) and (share.is_file() or pkg.get('_local_only')):
+            d.report_html(report_context(pkg, a.work, f.parent), f, pkg.get('memo_lang', a.lang), share.read_bytes() if share.is_file() else None)
             (f.parent / HANDOFF_FILE).unlink(missing_ok=True)
             import steps
             steps.write_next_steps(f.parent)
@@ -2492,6 +2564,8 @@ def cmd_open(a):
     if say and not browser:
         status = False
     pkg = _try_json(f.parent / 'diagnostic-package.json') or {}
+    if pkg.get('_local_only') or pkg.get('scan_reasons') == ['Paseo supplied session structure and timing only.']:
+        browser = False  # include the three readings and the scope note even with a browser
     teaser = None
     if say and browser and pkg.get('au_signs'):
         try:
@@ -3016,6 +3090,8 @@ def cmd_share_check(a):
     if upload_hold(a.work):
         sys.exit(UPLOAD_HOLD)
     f = Path(a.out).resolve() / 'diagnostic-share.json'
+    if (_try_json(f.parent / 'diagnostic-package.json') or {}).get('_local_only'):
+        sys.exit(LOCAL_ONLY)
     if not f.exists():
         sys.exit(f'no {f}: run report first')
     data = f.read_bytes()                     # one snapshot: what is checked is what is hashed (upload sends only that)
@@ -3052,7 +3128,10 @@ def cmd_share_check(a):
             summary = au_share.preview_summary(obj) + '\nContains no messages, prompts, or file contents.'
             size, open_label = 'Size', 'Open the preview'
         import observed_activity
-        offer = observed_activity.offer_lines(_try_json(f.parent / 'diagnostic-package.json') or {}, obj,
+        local = _try_json(f.parent / 'diagnostic-package.json') or {}
+        if '_upload' in local:
+            summary += '\n\n' + LOCAL_EXCLUDED
+        offer = observed_activity.offer_lines(local.get('_upload', local), obj,
                                               (_try_json(f.parent / ANSWERS_FILE) or {}).get(observed_activity.ANSWER))
         if offer:
             summary += '\n\n' + '\n'.join(offer)
@@ -3861,6 +3940,8 @@ def cmd_link(a):
     """Option 1: initiate Device Flow (falling back to legacy one-time link on 404) or poll approval."""
     out = Path(a.out).resolve()
     pkg = _try_json(out / 'diagnostic-package.json')
+    if isinstance(pkg, dict) and pkg.get('_local_only'):
+        sys.exit(LOCAL_ONLY)
     if isinstance(pkg, dict) and pkg.get('run_kind') == 'health_check':
         sys.exit('Submit the approved health-check file through Base.')
     up = _try_json(out / UPLOADED_FILE)
@@ -4268,6 +4349,8 @@ def cmd_upload(a):
     only the person's «yes» in the conversation leads here."""
     out = Path(a.out).resolve()
     pkg = _try_json(out / 'diagnostic-package.json')
+    if isinstance(pkg, dict) and pkg.get('_local_only'):
+        sys.exit(LOCAL_ONLY)
     if isinstance(pkg, dict) and pkg.get('run_kind') == 'health_check':
         sys.exit('Submit the approved health-check file through Base.')
     # 7.11: two acts of the person, no third question — the yes to the detailed report in the conversation
