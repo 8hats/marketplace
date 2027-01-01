@@ -57,7 +57,7 @@ Only authorized 8Hats staff can see the full contents. In your 8Hats account, yo
 
 Open the file before deciding. If it changes, you need a fresh preview and must say yes again.
 
-Uploading saves your checked results file to your 8Hats account → Reports so you can see the available result and track changes across runs. Uploading does not opt you in. On a free account, opening the Detailed Report requires joining the 8Hats AI Executive Benchmark publicly or anonymously, sharing only aggregate metrics, never your chats. On a paid plan, you can keep your results private and still open the Detailed Report. If you say no, you keep this report on your computer.
+Uploading saves your Short Report in your 8Hats account → Reports so you can open it there and track changes across runs. Uploading does not opt you in. On a free account, opening the Detailed Report requires joining the 8Hats AI Executive Benchmark publicly or anonymously, sharing only aggregate metrics, never your chats. On a paid plan, you can keep your results private and still open the Detailed Report. If you say no, you keep this report on your computer.
 
 When available, the preview also lists anonymized session and task counts and durations, subscription utilization and estimated API costs, and activity and tool-use statistics. These fields contain no message text, code, file paths, or secrets.
 

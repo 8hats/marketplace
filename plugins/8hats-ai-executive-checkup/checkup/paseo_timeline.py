@@ -1,7 +1,8 @@
 """Paseo as a provider-neutral source.
 
-1. Index: Paseo's agent records (<paseo>/agents/*/*.json). Only metadata is read: id, provider, model, the native session
-   id, the parent/schedule labels. Never cwd, title or text.
+1. Index: Paseo's agent records (paseo.db agents.record_json in Paseo 0.23.0+, with fallback to legacy
+   <paseo>/agents/*/*.json). Only metadata is read: id, provider, model, the native session id, the parent/schedule
+   labels. Never cwd, title or text.
 2. For a Paseo agent whose history this package reads natively (Claude, Codex, Antigravity, Gemini, Kimi), the native
    transcript is the one authoritative stream. The timeline is read only when that native session cannot be found: a Kimi
    session missing from both Kimi stores, or a provider this package has no reader for. One stream per event, so no
@@ -63,54 +64,17 @@ def unwrap_session_id(raw, persistence=None, runtime=None):
     unwrapped id under persistence.metadata.pluginProviderPersistence.data.sessionId
     and runtimeInfo.sessionId.
     """
-    if isinstance(raw, str) and raw:
-        if raw.startswith('plugin:'):
-            try:
-                parsed = json.loads(raw[len('plugin:'):])
-                if isinstance(parsed, dict):
-                    data = parsed.get('data')
-                    if isinstance(data, dict):
-                        inner = data.get('sessionId')
-                        if isinstance(inner, str) and inner:
-                            return inner
-            except ValueError:
-                pass
-        else:
-            return raw
-    if isinstance(persistence, dict):
-        meta = persistence.get('metadata')
-        if isinstance(meta, dict):
-            plugin_meta = meta.get('pluginProviderPersistence')
-            if isinstance(plugin_meta, dict):
-                data = plugin_meta.get('data')
-                if isinstance(data, dict):
-                    inner = data.get('sessionId')
-                    if isinstance(inner, str) and inner:
-                        return inner
-    if isinstance(runtime, dict):
-        rsid = runtime.get('sessionId')
-        if isinstance(rsid, str) and rsid and not rsid.startswith('plugin:'):
-            return rsid
-    return None
+    return pa.unwrap_session_id(raw, persistence, runtime)
 
 
 def index(home):
     """Paseo agents on this host: {agent_id: {...metadata...}}. Any problem gives {} (today's behaviour)."""
-    base = pa.db_path(home).parent / 'agents'
     out = {}
     try:
-        if base.is_symlink() or base.parent.is_symlink():
-            return out
-        paths = sorted(pa.agent_paths(home))
+        records = pa.iter_agent_records(home)
     except OSError:
         return out
-    for path in paths:
-        try:
-            if path.is_symlink() or not path.is_file():
-                continue
-            record = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            continue
+    for record in records:
         if not isinstance(record, dict) or not isinstance(record.get('id'), str):
             continue
         persistence = record.get('persistence') if isinstance(record.get('persistence'), dict) else {}
@@ -183,20 +147,20 @@ def read_agent(home, agent_id):
     path = pa.db_path(home)
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
         raise FileNotFoundError(errno.ENOENT, 'no Paseo database', str(path))
-    db = _connect(path)
     try:
-        _check(db, path)
-        scope = db.execute('SELECT id, min_seq, rewind FROM timeline_scopes WHERE agent_id = ? AND subagent_id IS NULL',
-                           (agent_id,)).fetchone()
-        if scope is None:
-            return [], False
-        damaged = db.execute('SELECT 1 FROM timeline_rows WHERE scope_id = ? AND retired_by IS NULL '
-                             'AND json_valid(row) IS NOT 1 LIMIT 1', (scope[0],)).fetchone()
-        rows = db.execute(_QUERY, (scope[0],)).fetchall()
-    except sqlite3.Error as error:
+        with pa.open_db(path) as db:
+            _check(db, path)
+            scope = db.execute('SELECT id, min_seq, rewind FROM timeline_scopes WHERE agent_id = ? AND subagent_id IS NULL',
+                               (agent_id,)).fetchone()
+            if scope is None:
+                return [], False
+            damaged = db.execute('SELECT 1 FROM timeline_rows WHERE scope_id = ? AND retired_by IS NULL '
+                                 'AND json_valid(row) IS NOT 1 LIMIT 1', (scope[0],)).fetchone()
+            rows = db.execute(_QUERY, (scope[0],)).fetchall()
+    except UnsupportedTimeline:
+        raise
+    except (OSError, sqlite3.Error) as error:
         raise UnsupportedTimeline(path, f'query: {type(error).__name__}')
-    finally:
-        db.close()
     partial = bool(damaged) or (isinstance(scope[1], int) and scope[1] > 1) or scope[2] is not None
     keys = ('item_type', 'timestamp', 'provider', 'turn', 'status', 'error', 'typed', 'has_text', 'tool_kind', 'seq')
     return [dict(zip(keys, row)) for row in rows], partial
@@ -210,33 +174,33 @@ def children(home, wanted, seen=None):
     path = pa.db_path(home)
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
         raise FileNotFoundError(errno.ENOENT, 'no Paseo database', str(path))
-    db = _connect(path)
     try:
-        _check(db, path)
-        scopes = db.execute('SELECT id, agent_id, subagent_id, min_seq, rewind FROM timeline_scopes')
-        for scope, aid, sub, minimum, rewind in scopes:
-            if seen:
-                seen(aid)
-            if sub is None or aid not in wanted:
-                continue
-            if not isinstance(sub, str) or not sub:
-                raise UnsupportedTimeline(path, 'missing subagent id')
-            partial = (isinstance(minimum, int) and minimum > 1) or rewind is not None
-            rows = db.execute(f"""
-                SELECT item_type, json_valid(row),
-                       CASE WHEN json_valid(row) THEN json_extract(row, '$.timestamp') END,
-                       {_LABEL_HINT}
-                FROM timeline_rows WHERE scope_id = ? AND retired_by IS NULL ORDER BY seq_start
-            """, (scope,))
-            stamps = []
-            for kind, valid, stamp, hint in rows:
-                if not valid or hint:
-                    partial = True
-                if valid and kind in ACTIVITY:
-                    stamps.append(stamp)
-            # A prompt resemblance is not proof of a worker-only stream.
-            yield aid, sub, stamps, partial, False
-    except sqlite3.Error as error:
+        with pa.open_db(path) as db:
+            _check(db, path)
+            scopes = db.execute('SELECT id, agent_id, subagent_id, min_seq, rewind FROM timeline_scopes')
+            for scope, aid, sub, minimum, rewind in scopes:
+                if seen:
+                    seen(aid)
+                if sub is None or aid not in wanted:
+                    continue
+                if not isinstance(sub, str) or not sub:
+                    raise UnsupportedTimeline(path, 'missing subagent id')
+                partial = (isinstance(minimum, int) and minimum > 1) or rewind is not None
+                rows = db.execute(f"""
+                    SELECT item_type, json_valid(row),
+                           CASE WHEN json_valid(row) THEN json_extract(row, '$.timestamp') END,
+                           {_LABEL_HINT}
+                    FROM timeline_rows WHERE scope_id = ? AND retired_by IS NULL ORDER BY seq_start
+                """, (scope,))
+                stamps = []
+                for kind, valid, stamp, hint in rows:
+                    if not valid or hint:
+                        partial = True
+                    if valid and kind in ACTIVITY:
+                        stamps.append(stamp)
+                # A prompt resemblance is not proof of a worker-only stream.
+                yield aid, sub, stamps, partial, False
+    except UnsupportedTimeline:
+        raise
+    except (OSError, sqlite3.Error) as error:
         raise UnsupportedTimeline(path, f'child query: {type(error).__name__}')
-    finally:
-        db.close()

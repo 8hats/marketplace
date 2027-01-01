@@ -195,6 +195,9 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
         paseo_ids = pt.session_ids(agents)
         pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS, _kimi_reader.PASEO_SESSIONS = authors, frozenset(automated), paseo_ids, paseo_ids
         activity = agent_activity.Activity(agents) if stats is not None else None
+        local_scope = stats.get('local_activity_scope') if stats is not None else None
+        local_activity = (agent_activity.Activity(agents)
+                          if local_scope is not None and 'opencode' in local_scope.readers else None)
         if stats is not None:
             if authors is not None:
                 stats['paseo_authors'] = True
@@ -203,11 +206,12 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
                 stats['unreadable_until'] = 'unknown'
         native = set()
         out = _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters,
-                             measurement=measurement, native=native, activity=activity,
+                             measurement=measurement, native=native, activity=activity, local_activity=local_activity,
                              skip_empty=skip_empty, progress=progress)
         for store, local_agents in stores:
             out += _read_timelines(store, lo, hi, include_headless, include_sdk, providers, stats, keep_text,
-                                   setup_counters, local_agents, native, measurement=measurement, activity=activity)
+                                   setup_counters, local_agents, native, measurement=measurement,
+                                   activity=activity, local_activity=local_activity)
         if activity:
             scope = stats.get('activity_scope')
             losses = stats.get('history_errors', set())
@@ -230,19 +234,40 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
                 admitted = set(activity.minutes) | {key for key, minutes in activity.fallback_minutes.items() if minutes}
                 summary['activity_readers'] = tuple(sorted(scope.readers | {key[0] for key in admitted}))
             stats['agent_activity'] = summary
+        if local_activity is not None:
+            losses = stats.get('history_errors', set())
+            local_activity.partial |= bool(losses & local_scope.allowed)
+            upload_allowed = stats['activity_scope'].allowed if stats.get('activity_scope') else set()
+            for session in out:
+                root_id = session.get('root_id')
+                if (session['provider'] not in local_scope.allowed or session['provider'] in upload_allowed
+                        or not root_id or session.get('unlinked_job_root')):
+                    continue
+                key = local_activity.canonical((session['provider'], root_id))
+                root, origin = local_activity.lineage(key)
+                if origin == 'human' and root == key:
+                    session['job_root'] = key
+                else:
+                    session['unlinked_job_root'] = True
+            local_summary = local_activity.summary()
+            admitted = set(local_activity.minutes) | {key for key, minutes in local_activity.fallback_minutes.items() if minutes}
+            local_summary['activity_readers'] = tuple(sorted(local_scope.readers | {key[0] for key in admitted}))
+            stats['local_agent_activity'] = local_summary
         return out
     finally:
         pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS, _kimi_reader.PASEO_SESSIONS = previous
 
 
 def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters, *, measurement,
-                   native=None, activity=None, skip_empty=None, progress=None):
+                   native=None, activity=None, local_activity=None, skip_empty=None, progress=None):
     """native (optional set): gets the ids of every native stream that parsed or lay wholly before the window (so it was
     authoritative and needs no reading); a Paseo agent with one of these ids is never read from its timeline."""
     out = []
     seen, ambiguous = {}, set()
     scope = (stats or {}).get('activity_scope')
+    local_scope = (stats or {}).get('local_activity_scope')
     graph = activity
+    local_graph = local_activity
     plan = []
     for prov in providers:
         errors = []
@@ -259,12 +284,15 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
         mtime_cutoff = prefilter_cutoff = index_lo = None
     for prov, files, errors in plan:
         activity = graph if not scope or prov in scope.allowed else None
+        local_act = local_graph if local_graph is not None and local_scope is not None and prov in local_scope.allowed else None
         adapter = _readers.get_reader(prov)
         patched = globals().get('read_' + prov)
         reader = patched if (patched is not None and patched is not _LEGACY_READER_WRAPPERS.get(prov)) else adapter.read_file
         kimi_seen = set()
         if scope and prov in scope.readers and not errors and not files:
             scope.readable = True  # a confirmed empty tree
+        if local_scope and prov in local_scope.readers and not errors and not files:
+            local_scope.readable = True
         if errors and stats is not None:          # folders that could not be listed (counted; their files are unknown)
             stats['unreadable_folders'] = stats.get('unreadable_folders', 0) + len(errors)
             _harness(stats, prov, 'unreadable', len(errors))
@@ -303,6 +331,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                                 kimi_seen.add(sid)
                             if scope and prov in scope.readers:
                                 scope.readable = True
+                            if local_scope and prov in local_scope.readers:
+                                local_scope.readable = True
                             if native is not None:
                                 native.update(_native_ids_of(f, prov))
                             continue
@@ -319,6 +349,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                                 kimi_seen.add(sid)
                             if scope and prov in scope.readers:
                                 scope.readable = True
+                            if local_scope and prov in local_scope.readers:
+                                local_scope.readable = True
                             if native is not None:
                                 native.update(_native_ids_of(f, prov))
                             continue
@@ -374,24 +406,35 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             persons = sum(1 for e in ev if e[1] == 'person')
             if activity and not health.parsed and prov in ('claude', 'codex', 'antigravity'):
                 activity.partial = True
-            if activity:
+            if local_act and not health.parsed and prov in ('claude', 'codex', 'antigravity', 'opencode'):
+                local_act.partial = True
+            if activity or local_act:
                 if counter and not file.session:
                     file.session = agent_activity.identifier(counter.root_id)
                 # A role=user row alone is not proof of a person. Keep legacy eligibility separate.
                 chat = file.human
-                if scope:
-                    scope.readable |= bool(health.parsed and (ev or file.sidechains or not health.dropped_lines))
+                readable_now = bool(health.parsed and (ev or file.sidechains or not health.dropped_lines))
+                unlabelled = bool(ev and interactive == 'sdk' and not (include_sdk and persons >= 2))
+                unknown_codex = bool(prov == 'codex' and ev and not interactive and not file.automated and not file.worker)
+                if activity and scope:
+                    scope.readable |= readable_now
                     scope.partial |= bool(health.truncated_tail_lines)
-                    unlabelled = bool(ev and interactive == 'sdk' and not (include_sdk and persons >= 2))
-                    scope.job_gap |= unlabelled
-                    if prov == 'codex' and ev and not interactive and not file.automated and not file.worker:
-                        # An observed root of unknown launch type has no eligible task labels.
-                        scope.job_gap = True
+                    scope.job_gap |= unlabelled or unknown_codex
+                if local_act and local_scope:
+                    local_scope.readable |= readable_now
+                    local_scope.partial |= bool(health.truncated_tail_lines)
+                    local_scope.job_gap |= unlabelled or unknown_codex
                 file.partial |= bool(health.partial or health.dropped_lines or health.truncated_tail_lines)
-                activity.partial |= file.partial
+                if activity:
+                    activity.partial |= file.partial
+                if local_act:
+                    local_act.partial |= file.partial
                 if (ev or file.sidechains or file.workers or file.worker or file.human
                         or file.parent or file.antigravity_parent_links or file.masked or file.masked_children):
-                    activity.native(file, interactive, ev, chat)
+                    if activity:
+                        activity.native(file, interactive, ev, chat)
+                    if local_act:
+                        local_act.native(file, interactive, ev, chat)
             if (ev or health.parsed) and (interactive == 'sub' or file.worker) and stats is not None:
                 stats['automated_files'] = stats.get('automated_files', 0) + 1
             if interactive == 'sub':
@@ -449,6 +492,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                             out[position]['unlinked_job_root'] = True
                             if activity:
                                 activity.partial = True
+                            if local_act:
+                                local_act.partial = True
                     seen[prov, file.session] = (len(out) if replace_copy is None else replace_copy, ev)
                 if event_window and event_window.incomplete and stats is not None:
                     stats['incomplete_coverage'] = True
@@ -476,7 +521,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     session['au_log'] = au_log.finish(ev)
                     if isinstance(counter.root_id, str) and counter.root_id:
                         session['root_id'] = counter.root_id     # in memory only: one-to-one session matching
-                if prov == 'antigravity' and not session.get('root_id') and isinstance(file.session, str) and file.session:
+                if prov in ('antigravity', 'opencode') and not session.get('root_id') and isinstance(file.session, str) and file.session:
                     session['root_id'] = file.session
                 native_idents = {session_id} if session_id else {ident for _, ident in _native_ids_of(f, prov)}
                 if 'root_id' in session:
@@ -487,7 +532,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     session['launcher'] = 'paseo'
                     if stats is not None:
                         stats['paseo_sessions'] = stats.get('paseo_sessions', 0) + 1
-                if (prov, file.session) in ambiguous or (activity and (prov, file.session) in activity.parents):
+                if ((prov, file.session) in ambiguous or (activity and (prov, file.session) in activity.parents)
+                        or (local_act and (prov, file.session) in local_act.parents)):
                     session['unlinked_job_root'] = True
                 if replace_copy is None:
                     out.append(session)
@@ -551,7 +597,7 @@ def _native_ids_of(f, prov):
 
 
 def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters, agents,
-                    native=frozenset(), *, measurement, activity=None):
+                    native=frozenset(), *, measurement, activity=None, local_activity=None):
     """Paseo agents whose native history was not read here: missing, unparseable, or of a provider without a reader.
     Any requested family (Claude, Codex, Antigravity, Gemini, Kimi) falls back to its Paseo timeline when no native stream
     with its session id parsed (`native`, from _read_sessions); «other» is read only when every provider is requested.
@@ -561,10 +607,15 @@ def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stat
               if not a['internal'] and ((a['family'] != 'other' and a['family'] in providers)
                                         or (a['family'] == 'other' and set(providers) >= {'claude', 'codex', 'kimi'}))]
     scope = (stats or {}).get('activity_scope')
+    local_scope = (stats or {}).get('local_activity_scope')
     if activity and (wanted or scope):
         contains = measurement.contains if measurement else lambda t: lo <= t < hi
         compatible = [(aid, a) for aid, a in wanted if not scope or a['family'] in scope.allowed]
         activity.children(home, compatible, contains, scope)
+    if local_activity is not None and (wanted or local_scope):
+        contains = measurement.contains if measurement else lambda t: lo <= t < hi
+        compatible = [(aid, a) for aid, a in wanted if not local_scope or a['family'] in local_scope.allowed]
+        local_activity.children(home, compatible, contains, local_scope)
     if not wanted:
         return []
     out, errors, streams = [], set(), set()
@@ -613,6 +664,11 @@ def _read_timelines(home, lo, hi, include_headless, include_sdk, providers, stat
                 scope.timeline(agents, aid)
             minutes = {int(t.timestamp() // 60) for t, role, _, _ in ev if role == 'agent'}
             activity.register(activity.root(aid), minutes, 'sdk', bool(persons), fallback=True)
+        if local_activity is not None and (not local_scope or a['family'] in local_scope.allowed):
+            if local_scope and (ev or partial):
+                local_scope.timeline(agents, aid)
+            minutes = {int(t.timestamp() // 60) for t, role, _, _ in ev if role == 'agent'}
+            local_activity.register(local_activity.root(aid), minutes, 'sdk', bool(persons), fallback=True)
         if native_stream:
             continue
         if eligible and stats is not None:

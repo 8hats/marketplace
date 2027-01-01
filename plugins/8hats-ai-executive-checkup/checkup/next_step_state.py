@@ -8,6 +8,10 @@ from typing import NamedTuple
 LIMIT = 256 * 1024
 CONNECT = 'Connect this computer at https://app.8hats.ai/connect, then install 8Hats Base.'
 SCOPE_END = 'These Checkup release-pin and source-verification rules apply only while running the Checkup and end once the Checkup finishes.'
+EMPTY_REPEAT_DO = (
+    'Show the SAY above, including the Next step, even if the person asks to continue (for example “go on”) '
+    'after this stop. ' + SCOPE_END
+)
 PASEO = 'Your AI gets only the structure and timing of the sessions, no message text. 8Hats gets nothing unless you agree later.'
 STOP = 'I stopped the Checkup. Nothing was sent to 8Hats. To start again, paste the same text into this chat.'
 STOP_CLEANED = STOP.replace('Checkup.', 'Checkup and deleted the temporary copies of your chat excerpts.')

@@ -349,7 +349,7 @@ def _setup_changes(pkg):
 def _on_page(pkg):
     """The package as the local page and the chat read it. The blocks made for this computer replace the ones of the upload."""
     own = pkg.get('_page_readings')
-    return {**pkg, **own} if isinstance(own, dict) else pkg
+    return {**pkg, **own, '_local_readings': True} if isinstance(own, dict) else pkg
 
 
 def _labelled_in_part(pkg):
@@ -382,7 +382,8 @@ def _nothing_to_label(pkg):
 def _current_activity(pkg):
     if 'agent_activity_v2' in pkg:
         from activity_projection import valid
-        if valid(pkg['agent_activity_v2']):
+        allow_local = bool(pkg.get('_local_readings'))
+        if valid(pkg['agent_activity_v2'], allow_local=allow_local):
             current = {'agent_activity_v2': pkg['agent_activity_v2']}
             if 'all_tasks_v1' in pkg:
                 # Preserve explicit unavailability. Never forward an unchecked extra field.
@@ -809,7 +810,7 @@ def _business_note(pkg, data):
     if not block or data['illustrative'] or not detail or pkg.get('drift') or (_limits(pkg) or {}).get('labels'):
         return ''
     from activity_projection import valid_business_detail
-    if not valid_business_detail(detail, block):
+    if not valid_business_detail(detail, block, allow_local=bool(pkg.get('_local_readings'))):
         return ''
     jobs = block['jobs']
     n, c = jobs['checked_business_jobs'], jobs['unique_business_jobs_claimed']

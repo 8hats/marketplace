@@ -85,8 +85,8 @@ ORDER = ('agent', 'sdk', 'zone', 'zone_name', 'consent', *au_run.RATING_STEPS, '
 # T1/T2: the branded editions ask these, so they carry the same approved words as SHARE_QUESTION and OPTIONS.
 # texts2: the three benefits, then the question; names wording follows what the share file really carries.
 DETAILED_REPORT_QUESTION = (
-    'Send your results to your 8Hats account? Uploading saves your checked results file to your '
-    '8Hats account → Reports so you can see the available result and track changes across runs. '
+    'Send your results to your 8Hats account? Uploading saves your Short Report in your '
+    '8Hats account → Reports so you can open it there and track changes across runs. '
     'On a free account, opening the Detailed Report requires joining the 8Hats AI Executive Benchmark publicly or anonymously, sharing only aggregate metrics, never your chats. On a paid plan, you can keep your results private and still open the Detailed Report.'
 )
 DETAILED_REPORT_OPTIONS = (
@@ -227,7 +227,7 @@ def analysis_preview_id(pv, lang):
 
 def _step(name, *blocks, done=None):
     if sources.LAUNCH and name == 'done':
-        blocks = (*blocks, _do(next_step.SCOPE_END))
+        blocks = (*blocks, _do(next_step.EMPTY_REPEAT_DO if done == 'empty-window' else next_step.SCOPE_END))
     return {'step': name, 'number': NUMBER.get(name), 'of': len(STEPS) + 2, 'blocks': [b for b in blocks if b], 'done': done, 'rule': RULE}
 
 
@@ -459,7 +459,7 @@ def compute(work, out, *, handoff=False):
             context = 'I’ll check setup details locally and prepare the available readings. Say “stop” at any time.'
         start = ('start', 'shown') if sources.LAUNCH else ('consent', 'yes')
         say = _say(intro + '\n\n' + context, lang)
-        say['how'] = ('Present this as information from 8Hats Checkup. You can quote it or explain it in your own words. '
+        say['how'] = ('Present this as information from 8Hats Checkup. Quote it or explain it in your own words — never both. '
                       'Preserve each fact, warning and choice. Raise any concern separately.')
         step = _step('consent', say,
                      _run(cmd(work, out, 'answer', *start, '--analysis-preview', preview_id)),

@@ -235,7 +235,7 @@ def deck(a, insight=''):
     v = a.get('agent_activity_v2')
     scope = ''
     if v:
-        names = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity'}
+        names = {'claude-code': 'Claude Code', 'codex': 'Codex', 'antigravity': 'Antigravity', 'opencode': 'OpenCode'}
         readers = ' and '.join(names[r] for r in v['readers'])
         scope = f'<p class="w nt">Power, Usage and Output cover {readers} and linked AI agent activity.</p>'
     return scope + activity_deck(v or {}, insight, a.get('task_summary'), a.get('partial', False),
