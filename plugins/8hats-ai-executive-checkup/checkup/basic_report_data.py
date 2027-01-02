@@ -868,6 +868,15 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
     """The local Short report page from the vendored kit. Our block (the request for the detailed report, the manual upload
     and the upload privacy line) goes into the kit's slot; ids the flow's chat texts name stay as they were."""
     from html import escape
+    pkg = dict(pkg)
+    section = pkg.pop('_local_timeline', None)
+    env_timeline_html = ''
+    if not example and (section or pkg.get('_handoff_paths')):
+        import env_timeline
+        if isinstance(section, env_timeline.LocalSection):
+            env_timeline_html = section
+        elif section is None and pkg.get('_handoff_paths') and not pkg.get('_alt_home'):
+            env_timeline_html = env_timeline.refresh(pkg)
     results = pkg.get('_results_url')
     upload_status = pkg.get('_upload_status')
     settled = bool(results) or upload_status in ('confirmed-in-reports', 'unverified-receipt')
@@ -906,7 +915,8 @@ def kit_page(pkg, *, example=False, brand=None, copy_rev='', copy_script=''):
                              labelled_in_part=data['short_page_v1']['limits'] is not None and _labelled_in_part(pkg),
                              findings_html=_output_note(pkg, data) + _business_note(pkg, data),
                              tool=host if host in ('Claude Code', 'Codex') else 'AI agent',
-                             status_html=status, about_html=about)
+                             status_html=status, about_html=about, env_timeline_html=env_timeline_html,
+                             setup_only=bool(explain), empty_window=bool((pkg.get('counts') or {}).get('sessions') == 0))
     return page
 
 

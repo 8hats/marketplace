@@ -71,13 +71,13 @@ For integration testing only, `python3 checkup.py share-v3 --preview` prints the
 
 - This `README.md` and the AI agent instructions `AGENT-INSTRUCTIONS.md`.
 - The Git checkout launch helper `git_launch.py`.
-- The Checkup and run scripts `checkup.py` (the command your AI agent runs), `diagnose.py`, `readers/` (pluggable history reader adapters), `registry_loader.py`, `registry.json`, `history_sources.py`, `measurement_window.py`, `agent_activity.py`, `paseo_author.py`, `paseo_timeline.py`, `kimi_history.py`, `flow.py`, `steps.py`, `setup_profile.py`, `device_key.py`, `device_status.py`, `run_report.py`, `support_matrix.py`, `setup_allowlist.json`, `schema_flow.py`, `harness_schema.py`, `raw_skeleton.py`, `benchmark_daily.py` and `benchmark-daily-v1.schema.json`.
+- The Checkup and run scripts `checkup.py` (the command your AI agent runs), `diagnose.py`, `readers/` (pluggable history reader adapters), `registry_loader.py`, `registry.json`, `history_sources.py`, `measurement_window.py`, `agent_activity.py`, `paseo_author.py`, `paseo_timeline.py`, `kimi_history.py`, `flow.py`, `flow_zone_evidence.py`, `flow_scan.py`, `flow_labels.py`, `flow_potential.py`, `flow_shell.py`, `steps.py`, `setup_profile.py`, `device_key.py`, `device_status.py`, `link_recovery.py`, `run_report.py`, `support_matrix.py`, `setup_allowlist.json`, `schema_flow.py`, `harness_schema.py`, `raw_skeleton.py`, `benchmark_daily.py` and `benchmark-daily-v1.schema.json`.
 - The labelling instructions `CLASSIFY.md` and control messages `gold.json`.
 - The report renderer, styles and font license `report.py`, `design-tokens.css`, `report-fonts.css` and `OFL.txt`.
 - The A-team history, result file and report code `au_domain.py`, `au_audit.py`, `au_review.py`, `au_dials_v2.py`, `au_signs.py`, `au_metrics.py`, `au_trace.py`, `au_share.py`, `au_run.py`, `au_report.py`, `au_report_v2.py` and `au_report_engine.py`.
 - The scoped AI activity and business job counts `activity_projection.py`, and local setup comparisons `quality_changes.py`.
 - The aggregate activity counts per request `input_activity.py` and their numeric schema `input-activity-v1.schema.json`.
-- The local report builder `basic_report_data.py` and its `checkup-report/` templates.
+- The local report builder `basic_report_data.py` with local history in `env_timeline.py` and its `checkup-report/` templates.
 - The optional observed activity counts `observed_activity.py` (computed locally; this build never sends them).
 - The short practice exercise `practice.py` and `practice_a1.txt`.
 - The AI driver type `driver_type.py` and its fixed wording `driver-copy.json` and `driver-card-lines.json` (local only, never sent).

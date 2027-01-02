@@ -1029,7 +1029,7 @@ def measures(its, labels, mech, complete, author_filter=False):
     }
 
 
-FLOW_COMMANDS = ('prepare', 'collect', 'health-check', 'status', 'report', 'open', 'choose', 'share-check', 'link', 'upload', 'run-report', 'next', 'answer', 'reset', 'share-ratings', 'share-v3', 'observed-share')   # the agent flow (flow.py)
+FLOW_COMMANDS = ('prepare', 'collect', 'health-check', 'status', 'report', 'open', 'choose', 'share-check', 'link', 'upload', 'resume-upload', 'run-report', 'next', 'answer', 'reset', 'share-ratings', 'share-v3', 'observed-share')   # the agent flow (flow.py)
 
 
 def report_html(pkg, path, lang='en', share_bytes=None, example=False):
