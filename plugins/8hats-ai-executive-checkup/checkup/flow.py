@@ -66,6 +66,11 @@ except ImportError:
     _reg = None
 from measurement_window import (MeasurementWindow, lost_stores, parse_timestamp, scan_loss, scan_warnings,
                                 unreadable_by_harness, utc_text)
+import flow_zone_evidence
+import flow_scan
+import flow_labels
+import flow_potential
+import flow_shell
 
 HERE = Path(__file__).resolve().parent
 PROJECT_ACTIVITY = True  # enabled only by the current 8Hats Share-4 build
@@ -127,6 +132,7 @@ UPLOADED_FILE = 'uploaded.json'     # in checkup-out: the upload went through (m
 LINK_RESULT_FILE = 'link-result.json'   # in checkup-out: the last link / upload outcome (code, state or error, time); no secret
 UNCERTAIN_FILE = 'upload-uncertain.json'   # in checkup-out: an upload whose outcome is unknown (time, sha256)
 DEVICE_AUTH_FILE = 'device-auth.json'
+DEVICE_RECOVERY_FILE = 'device-recovery.json'
 DEVICE_PUSH_KEY_FILE = 'device-push-key.json'
 DEVICE_PUSH_KEY_LOCK = 'device-push-key.lock'
 DEVICE_TOKEN_PREFIX = 'dev_8hats_'
@@ -160,7 +166,9 @@ def _http_error_fields(status, r=None, *, retryable=None):
 
 
 def is_non_retryable_error(lr):
-    if not isinstance(lr, dict) or lr.get('error') in (None, 'expired', 'not_allowed_yet', 'cancelled', 'insufficient_scope'):
+    if not isinstance(lr, dict) or lr.get('error') in (
+        None, 'expired', 'not_allowed_yet', 'cancelled', 'insufficient_scope', 'device_revoked', 'stale_receipt'
+    ) or lr.get('outcome') == 'ask_reconnect':
         return False
     if lr.get('retryable') is False:
         return True
@@ -204,38 +212,15 @@ def _h(*parts):
 
 
 def _gold_ok(item, kind, claims):
-    return hashlib.sha256(f"{item['salt']}|{kind}|{bool(claims)}".encode()).hexdigest() == item['answer']
+    return flow_labels._gold_ok(item, kind, claims)
 
 
 def control_counts(n_batches, pool_size):
-    """Control lines per batch: up to GOLD_PER_BATCH, never more than the pool holds in all, spread evenly over the batches, so
-    no item is shown twice in one run."""
-    total = min(GOLD_PER_BATCH * n_batches, pool_size)
-    return [(b + 1) * total // n_batches - b * total // n_batches for b in range(n_batches)] if n_batches else []
+    return flow_labels.control_counts(GOLD_PER_BATCH, n_batches, pool_size)
 
 
 def calibration_result(work, state):
-    """Where the labelling check before the batches stands (spec v2 step 5a): None for a run prepared without one, else
-    {'pending': file, 'problem': why, 'retry': 0|1} while a sample waits for its labels, or the counts of the sample that
-    decided with 'passed' True or False (two failures)."""
-    cal = state.get('calibration')
-    if not cal:
-        return None
-    gold = _read_json(HERE / 'gold.json')['items']
-    last = None
-    for k, (name, key) in enumerate(zip(cal['files'], cal['keys'])):
-        f = Path(work) / 'labels' / name
-        lines = f.read_text(encoding='utf-8').splitlines() if f.exists() else []
-        problem = _batch_problem(list(key), lines)
-        if problem:
-            return {'pending': name, 'problem': problem, 'retry': k}
-        labels = {o['id']: o for o in map(json.loads, (x for x in lines if x.strip()))}
-        pair = sum(1 for uid, i in key.items() if _gold_ok(gold[i], labels[uid]['kind'], labels[uid]['claims_done']))
-        last = {'pair': pair, 'pair_of': len(key), 'retry': k,
-                'passed': len(key) == 20 and pair >= CAL_PASS}
-        if last['passed']:
-            return last
-    return last
+    return flow_labels.calibration_result(CAL_PASS, HERE, _batch_problem, _gold_ok, _read_json, work, state)
 
 
 def _try_json(f):
@@ -485,50 +470,11 @@ TZ_SOURCES = ('flag', 'host', 'paseo_client', 'git_commits', 'unknown')
 
 
 def paseo_client_zone(home):
-    """The zone the person's Paseo app gives its schedules, read only from `<home>/.paseo/schedules/*.json`
-    (`cadence.timezone`), as (zone, certainty), or None. Paseo runs agents on a server but the app on the person's own
-    device sets the schedules' zone, so it is the person's zone even when the server's clock is UTC. Symbolic links are
-    not followed; a UTC majority, too few schedules or no clear majority give None."""
-    if sources.CURRENT.get() is not None and Path(home) / '.paseo' not in sources.selected('paseo'):
-        return None
-    folder = Path(home) / '.paseo' / 'schedules'
-    try:
-        if folder.is_symlink() or Path(home, '.paseo').is_symlink() or not folder.is_dir():
-            return None
-        files = [] if sources.excluded(folder) else [
-            f for f in sorted(folder.glob('*.json')) if not sources.excluded(f)][:PASEO_MAX_FILES]
-    except OSError:
-        return None
-    counts = {}
-    for f in files:
-        try:
-            if f.is_symlink() or not f.is_file() or f.stat().st_size > PASEO_MAX_BYTES:
-                continue
-            doc = json.loads(f.read_text(encoding='utf-8'))
-        except (OSError, ValueError, UnicodeDecodeError):
-            continue
-        cadence = doc.get('cadence') if isinstance(doc, dict) else None
-        zone = cadence.get('timezone') if isinstance(cadence, dict) else None
-        if isinstance(zone, str) and zone.strip():
-            counts[zone.strip()] = counts.get(zone.strip(), 0) + 1
-    total = sum(counts.values())
-    if total < PASEO_MIN_SCHEDULES:
-        return None
-    zone, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
-    if n / total < PASEO_DOMINANT_SHARE or zone in UTC_LABELS or zone not in _zones():
-        return None
-    return zone, 'high' if n / total >= 0.95 and n >= 5 else 'medium'
+    return flow_zone_evidence.paseo_client_zone(PASEO_DOMINANT_SHARE, PASEO_MAX_BYTES, PASEO_MAX_FILES, PASEO_MIN_SCHEDULES, UTC_LABELS, _zones, sources, home)
 
 
 def desktop_session(env=None):
-    """True when the run is clearly on the person's own computer: macOS or Windows, or a Linux graphical session, and
-    not over SSH."""
-    env = os.environ if env is None else env
-    if any(env.get(k) for k in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY')):
-        return False
-    if sys.platform in ('darwin', 'win32'):
-        return True
-    return bool(env.get('DISPLAY') or env.get('WAYLAND_DISPLAY'))
+    return flow_zone_evidence.desktop_session(env)
 
 
 GIT_MAX_REPOS = 12
@@ -537,117 +483,19 @@ GIT_DAYS = 60
 
 
 def _recorded_workdirs(home, limit=40):
-    """Folders the person's assistant sessions recorded as their working folder (Claude Code `cwd`, Codex
-    `session_meta.payload.cwd`), newest sessions first; never this process's own folder."""
-    files = []
-    for provider in ('claude', 'codex'):      # only the history folders the person confirmed (history_sources.selected)
-        try:
-            files += [f for f in map(Path, d.log_files(home, provider))
-                      if f.parent.name != 'subagents' and f.is_file() and not f.is_symlink()]
-        except OSError:
-            pass
-    try:
-        files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
-    except OSError:
-        return []
-    seen = []
-    for f in files[:limit]:
-        try:
-            with open(f, encoding='utf-8', errors='replace') as fh:
-                for _, line in zip(range(30), fh):
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    cwd = row.get('cwd') or ((row.get('payload') or {}).get('cwd') if isinstance(row.get('payload'), dict) else None)
-                    if isinstance(cwd, str) and cwd:
-                        if cwd not in seen:
-                            seen.append(cwd)
-                        break
-        except OSError:
-            continue
-    return seen
+    return flow_zone_evidence._recorded_workdirs(d, home, limit)
 
 
 def _repo_root(folder, depth=8):
-    """The nearest Git checkout at or above a recorded folder (a .git folder or a worktree's .git file), without
-    following symbolic links."""
-    p = Path(folder)
-    for _ in range(depth):
-        try:
-            if p.is_symlink():
-                return None
-            if (p / '.git').exists() and not (p / '.git').is_symlink():
-                return p
-        except OSError:
-            return None
-        if p.parent == p:
-            return None
-        p = p.parent
-    return None
+    return flow_zone_evidence._repo_root(folder, depth)
 
 
 def git_commit_zone(home):
-    """The UTC offset the person's own commits carry, as (offset spec, certainty), or None. Repositories come from the
-    sessions' recorded working folders; commits are those whose author email is the repository's configured
-    `user.email` from the last GIT_DAYS days. Commits at +0000 are left out (a UTC server writes them); the rest must
-    number GIT_MIN_COMMITS and share one offset by PASEO_DOMINANT_SHARE. Nothing is stored but the result."""
-    import shutil
-    if not shutil.which('git'):
-        return None
-    repos = []
-    for folder in _recorded_workdirs(home):
-        root = _repo_root(folder)
-        if root and root not in repos:
-            repos.append(root)
-        if len(repos) >= GIT_MAX_REPOS:
-            break
-    counts = {}
-    for repo in repos:
-        try:
-            email = subprocess.run(['git', '-C', str(repo), 'config', 'user.email'], capture_output=True, text=True,
-                                   timeout=5).stdout.strip()
-            if not email:
-                continue
-            out = subprocess.run(['git', '-C', str(repo), 'log', '--all', '-n', '500', f'--since={GIT_DAYS}.days',
-                                  '--author', f'<{email}>', '--format=%ad', '--date=format:%z'],
-                                 capture_output=True, text=True, timeout=10).stdout
-        except (OSError, subprocess.SubprocessError):
-            continue
-        for line in out.split():
-            if re.fullmatch(r'[+-]\d{4}', line) and line not in ('+0000', '-0000'):
-                counts[line] = counts.get(line, 0) + 1
-    total = sum(counts.values())
-    if total < GIT_MIN_COMMITS:
-        return None
-    offset, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
-    if n / total < PASEO_DOMINANT_SHARE:
-        return None
-    return f'{offset[:3]}:{offset[3:]}', 'medium' if n >= 20 else 'low'
+    return flow_zone_evidence.git_commit_zone(GIT_DAYS, GIT_MAX_REPOS, GIT_MIN_COMMITS, PASEO_DOMINANT_SHARE, _recorded_workdirs, _repo_root, home)
 
 
 def person_zone(spec, home, env=None):
-    """The person's time zone. Returns (zone spec for resolve_tz, or None for this computer's zone;
-    source; certainty), in this order:
-    0 `--tz`, a hidden override for tests and support;
-    1 the device: this computer when the run is clearly on the person's own computer; else the zone the person's
-      Paseo app records on its schedules; else this computer's zone when it is not UTC;
-    2 determined from evidence: the offset of the person's own recent commits;
-    3 unknown: the scan uses this computer's zone, night readings stay empty and `next` asks the person once."""
-    if spec:
-        return spec, 'flag', 'explicit'
-    host_utc = resolve_tz(None)[1] in UTC_LABELS
-    if desktop_session(env):
-        return None, 'host', 'medium' if host_utc else 'high'
-    found = paseo_client_zone(home) if home is not None else None
-    if found:
-        return found[0], 'paseo_client', found[1]
-    if not host_utc:
-        return None, 'host', 'medium'
-    found = git_commit_zone(home) if home is not None else None
-    if found:
-        return found[0], 'git_commits', found[1]
-    return None, 'unknown', 'none'
+    return flow_zone_evidence.person_zone(UTC_LABELS, desktop_session, git_commit_zone, paseo_client_zone, resolve_tz, spec, home, env)
 
 
 TZ_SOURCE_TEXT = {'flag': 'given', 'paseo_client': 'from your Paseo app', 'host': "this computer's clock",
@@ -669,82 +517,15 @@ class RunRequestError(ValueError):
 
 
 def run_request(a, previous=None):
-    try:
-        return _run_request(a, previous)
-    except ValueError as exc:
-        raise RunRequestError(str(exc)) from None
+    return flow_scan.run_request(RunRequestError, _run_request, a, previous)
 
 
 def _run_request(a, previous=None):
-    """Resolve explicit options against a saved preview without moving its scan end."""
-    previous = previous or {}
-    saved_bounds = previous.get('measurement_window', {})
-    since = getattr(a, 'since', None)
-    until = getattr(a, 'until', None)
-    kind = getattr(a, 'run_kind', None)
-    health_file = getattr(a, 'setup_health_file', None)
-    setup_health = getattr(a, 'setup_health', None)
-    bounds = dict(saved_bounds)
-    if since is not None:
-        same_start = utc_text(parse_timestamp(since)) == saved_bounds.get('since')
-        fixed_end = saved_bounds.get('until') if until is None and same_start else until
-        bounds = MeasurementWindow(since, fixed_end).wire()
-    elif until is not None:
-        if not saved_bounds:
-            raise ValueError('--until requires --since.')
-        bounds = MeasurementWindow(saved_bounds['since'], until).wire()
-    kind = kind if kind is not None else previous.get('run_kind')
-    if kind not in (None, 'baseline', 'health_check'):
-        raise ValueError('Invalid run kind.')
-    request = {'measurement_window': bounds} if bounds else {}
-    if kind is not None:
-        try:
-            import au_share
-        except ModuleNotFoundError as exc:
-            if exc.name != 'au_share':
-                raise
-            raise ValueError('Run kind requires a Share-4 build.') from None
-        if not au_share.SHARE_EXTENDED:
-            raise ValueError('Run kind requires a Share-4 build.')
-        request['run_kind'] = kind
-    if kind == 'health_check':
-        if not bounds or (previous.get('run_kind') != 'health_check' and (since is None or until is None)):
-            raise ValueError('Health checks require explicit --since and --until.')
-        request['health_window'] = bounds
-        if health_file is not None:
-            try:
-                with Path(health_file).open('rb') as stream:
-                    data = stream.read(au_share.MAX_SHARE_BYTES + 1)
-                if len(data) > au_share.MAX_SHARE_BYTES:
-                    raise ValueError('input too large')
-                setup_health = json.loads(data, object_pairs_hook=au_share.unique_object,
-                                          parse_constant=_reject_nonfinite)
-                au_share.validate_setup_health(setup_health)
-            except (OSError, ValueError, RecursionError):
-                raise ValueError('Invalid setup-health JSON file.') from None
-        if setup_health is None:
-            setup_health = previous.get('setup_health')
-        if setup_health is not None:
-            au_share.validate_share4_extension({'format': au_share.EXTENDED_FORMAT,
-                                                'run_kind': kind, 'health_window': bounds,
-                                                'setup_health': setup_health})
-            request['setup_health'] = setup_health
-    elif health_file is not None or setup_health is not None:
-        raise ValueError('Setup health requires --run-kind health_check.')
-    if bounds and getattr(a, 'days', None) is not None:
-        raise ValueError('--days cannot be combined with explicit measurement bounds.')
-    return request
+    return flow_scan._run_request(MeasurementWindow, _reject_nonfinite, parse_timestamp, utc_text, a, previous)
 
 
 def measurement_for(request, tz=None):
-    bounds = request.get('measurement_window')
-    if not bounds:
-        return None
-    measurement = MeasurementWindow(**bounds)
-    if tz is not None:
-        measurement.half_open = all(local(bound, tz).time() == dt.time()
-                                    for bound in (measurement.since, measurement.until))
-    return measurement
+    return flow_scan.measurement_for(MeasurementWindow, local, request, tz)
 
 
 def run_health_check(*, since, until, work, out, setup_health=None, setup_health_file=None,
@@ -764,68 +545,11 @@ def run_health_check(*, since, until, work, out, setup_health=None, setup_health
 
 
 def _progress_callback(work, stage, interval=None):
-    if work is None:
-        return None
-    step = PROGRESS_INTERVAL_S if interval is None else interval
-    if interval is None:
-        raw = os.environ.get('CHECKUP_PROGRESS_INTERVAL_S')
-        if raw:
-            try:
-                val = float(raw)
-                if math.isfinite(val) and val >= 0:
-                    step = val
-            except ValueError:
-                pass
-    started = time.monotonic()
-    last = started
-    work = Path(work)
-
-    def emit(files_scanned, files_total, sessions_found, done=False):
-        nonlocal last
-        now = time.monotonic()
-        elapsed = now - started
-        if done:
-            if elapsed < step:
-                return
-        elif now - last < step:
-            return
-        last = now
-        payload = {
-            'stage': stage,
-            'files_scanned': int(files_scanned),
-            'files_total': int(files_total),
-            'sessions_found': int(sessions_found),
-            'elapsed_s': int(round(elapsed)),
-            'updated_at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-        }
-        try:
-            _write_private(work / PROGRESS_FILE, payload)
-        except OSError:
-            pass
-        print(f'[checkup] {stage}: {files_scanned}/{files_total} files scanned, '
-              f'{sessions_found} sessions in window ({int(round(elapsed))}s elapsed)',
-              file=sys.stderr, flush=True)
-    return emit
+    return flow_scan._progress_callback(PROGRESS_FILE, PROGRESS_INTERVAL_S, _write_private, work, stage, interval)
 
 
 def _matching_scan_empty(scan_index, lo, hi, include_sdk, providers, *, for_boundary=False):
-    if not (isinstance(scan_index, dict) and isinstance(scan_index.get('empty'), dict)):
-        return None
-    scope = sources.digest(sources.CURRENT.get()) if sources.CURRENT.get() is not None else None
-    if (scan_index.get('source_scope') != scope or scan_index.get('hi') != hi.isoformat()
-            or bool(scan_index.get('include_sdk')) != bool(include_sdk)
-            or scan_index.get('providers') != list(providers)):
-        return None
-    if for_boundary:
-        blo = scan_index.get('boundary_lo')
-        try:
-            if not isinstance(blo, str) or lo < dt.datetime.fromisoformat(blo):
-                return None
-        except ValueError:
-            return None
-    elif scan_index.get('lo') != lo.isoformat():
-        return None
-    return scan_index['empty']
+    return flow_scan._matching_scan_empty(sources, scan_index, lo, hi, include_sdk, providers, for_boundary=for_boundary)
 
 
 def collect(a, keep_text=True, *, scan_index=None, progress=None):
@@ -1067,85 +791,38 @@ def analysis_language(work):
 
 
 def shell_for(work=None, env=None, platform=None):
-    """Quote for the command shell, independently of the history provider."""
-    env = os.environ if env is None else env
-    platform = os.name if platform is None else platform
-    override = (run_option(work, 'shell') if work is not None else None) or env.get('DIAGNOSTIC_SHELL', '').lower()
-    if override in ('bash', 'powershell'):
-        return override
-    if platform == 'nt' and not (env.get('MSYSTEM') or env.get('SHELL') or env.get('CLAUDECODE') == '1'):
-        return 'powershell'
-    return 'bash'
+    return flow_shell.shell_for(run_option, work, env, platform)
 
 
 def recorded_agent(work, out, flag=None):
-    """The agent of this run: the --agent given now, else the one the run recorded (its batches, its preview, the person's
-    answer); None when nothing is recorded yet and only the environment can tell."""
-    if flag:
-        return flag
-    agent = (_try_json(Path(work) / 'state.json') or {}).get('agent')     # the batches: final for this run
-    if agent:
-        return agent
-    if answered(out, 'agent') in AGENTS:                                   # the person's answer, newer than any preview
-        return answered(out, 'agent')
-    return (_try_json(Path(work) / PREVIEW_FILE) or {}).get('agent')
+    return flow_shell.recorded_agent(AGENTS, PREVIEW_FILE, _try_json, answered, work, out, flag)
 
 
 SHELL = None    # the shell of the run this process serves (set in main); every printed command is quoted for it
 
 
 def command_text(p):
-    """Render path arguments consistently for both Git Bash and PowerShell."""
-    return p.as_posix() if isinstance(p, PurePath) else str(p)
+    return flow_shell.command_text(p)
 
 
 def executable_word(exe, shell):
-    word = _q(exe, shell)
-    return ('& ' + word) if shell == 'powershell' and word.startswith("'") else word
+    return flow_shell.executable_word(_q, exe, shell)
 
 
 def _q(p, shell=None):
-    """One word of a command line, exactly as that shell must see it: paths with forward slashes (Windows takes them, and
-    Git Bash would eat backslashes), quoted only when needed — POSIX quoting for bash, literal single quotes for PowerShell."""
-    s = command_text(p)
-    if s and re.fullmatch(r'[A-Za-z0-9_./:@%+=,-]+', s):
-        return s
-    if (shell or SHELL or shell_for()) == 'powershell':
-        return "'" + s.replace("'", "''") + "'"
-    return shlex.quote(s)
+    return flow_shell._q(SHELL, command_text, shell_for, p, shell)
 
 
 def _cmd(work, out, *args):
-    """A command line to print: this package, both run folders, quoted for the run's shell (steps.cmd). Every command but next
-    refuses to run without both folders, so every printed one carries them."""
-    import steps
-    return steps.cmd(Path(work).resolve(), Path(out).resolve(), *args)
+    return flow_shell._cmd(work, out, *args)
 
 
 def _unread_until_text(value):
-    """Local state only: None, 'unknown', or the UTC instant up to which a skipped file could hold activity."""
-    if value is None or value == 'unknown':
-        return value
-    return dt.datetime.fromtimestamp(value, dt.timezone.utc).isoformat()
+    return flow_shell._unread_until_text(value)
 
 
 def assistant_history(sessions, limit=None, errors=()):
-    split = {}
-    for provider in AGENTS:
-        selected = [s for s in sessions if s['provider'] == provider]
-        split[provider] = {
-            'sessions': len(selected),
-            'person_messages': sum(e[1] == 'person' for s in selected for e in s['events']),
-            'status': ('not_selected' if limit and limit != provider else
-                       'partial' if selected and provider in errors else
-                       'unreadable' if provider in errors else 'read' if selected else 'empty'),
-        }
-    # Paseo agents of a provider this package has no reader for (paseo_timeline «other»): shown, never dropped.
-    others = [s for s in sessions if s['provider'] not in AGENTS]
-    if others or 'other' in errors:
-        split['other'] = {'sessions': len(others), 'person_messages': sum(e[1] == 'person' for s in others for e in s['events']),
-                          'status': 'partial' if others and 'other' in errors else 'unreadable' if not others else 'read'}
-    return split
+    return flow_shell.assistant_history(AGENTS, sessions, limit, errors)
 
 
 def _keep_sdk_window(a, preview):
@@ -1155,15 +832,11 @@ def _keep_sdk_window(a, preview):
 
 
 def _label_item_limit():
-    return min(MAX_LABEL_ITEMS, MAX_LABEL_BATCHES * BATCH)
+    return flow_labels._label_item_limit(BATCH, MAX_LABEL_BATCHES, MAX_LABEL_ITEMS)
 
 
 def _label_item_time(item, sessions):
-    events = sessions[item['session']]['events']
-    if 'event' in item:
-        return events[item['event']][0]
-    # A final-agent unit comes from the last nonblank assistant message.
-    return next(t for t, role, text, _ in reversed(events) if role == 'agent' and text.strip())
+    return flow_labels._label_item_time(item, sessions)
 
 
 SAMPLING_METHOD = 'stratified-day-v1'
@@ -1171,98 +844,15 @@ SAMPLE_UNIT_MAX = 5 * BATCH      # a sampling unit: one session-day, split into 
 
 
 def _item_position(item, sessions):
-    """The event index an item stands for: its person turn, or the final agent text of a terminal unit."""
-    if item.get('event') is not None:
-        return item['event']
-    events = sessions[item['session']]['events']
-    return next(i for i in range(len(events) - 1, -1, -1) if events[i][1] == 'agent' and events[i][2].strip())
+    return flow_labels._item_position(item, sessions)
 
 
 def _label_window(items, sessions, tz=None, seed=''):
-    """The items to label and, when the cap is hit, each session's first labelled event (see _label_sample)."""
-    selected, starts, _ = _label_sample(items, sessions, tz, seed)
-    return selected, starts
+    return flow_labels._label_window(_label_sample, items, sessions, tz, seed)
 
 
 def _label_sample(items, sessions, tz=None, seed=''):
-    """Choose the items to label.
-
-    Under the cap every item is labelled (sampling 'all', starts None). Over it, the sample is stratified by the person's
-    local calendar date, with an item quota per date proportional to its eligible items (largest remainder). The unit is
-    a session-day: all eligible items of one session on one date (split into equal consecutive segments of at most
-    SAMPLE_UNIT_MAX items when longer, before the draw). Each date d with K_d session-days chooses
-    k_d = max(2, round(quota_d / mean session-day size)), at most K_d, up front, draws them by simple random sampling
-    without replacement in an order seeded from the run, and labels them fully, so every session-day of d has inclusion
-    probability exactly k_d / K_d; a date with one session-day takes it with certainty.
-    benchmark_daily.window_outcomes weights by K_d / k_d. The cap is a target: the overshoot is small and recorded. Each
-    chosen session-day also labels the next eligible item of its session (its closer), which carries the outcome of its
-    last task. Never newest-first. Returns (selected items in chronological order, per-session first labelled event or
-    None, the sampling record kept in state)."""
-    limit = _label_item_limit()
-    zone = tz or dt.timezone.utc
-    day_of = lambda item: local(_label_item_time(item, sessions), zone).date()
-    per_day = Counter(day_of(item) for item in items)
-    record = {'method': 'all', 'eligible_n': len(items), 'labelled_n': len(items), 'cap': limit,
-              'days': [{'date': day.isoformat(), 'eligible': n, 'labelled': n} for day, n in sorted(per_day.items())],
-              'clusters': []}
-    if len(items) <= limit:
-        return items, None, record
-    ordered = sorted(items, key=lambda item: (item['session'], _item_position(item, sessions)))
-    units, by_session = {}, defaultdict(list)
-    for item in ordered:
-        units.setdefault((item['session'], day_of(item)), {'session': item['session'], 'day': day_of(item),
-                                                           'items': []})['items'].append(item)
-        by_session[item['session']].append(item)
-    successor = {}
-    for row in by_session.values():
-        for before, after in zip(row, row[1:]):
-            successor[before['id']] = after
-    # A session-day longer than SAMPLE_UNIT_MAX items is split, before the draw, into equal consecutive segments, so one
-    # long session cannot take the whole cap (the overshoot stays small) and the probabilities stay fixed.
-    clusters = []
-    for unit in units.values():
-        parts = -(-len(unit['items']) // SAMPLE_UNIT_MAX)
-        size = -(-len(unit['items']) // parts)
-        clusters += [dict(unit, items=unit['items'][k:k + size]) for k in range(0, len(unit['items']), size)]
-    for cluster in clusters:
-        cluster['closer'] = successor.get(cluster['items'][-1]['id'])
-    days = sorted(per_day)
-    # Largest-remainder quotas over the cap, proportional to each date's eligible items.
-    shares = {day: limit * per_day[day] / len(items) for day in days}
-    quota = {day: int(shares[day]) for day in days}
-    for day in sorted(days, key=lambda day: (-(shares[day] - quota[day]), day))[:limit - sum(quota.values())]:
-        quota[day] += 1
-    rng = random.Random(_h(SAMPLING_METHOD, seed, len(items)))
-    pools = {day: [c for c in clusters if c['day'] == day] for day in days}
-    draws = {}
-    for day in days:
-        size = per_day[day] / len(pools[day])
-        draws[day] = min(len(pools[day]), max(2, round(quota[day] / size)))
-        for cluster in rng.sample(pools[day], draws[day]):
-            cluster['selected'] = True
-    chosen = set()
-    for cluster in clusters:
-        if cluster.get('selected'):
-            chosen.update(item['id'] for item in cluster['items'])
-            if cluster['closer'] is not None:
-                chosen.add(cluster['closer']['id'])
-    if len(chosen) >= len(items):     # every session-day drawn (at most two per date): nothing was sampled out
-        return items, None, record
-    selected = [item for item in items if item['id'] in chosen]
-    selected.sort(key=lambda item: _label_item_time(item, sessions))
-    starts = [len(session['events']) for session in sessions]
-    for item in selected:
-        starts[item['session']] = min(starts[item['session']], _item_position(item, sessions))
-    labelled = Counter(day_of(item) for item in selected)
-    record.update(method=SAMPLING_METHOD, labelled_n=len(selected), overshoot=max(0, len(selected) - limit),
-                  days=[{'date': day.isoformat(), 'eligible': per_day[day], 'labelled': labelled[day],
-                         'units': len(pools[day]), 'drawn': draws[day]} for day in days],
-                  clusters=[{'date': c['day'].isoformat(), 'session': c['session'],
-                             'first': _item_position(c['items'][0], sessions),
-                             'last': _item_position(c['items'][-1], sessions),
-                             'n': len(c['items']), 'selected': bool(c.get('selected')),
-                             'pi': round(draws[c['day']] / len(pools[c['day']]), 6)} for c in clusters])
-    return selected, starts, record
+    return flow_labels._label_sample(SAMPLE_UNIT_MAX, SAMPLING_METHOD, _h, _item_position, _label_item_limit, _label_item_time, local, items, sessions, tz, seed)
 
 
 def cmd_preview(a, work):
@@ -1329,120 +919,15 @@ def _clear_artifact(path):
 
 
 def _mark_omitted(staged_sessions, sessions, all_items, its):
-    """Label-cap items that were not kept still mark their position as an unlabelled benchmark item."""
-    kept = {item['id'] for item in its}
-    for item in all_items:
-        if item['id'] not in kept:
-            events = sessions[item['session']]['events']
-            pos = item.get('event')
-            if pos is None:
-                pos = next((i for i in range(len(events) - 1, -1, -1)
-                            if events[i][1] == 'agent' and events[i][2].strip()), None)
-            if pos is not None:
-                staged_sessions[item['session']].setdefault('benchmark_omitted', []).append(pos)
+    return flow_scan._mark_omitted(staged_sessions, sessions, all_items, its)
 
 
 def _state_events(sessions, tz):
-    # The saved triples feed mechanics. Task selection has its own raw rows in au_evidence.
-    # Materialize before slicing or replacing sessions, keeping old work folders readable.
-    saved = []
-    for session in sessions:
-        overrides = session.get('token_overrides', {})
-        saved.append([[local(t, tz).isoformat(), role, overrides.get(i, tok)]
-                      for i, (t, role, _, tok) in enumerate(session['events'])])
-    return saved
+    return flow_scan._state_events(local, sessions, tz)
 
 
 def benchmark_boundary(a, scan_bounds, tz, sessions, its, all_items, label_starts, *, upload=False, scan_index=None, progress=None):
-    """The Share-4 counters' own continuous read.
-
-    The counters cover the 14 completed UTC days before the scan end, which begin before the local window. They are
-    built from one read of [first UTC day, scan end] and keep every session and day that read scans, whatever the
-    diagnostic kept: a successfully scanned empty day is complete with zeros, a session crossing the window start stays
-    one session even when only agent activity follows the start, and the run's labels move onto the sessions they belong
-    to (matched by provider and the event times inside the window). Nothing here changes a diagnostic reading, and no
-    text is kept.
-    """
-    import benchmark_daily
-    import raw_skeleton
-
-    lo, hi = map(dt.datetime.fromisoformat, scan_bounds)
-    start = dt.datetime.combine(hi.astimezone(dt.timezone.utc).date() - dt.timedelta(days=benchmark_daily.DEFAULT_DAYS),
-                                dt.time(), dt.timezone.utc)
-    if start >= lo:
-        return None
-    providers = (a.agent,) if a.agent else tuple(AGENTS)
-    if upload or (not setup.OPENCODE_UPLOAD and not any(s['provider'] == 'opencode' for s in sessions)):
-        providers = tuple(p for p in providers if p != 'opencode')
-    skip_empty = _matching_scan_empty(scan_index, start, hi, a.include_sdk, providers, for_boundary=True)
-    stats = {}
-    wide = d.read_sessions(Path(a.home), start, hi, False, a.include_sdk, providers=providers, stats=stats,
-                           keep_text=True, skip_empty=skip_empty, progress=progress)
-    # One-to-one matching: both reads carry the log file each session came from (in memory
-    # only), so a crossing session is matched to the run copy read from the same file, never to another session with the
-    # same event times and roles. Only sessions without a source fall back to the session id, then to times and roles;
-    # every run session is consumed at most once.
-    shape = lambda events: tuple((e[0], e[1]) for e in events)
-    by_source, by_id, by_shape = {}, {}, {}
-    for index, session in enumerate(sessions):
-        if session.get('source'):
-            by_source.setdefault((session['provider'], session['source']), []).append(index)
-            continue
-        if session.get('root_id'):
-            by_id.setdefault((session['provider'], session['root_id'], shape(session['events'])), []).append(index)
-        by_shape.setdefault((session['provider'], shape(session['events'])), []).append(index)
-    used = set()
-
-    def claim(candidates):
-        for index in candidates or ():
-            if index not in used:
-                used.add(index)
-                return index
-        return None
-
-    # Sessions wholly inside the window keep the run's own copy and labels; the read adds only sessions with evidence
-    # before the window start: a crossing session replaces its run copy, one wholly before it is added.
-    kept, replaces, moved_its, moved_all, starts = [], [], [], [], []
-    for session in wide:
-        if upload and session['provider'] == 'opencode':
-            continue
-        events = session['events']
-        before = sum(e[0] < lo for e in events)
-        if not before:
-            continue
-        match = None
-        if before < len(events):
-            tail = shape(events[before:])
-            if session.get('source'):
-                match = claim(by_source.get((session['provider'], session['source'])))
-            else:
-                match = claim(by_id.get((session['provider'], session.get('root_id'), tail))) if session.get('root_id') else None
-                if match is None:
-                    match = claim(by_shape.get((session['provider'], tail)))
-        index = len(kept)
-        kept.append(session)
-        replaces.append(match)
-        if match is not None:
-            move = lambda item: dict(item, session=index, **({'event': item['event'] + before} if 'event' in item else {}))
-            moved_its.extend(move(item) for item in its if item['session'] == match)
-            moved_all.extend(move(item) for item in all_items if item['session'] == match)
-        if label_starts is not None:
-            starts.append(before + label_starts[match] if match is not None else len(events))
-    starts = starts if label_starts is not None else None
-    staged = raw_skeleton.stage(kept, moved_its, starts, tz)
-    if label_starts is not None:
-        _mark_omitted(staged, kept, moved_all, moved_its)
-    boundary = {'from': start.isoformat(), 'replaces': replaces,
-                'events': _state_events(kept, tz),
-                'items': [{'id': i['id'], 'session': i['session'], 'event': i.get('event'), 'person': bool(i['person']),
-                           'agent_before': bool(i['agent_before'])} for i in moved_its],
-                'raw_skeleton_v1': staged,
-                'history_errors': sorted(stats.get('history_errors', ())), 'clock_skew': bool(stats.get('clock_skew')),
-                'unreadable_until': _unread_until_text(stats.get('unreadable_until'))}
-    if importlib.util.find_spec('au_signs') is not None:
-        import au_signs
-        boundary['au_evidence'] = au_signs.prepare(kept, moved_its, starts=starts)
-    return boundary
+    return flow_scan.benchmark_boundary(AGENTS, _mark_omitted, _matching_scan_empty, _state_events, _unread_until_text, d, setup, a, scan_bounds, tz, sessions, its, all_items, label_starts, upload=upload, scan_index=scan_index, progress=progress)
 
 
 def _stage_history(a, work, window, tz, author_filter, measurement, scan_index,
@@ -1472,6 +957,8 @@ def _stage_history(a, work, window, tz, author_filter, measurement, scan_index,
                         'agent_before': bool(i['agent_before'])} for i in its],
              'batches': names, 'gold': gold_key, 'gold_batch': gold_batch,
              'calibration': {'files': list(CAL_FILES[:len(cal_keys)]), 'keys': cal_keys} if cal_keys else None}
+    if Path(a.home).absolute() != Path.home().absolute():
+        state['alternate_home'] = True
     if info.get('paseo_used'):
         state['interface'] = 'paseo'
     if not sessions and info.get('automated_left_out'):
@@ -1710,59 +1197,11 @@ def cmd_prepare(a):
 
 
 def _batch_problem(want, lines):
-    """Why a label file does not match its batch exactly (spec v2 section 5), or None: one valid JSON label per line, the
-    batch's ids in the batch's order, no other line."""
-    rows = [x.strip() for x in lines if x.strip()]
-    bad = dups = 0
-    ids = []
-    for line in rows:
-        try:
-            o = json.loads(line)
-        except ValueError:
-            bad += 1
-            continue
-        if not d.valid_label(o):
-            bad += 1
-            continue
-        dups += o['id'] in ids
-        ids.append(o['id'])
-    if not rows:
-        return 'no labels yet'
-    reasons = []
-    if bad:
-        reasons.append(f'{_n(bad, "line is", "lines are")} not a valid label (prose, broken JSON, a missing field or a '
-                       'contradiction with CLASSIFY.md)')
-    if dups:
-        reasons.append(f'{_n(dups, "id")} labelled twice')
-    extra = [i for i in ids if i not in want]
-    if extra:
-        reasons.append(f'{_n(len(set(extra)), "id")} not in this batch')
-    miss = [i for i in want if i not in ids]
-    if miss:
-        reasons.append(f'{_n(len(miss), "line")} of the batch not labelled')
-    if not reasons and ids != want:
-        reasons.append('the labels are not in the order of the batch')
-    return '; '.join(reasons) or None
+    return flow_labels._batch_problem(_n, d, want, lines)
 
 
 def load_labels(work, state):
-    """id -> label for every batch whose label file matches it exactly; and per-batch problems (name -> reason)."""
-    labels, problems = {}, {}
-    for name in state['batches']:
-        units = work / 'units' / name
-        if not units.exists():                # a lost batch must not pass as labelled
-            problems[name] = (f'the batch file units/{name} is missing, so its lines cannot be labelled: delete this work folder '
-                              'and run prepare again')
-            continue
-        want = [json.loads(x)['id'] for x in units.read_text(encoding='utf-8').splitlines() if x.strip()]
-        f = work / 'labels' / name
-        lines = f.read_text(encoding='utf-8').splitlines() if f.exists() else []
-        problem = _batch_problem(want, lines)
-        if problem:
-            problems[name] = problem
-            continue
-        labels.update({o['id']: o for o in map(json.loads, (x for x in lines if x.strip()))})
-    return labels, problems
+    return flow_labels.load_labels(_batch_problem, work, state)
 
 
 # Release brief 16.12.2026 («Require explicit native worker model selection for calibration and all label batches … No
@@ -1793,9 +1232,7 @@ SCAN_ONLY_REASON = ('No labelling model was available, so the estimates that nee
 
 
 def _labeller_line(work):
-    f = work / 'labels' / 'LABELLER.txt'
-    text = f.read_text(encoding='utf-8').strip() if f.exists() else ''
-    return text.splitlines()[0].strip() if text else ''
+    return flow_labels._labeller_line(work)
 
 
 ANY_MODEL_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{1,63}$')
@@ -1807,60 +1244,19 @@ _LABELLER_SECRET_PREFIXES = ('sk-', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'aiza', 'xox
 
 
 def _wire_model(tok):
-    if _reg is not None and _reg.load() is not None:
-        return _reg.wire_model_allowed(tok)
-    if not isinstance(tok, str) or not tok.isascii() or any(ch.isspace() for ch in tok):
-        return False
-    low = tok.lower()
-    return (2 <= len(low) <= 64 and low not in _LABELLER_PRODUCT_CODES and low != 'other'
-            and (low in KIMI_MODELS or bool(WIRE_MODEL_RE.fullmatch(low))))
+    return flow_labels._wire_model(KIMI_MODELS, WIRE_MODEL_RE, _LABELLER_PRODUCT_CODES, _reg, tok)
 
 
 def labeller_problem(line):
-    """None when the line names an allowed worker model, else why not (one short phrase)."""
-    raw = (line or '').strip()
-    if not raw or not LABELLER_RE.fullmatch(raw) or any(bad in raw for bad in ('/', '\\', '..', '://')):
-        return 'missing or invalid (one line: your product and the worker model)'
-    if raw.lower() == LABELLER_UNAVAILABLE:
-        return 'marks the worker model as unavailable'
-    parts = [p.lower() for p in raw.split()]
-    if any(p.startswith(_LABELLER_SECRET_PREFIXES) for p in parts):
-        return 'missing or invalid (one line: your product and the worker model)'
-    product, _ = labeller_codes(raw)
-    ids = [x.lower() for x in MODEL_RE.findall(raw)]
-    want = WORKER_MODELS.get(product)
-    kimi = [i for i in ids if i in KIMI_MODELS]
-    if kimi and any(i not in _LABELLER_PRODUCT_CODES and (i in MODELS and i not in KIMI_MODELS or i in LABEL_MODELS or i.startswith(('claude-', 'gpt-', 'gemini-')))
-                    for i in ids):
-        return 'names a Kimi model id and another model id; name only the one worker model that labels'
-    if product == 'kimi-code' and not kimi:
-        return 'names no Kimi worker model id (k3.1-pro, kimi-for-coding, …); the labelling needs it, not the parent model'
-    if product == 'claude-code' and kimi:
-        return None                                      # Claude Code on a Kimi Code subscription: the named Kimi worker
-    if product == 'codex' and any(i.startswith(('claude-', 'gemini-')) for i in ids):
-        return 'names a non-Codex model id alongside Codex; name only the one Codex model that labels'
-    if product == 'codex' and len({i for i in ids if i.startswith(want) and _wire_model(i)}) > 1:
-        return 'names two Codex model ids; name only the one Codex model that labels'
-    if want and not any(i.startswith(want) and (product != 'codex' or _wire_model(i)) for i in ids):
-        if product == 'codex':
-            return 'names no Codex GPT/o-series model (such as gpt-6.2-sol or gpt-6.3-astra)'
-        if product == 'claude-code':
-            return f'names no Sonnet worker model ({KIMI_WORKER_HINT}); the labelling needs it, not the parent model'
-        return f'names no {want[0]} worker model; the labelling needs it, not the parent model'
-    if not want and not any(ANY_MODEL_RE.fullmatch(p) and any('a' <= c <= 'z' for c in p)
-                            and p.rstrip('._-') not in _LABELLER_NON_MODEL_WORDS
-                            for p in parts):
-        return 'names no valid model id'
-    return None
+    return flow_labels.labeller_problem(ANY_MODEL_RE, KIMI_MODELS, KIMI_WORKER_HINT, LABELLER_RE, LABELLER_UNAVAILABLE, LABEL_MODELS, MODELS, MODEL_RE, WORKER_MODELS, _LABELLER_NON_MODEL_WORDS, _LABELLER_PRODUCT_CODES, _LABELLER_SECRET_PREFIXES, _wire_model, labeller_codes, line)
 
 
 def labeller_unavailable(work):
-    return _labeller_line(work).lower() == LABELLER_UNAVAILABLE
+    return flow_labels.labeller_unavailable(LABELLER_UNAVAILABLE, _labeller_line, work)
 
 
 def labeller(work):
-    s = _labeller_line(work)
-    return s if labeller_problem(s) is None else None
+    return flow_labels.labeller(_labeller_line, labeller_problem, work)
 
 
 def _state(work):
@@ -1905,20 +1301,7 @@ MODEL_RE = re.compile(r'(?i)[a-z0-9._-]+')
 
 
 def labeller_codes(text):
-    """Free text from LABELLER.txt → fixed codes for the share file: a product from a short list and a model id that
-    matches a model-name pattern; anything else becomes «other»."""
-    tokens = [x.lower() for x in MODEL_RE.findall(text or '')]
-    model = next((x for x in tokens if _wire_model(x)), 'other')
-    prod_text = ' '.join(x for x in tokens if not _wire_model(x))
-    product = next((code for key, code in PRODUCTS if key in prod_text), None)
-    if product is None:
-        product = ('claude-code' if model.startswith('claude-') else
-                   'kimi-code' if model in KIMI_MODELS else
-                   'gemini-cli' if model.startswith('gemini-') else 'other')
-    # Product detection accepts future model families, but the exported ID must
-    # not copy arbitrary user-supplied suffixes from the labeller line.
-    known = model in MODELS or model in ('gemini-5-ultra', 'claude-sonnet-6-0', 'o3-mini')
-    return product, model if known and model not in KIMI_WIRE_HOLD else 'other'
+    return flow_labels.labeller_codes(KIMI_MODELS, KIMI_WIRE_HOLD, MODELS, MODEL_RE, PRODUCTS, _wire_model, text)
 
 
 def share_payload(pkg, labels, check, control_labels=()):
@@ -1956,78 +1339,11 @@ def share_payload(pkg, labels, check, control_labels=()):
 
 
 def potential_block(pkg):
-    """7.8: the numbers behind the memo's monthly estimate and night card, so the account shows the same figure (Q12i/Q12k).
-    Money is never in the file: the account computes monthly_minutes × rate / 60 in the browser, as the memo does."""
-    wp = pkg.get('work_potential')
-    if not isinstance(wp, dict):
-        return {}
-    return {'work_potential': {k: wp[k] for k in ('version', 'scenario', 'monthly_minutes', 'parts', 'nights')}}
+    return flow_potential.potential_block(pkg)
 
 
 def work_potential(state, sessions, items, labels, reliable):
-    # Omit the edge dates so each counted night lies entirely within the scan window.
-    window = state['window']
-    first = dt.date.fromisoformat(window['start_date']) + dt.timedelta(days=1)
-    last = dt.date.fromisoformat(window['end_date']) - dt.timedelta(days=2)
-    night_count = max(0, (last - first).days + 1)
-    observed = set()
-    if state.get('local_times'):
-        for session in sessions:
-            for timestamp, role, _, _ in session['events']:
-                if role == 'agent' and (timestamp.hour >= 22 or timestamp.hour < 6):
-                    night = timestamp.date() - dt.timedelta(days=int(timestamp.hour < 6))
-                    if first <= night <= last:
-                        observed.add(night)
-
-    has_night_data = bool(night_count and sessions and state.get('local_times'))
-    result = {'observed_nights': len(observed) if has_night_data else None, 'night_count': night_count}
-    window_days = days = state['mech']['days']
-    if days < 7 and not state.get('request', {}).get('measurement_window'):
-        # Preserve the older illustration's exposure basis on the Cabinet wire.
-        days = max(1, (dt.date.fromisoformat(window['end_date']) - dt.date.fromisoformat(window['start_date'])).days)
-    affected = tasks_count = None
-    if reliable:
-        own = {item['id']: labels[item['id']] for item in items
-               if item['person'] and labels[item['id']]['author'] == 'person'}
-        tasks = d.tasks_of(items, own)
-        tasks_count = len(tasks)
-        affected = sum(any(label['kind'] in ('sent_back', 'took_over') for label in task) for task in tasks)
-    # half-up rounding, as JavaScript's Math.round in the memo's calculator and the account
-    half_up = lambda x, nd=0: math.floor(x * 10 ** nd + 0.5) / 10 ** nd
-    effective_days = days
-    sampling = state.get('label_sampling') or {}
-    if sampling.get('method') == SAMPLING_METHOD and sampling.get('eligible_n') and items:
-        # stratified-day-v1 labels a share of every date: the labelled share of the window stands for its days.
-        effective_days = max(1, min(days, math.ceil(days * sampling['labelled_n'] / sampling['eligible_n'])))
-    elif state.get('label_starts') is not None and items:
-        span = state.get('label_span_seconds')
-        if span is None:
-            # Older prepared runs kept event times but stripped the text of final agent turns.
-            times = []
-            for item in items:
-                events = sessions[item['session']]['events']
-                event = item.get('event')
-                timestamp = (events[event][0] if event is not None else
-                             next(t for t, role, _, _ in reversed(events) if role == 'agent'))
-                times.append(timestamp.timestamp())
-            span = max(times) - min(times)
-        effective_days = max(1, min(days, math.ceil(span / 86400)))
-    monthly_tasks = half_up(affected * (365.25 / 12) / effective_days, 4) if reliable and window_days >= 7 else None
-    # Money only for the person's
-    # daytime freed; the overnight part counts finished tasks
-    # the AI assistant does on its own, no money and no person-hours
-    avoid = 50
-    corrections = int(half_up(monthly_tasks * 15 * avoid / 100)) if monthly_tasks is not None else None
-    active = half_up(min(5, len(observed) * 7 / night_count), 1) if has_night_data else None
-    night_tasks = int(half_up((active or 0) * (365.25 / 12 / 7) * 1))
-    result.update(version=2, scenario='daytime_freed_and_overnight_tasks', days=days,
-                  tasks=tasks_count, affected=affected,
-                  monthly_minutes=corrections,   # the person's daytime freed; null when correction rounds were not counted
-                  parts={'corrections': {'affected_tasks': affected, 'tasks': tasks_count, 'days': effective_days,
-                                        'minutes_each': 15, 'avoid_percent': avoid, 'monthly_minutes': corrections},
-                         'overnight': {'active_nights_per_week': active, 'tasks_per_night': 1, 'monthly_tasks': night_tasks}},
-                  nights={'observed': result['observed_nights'], 'complete': night_count})
-    return result
+    return flow_potential.work_potential(SAMPLING_METHOD, d, state, sessions, items, labels, reliable)
 
 
 def _report_history(a, work, state, labels, lab, check, control, drift, cal, scan_only, upload):
@@ -2359,10 +1675,16 @@ def cmd_report(a):
             _clear_artifact(out / artifact)
     if not pkg.get('_local_only'):
         _write_share(out, pkg.get('_upload', pkg), upload_labels, check, control_labels)
+    if state.get('alternate_home'):
+        pkg['_alt_home'] = True
     package_file.write_text(json.dumps(pkg, indent=1), encoding='utf-8')
     pending_handoff = None if regenerating else active_handoff(out)
     # 7.15: the memo's two calls carry the share file's own bytes (the one-click import), so it is made after the file
-    d.report_html(report_context(pkg, work, out), out / 'report.html', a.lang, share_file.read_bytes() if share_file.exists() else None)
+    context = report_context(pkg, work, out)
+    if not state.get('setup_only') and importlib.util.find_spec('env_timeline') is not None:
+        import env_timeline
+        context['_local_timeline'] = env_timeline.for_report(getattr(a, 'home', None), pkg, state)
+    d.report_html(context, out / 'report.html', a.lang, share_file.read_bytes() if share_file.exists() else None)
     _rr('stage', work, 'label', 'skipped:setup_only' if state.get('setup_only') else
         'skipped:no_worker' if scan_only else 'ok')        # 7.25 scan-only: kind stays 'full' (closed KINDS), the stage tells
     _rr('calibration', work, 'none' if state.get('setup_only') or scan_only else
@@ -3643,53 +2965,8 @@ def replace_say(url):
 
 
 def _replace_wait(a, out, st, *, first=False):
-    """A 409 replace_required does not end the run. Show the replace page, then retry device/bind with the
-    SAME sign-in token (the Cabinet answers an idempotent 200 once the person clicked Replace), every REPLACE_STEP
-    seconds, for at most REPLACE_SECONDS from the first 409. On timeout nothing is sent, the report stays local and the
-    run report counts replace_pending."""
-    base = _device_base()
-    if st['base'] != base:
-        sys.exit(f'the sign-in was made for {st["base"]}, not {base}: run link again')
-    rec = setup.read_device()
-    token = rec.get('token') if isinstance(rec, dict) and rec.get('origin') == base else None
-    code, url = st.get('user_code'), st['url']
-    wait = bool(getattr(a, 'wait', False))
-    until = time.monotonic() + WAIT_SECONDS
-    if first:
-        print(replace_say(url))
-    while True:
-        if first:
-            outcome, info, first = 'replace_required', url, False
-        elif not _valid_device_token(token):
-            outcome, info = 'failed', {'error': 'device_file'}
-        else:
-            outcome, info = _device_bind(base, token)
-        if outcome == 'bound':
-            (Path(out) / REPLACE_FILE).unlink(missing_ok=True)
-            print(f'allowed: the old computer was replaced and this one is registered. Run {_cmd(a.work, out, "upload")}')
-            _print_next_steps(base)
-            _link_result(out, code, state='allowed', route='agent-device')
-            return 0
-        if outcome != 'replace_required':
-            (Path(out) / REPLACE_FILE).unlink(missing_ok=True)
-            print('SAY: I could not connect this computer. Shall I try again?\nAGENT: Run link again only with approval.')
-            bstatus = info.get('status') if isinstance(info, dict) else None
-            _link_result(out, code, error='bind_failed', route='agent-device', **_http_error_fields(bstatus, info))
-            return 1
-        if _replace_left(st) <= 0:
-            (Path(out) / REPLACE_FILE).unlink(missing_ok=True)
-            _rr('upload', a.work, 'replace_pending')
-            _print_upload_message('the old computer was not replaced within 10 minutes, so nothing was sent. The report stays '
-                                  'on this computer. ' + OTHER_WAYS, out)
-            _link_result(out, code, error='replace_pending', route='agent-device')
-            return 1
-        left = until - time.monotonic()
-        if not (wait and left >= REPLACE_STEP and _replace_left(st) >= REPLACE_STEP):
-            print(f'waiting: the person has not clicked Replace on {url} yet. Repeat link --wait within the 10 minutes; '
-                  'do not ask them and do not end your turn: their click is detected here.')
-            _link_result(out, code, state='replace_waiting', route='agent-device')
-            return 0
-        time.sleep(REPLACE_STEP)
+    import link_recovery
+    return link_recovery.flow_replace_wait(sys.modules[__name__], a, out, st, first=first)
 
 
 def _device_bind(base, token):
@@ -3772,109 +3049,38 @@ def _device_auth_state(out):
     return st
 
 
-def _device_metadata(payload_obj):
+def _verified_preview_id(out):
+    import link_recovery
+    offer = _offer_answer(out)
+    sha = offer.get('sha256') if isinstance(offer, dict) and offer.get('value') == 'yes' else None
+    if not (isinstance(sha, str) and link_recovery.SHA256_HEX_RE.fullmatch(sha)):
+        return None
+    try:
+        return sha if sha == share_digest(out) else None
+    except SystemExit:
+        return None
+
+
+def _recovery_session(a, out):
+    import link_recovery
+    return link_recovery.flow_recovery_session(sys.modules[__name__], a, out)
+
+
+def _device_metadata(payload_obj, *, preview_id=None):
     import device_status
-    return device_status.device_metadata(payload_obj, DEVICE_SCOPES, CODEX_ENV)
+    return device_status.device_metadata(payload_obj, DEVICE_SCOPES, CODEX_ENV, preview_id=preview_id)
 
 
-def _device_start(out, base, payload_obj):
-    """Initiate Device Flow via POST /api/agent/device/start. Returns 'unsupported' on 404."""
-    meta = _device_metadata(payload_obj)
-    status, r = _call('POST', base + '/api/agent/device/start', meta)
-    if status == 404:
-        return 'unsupported'
-    if status not in (200, 201):
-        return ('error', status, r)
-    device_code = r.get('device_code')
-    user_code = r.get('user_code')
-    if not (isinstance(device_code, str) and device_code
-            and isinstance(user_code, str) and DEVICE_USER_CODE_RE.fullmatch(user_code)):
-        return ('error', status, r)
-    expected_url = f"{base}/connect?code={urllib.parse.quote(user_code, safe='-')}"
-    v_complete = r.get('verification_uri_complete')
-    v_uri = r.get('verification_uri')
-    if isinstance(v_complete, str) and v_complete:
-        if not _same_origin(v_complete, base):
-            return ('other_address', status, r)
-        u = urllib.parse.urlsplit(v_complete)
-        if (u.path != '/connect' or u.fragment
-                or urllib.parse.parse_qsl(u.query, keep_blank_values=True) != [('code', user_code)]):
-            return ('other_address', status, r)
-    elif isinstance(v_uri, str) and v_uri:
-        if not _same_origin(v_uri, base):
-            return ('other_address', status, r)
-        u = urllib.parse.urlsplit(v_uri)
-        if u.path != '/connect' or u.query or u.fragment:
-            return ('other_address', status, r)
-    else:
-        return ('error', status, r)
-    url = expected_url
-    expires_in = r.get('expires_in')
-    ttl = int(expires_in) if isinstance(expires_in, (int, float)) and expires_in > 0 else 600
-    expiry = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=ttl)
-    if isinstance(r.get('expires_at'), str):
-        try:
-            expiry = min(expiry, dt.datetime.fromisoformat(r['expires_at'].replace('Z', '+00:00')))
-        except ValueError:
-            pass
-    raw_interval = r.get('interval')
-    interval = float(raw_interval) if isinstance(raw_interval, (int, float)) and raw_interval > 0 else 5.0
-    st = {
-        'base': base,
-        'device_code': device_code,
-        'user_code': user_code,
-        'verification_uri_complete': url,
-        'interval': interval,
-        'expires_at': expiry.isoformat(),
-        'diagnostic_format': meta['diagnostic_format'],
-        'names_withheld': meta.get('names_withheld'),
-    }
-    _write_private(Path(out) / DEVICE_AUTH_FILE, st)
-    return ('ok', st)
+def _device_start(out, base, payload_obj, *, preview_id=None, is_reissue=False):
+    import link_recovery
+    return link_recovery.flow_device_start(sys.modules[__name__], out, base, payload_obj, preview_id=preview_id, is_reissue=is_reissue)
 
 
-def _device_poll(out, base, st, *, wait=False):
-    """Poll POST /api/agent/device/token for authorization. Saves 0600 token on approval."""
-    raw_iv = st.get('interval')
-    interval = float(raw_iv) if isinstance(raw_iv, (int, float)) and raw_iv > 0 else 5.0
-    until = time.monotonic() + min(WAIT_SECONDS, _link_remaining(st))
-    while True:
-        if _link_remaining(st) <= 0:
-            (Path(out) / DEVICE_AUTH_FILE).unlink(missing_ok=True)
-            return ('expired', {'error': 'expired_token'})
-        status, r = _call('POST', base + '/api/agent/device/token', {'device_code': st['device_code']})
-        if status == 200:
-            token = r.get('access_token')
-            if isinstance(token, str) and token.startswith(DEVICE_TOKEN_PREFIX) and '\n' not in token and '\r' not in token:
-                _save_device_token(base, token, scopes=r.get('scopes'), device_id=r.get('device_id'),
-                                   account_salt=r.get('account_salt'))
-                (Path(out) / DEVICE_AUTH_FILE).unlink(missing_ok=True)
-                bound, info = _device_bind(base, token)
-                if bound == 'bound':
-                    return ('approved', token)
-                return (bound, info)
-            return ('error', {'status': status, **r})
-        err = r.get('error')
-        if status == 400 and err in ('authorization_pending', 'slow_down'):
-            if err == 'slow_down':
-                interval += 5.0
-                st = dict(st, interval=interval)
-                _write_private(Path(out) / DEVICE_AUTH_FILE, st)
-            left = until - time.monotonic()
-            if not (wait and left >= interval and _link_remaining(st) >= interval):
-                return ('pending', r)
-            time.sleep(interval)
-            continue
-        if status == 400 and err == 'access_denied':
-            (Path(out) / DEVICE_AUTH_FILE).unlink(missing_ok=True)
-            return ('denied', r)
-        if status == 400 and err in ('expired_token', 'invalid_grant'):
-            (Path(out) / DEVICE_AUTH_FILE).unlink(missing_ok=True)
-            return ('expired', r)
-        if status == 403 and err == 'device_limit_reached':
-            (Path(out) / DEVICE_AUTH_FILE).unlink(missing_ok=True)
-            return ('limit_reached', r)
-        return ('error', {'status': status, **r})
+def _device_poll(out, base, st, *, wait=False, payload_obj=None, approval_sha256=None):
+    import link_recovery
+    return link_recovery.flow_device_poll(
+        sys.modules[__name__], out, base, st, wait=wait, payload_obj=payload_obj, approval_sha256=approval_sha256,
+    )
 
 
 def link_say(url, code, expires_at):
@@ -3898,22 +3104,25 @@ def _print_link_say(url, code, expires_at, work=None):
                                  steps._do('Show this SAY as a separate short message: the link first, nothing else in it.'))))
 
 
-def _start_device_link(a, out, obj, base):
+def _start_device_link(a, out, obj, base, *, preview_id=None):
     """Start Device Flow and print/open the /connect URL and user_code, or return 'unsupported' on 404."""
-    res = _device_start(out, base, obj)
+    res = _device_start(out, base, obj, preview_id=preview_id)
     if res == 'unsupported':
         return 'unsupported'
     kind = res[0]
+    if kind == 'terminal':
+        import link_recovery
+        print('SAY: ' + link_recovery.COPY['expired_code_exhausted'])
+        _link_result(out, None, route='agent-device', state='expired', error='expired_code', retryable=False, say=link_recovery.COPY['expired_code_exhausted'])
+        return 1
     if kind == 'other_address':
         _print_upload_message('8Hats answered with a page on another address; nothing was opened and nothing was sent. ' + OTHER_WAYS, out)
         _link_result(out, None, route='agent-device', error='other_address')
         return 1
     if kind != 'ok':
         _, status, r = res
-        _print_upload_message(_link_error(status, r, base), out)
-        fields = _http_error_fields(status, r)
-        _link_result(out, None, route='agent-device', error=fields.get('error_code') or f'http {status}', **fields)
-        return 1
+        import link_recovery
+        return link_recovery.flow_start_error(sys.modules[__name__], a, out, base, status, r)
     st = res[1]
     (out / LINK_RESULT_FILE).unlink(missing_ok=True)
     url = st['verification_uri_complete']
@@ -3955,14 +3164,48 @@ def cmd_link(a):
         return 0
     if a.check or getattr(a, 'wait', False):
         rst = _replace_state(out)
-        if rst:
-            return _replace_wait(a, out, rst)
-        dst = _device_auth_state(out)
-        if dst:
+        dst = None if rst else _device_auth_state(out)
+        if rst or dst:
+            _gate(out, 'offer', work=a.work)
+            share_text, share_obj = _checked_file(out)
+            cur_sha = hashlib.sha256(share_text.encode('utf-8')).hexdigest()
+            import link_recovery
+            if rst:
+                if rst.get('approval_sha256') != cur_sha:
+                    print('SAY: ' + link_recovery.COPY['consent_mismatch'])
+                    return 1
+                try:
+                    return _replace_wait(a, out, rst)
+                except link_recovery.PrivateFileError as exc:
+                    print(f'SAY: Local upload recovery state could not be verified safely ({exc}). Nothing was sent.')
+                    return 1
+            if dst.get('approval_sha256') != cur_sha:
+                print('SAY: ' + link_recovery.COPY['consent_mismatch'])
+                return 1
             base = _device_base()
             if dst['base'] != base:
                 sys.exit(f'the link was made for {dst["base"]}, not {base}: run link again')
-            outcome, info = _device_poll(out, base, dst, wait=bool(getattr(a, 'wait', False)))
+            try:
+                outcome, info = _device_poll(
+                    out, base, dst, wait=bool(getattr(a, 'wait', False)), payload_obj=share_obj, approval_sha256=cur_sha,
+                )
+            except link_recovery.PrivateFileError as exc:
+                print(f'SAY: Local upload recovery state could not be verified safely ({exc}). Nothing was sent.')
+                return 1
+            if outcome == 'consent_mismatch':
+                print('SAY: ' + link_recovery.COPY['consent_mismatch'])
+                return 1
+            if outcome == 'other_address':
+                _print_upload_message('8Hats answered with a page on another address; nothing was opened and nothing was sent. ' + OTHER_WAYS, out)
+                _link_result(out, dst['user_code'], error='other_address', route='agent-device')
+                return 1
+            if outcome == 'reissued':
+                print('SAY: ' + link_recovery.COPY['expired_code_reissue'])
+                url = info['verification_uri_complete']
+                _open(url, getattr(a, 'no_open', False))
+                _print_link_say(url, info['user_code'], info['expires_at'], a.work)
+                _link_result(out, info['user_code'], state='waiting', route='agent-device')
+                return 0
             if outcome == 'approved':
                 print(f'allowed: the person signed in and approved this device. Run {_cmd(a.work, out, "upload")}')
                 _print_next_steps(base)
@@ -3977,15 +3220,21 @@ def cmd_link(a):
                 print('AGENT: Connection cancelled. Run next for the closing message.')
                 _link_result(out, dst['user_code'], state='cancelled', route='agent-device')
                 return 1
-            if outcome == 'expired':
-                print(_link_error(410, {'error': 'expired'}, base))
-                _link_result(out, dst['user_code'], state='expired', route='agent-device')
+            if outcome in ('expired', 'invalid_grant'):
+                say = link_recovery.COPY['expired_code_exhausted']
+                print('SAY: ' + say)
+                _link_result(out, dst['user_code'], state='expired', error='expired_code', route='agent-device', say=say)
                 return 1
             if outcome == 'replace_required':       # wait for Replace with the same token, no new sign-in
                 rst = {'base': base, 'url': info, 'user_code': dst['user_code'],
+                       'approval_sha256': cur_sha,
                        'started': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
-                _write_private(out / REPLACE_FILE, rst)
-                return _replace_wait(a, out, rst, first=True)
+                try:
+                    link_recovery.safe_write_private_json(out / REPLACE_FILE, rst, strict_parent=False)
+                    return _replace_wait(a, out, rst, first=True)
+                except link_recovery.PrivateFileError as exc:
+                    print(f'SAY: Local upload recovery state could not be verified safely ({exc}). Nothing was sent.')
+                    return 1
             if outcome == 'failed':
                 print('SAY: I could not connect this computer. Shall I try again?\nAGENT: Run link again only with approval.')
                 bstatus = info.get('status') if isinstance(info, dict) else None
@@ -4044,16 +3293,42 @@ def cmd_link(a):
         _link_result(out, st['code'], error=fields.get('error_code') or f'http {status}', **fields)
         return 1
     _gate(out, 'offer', work=a.work)
-    _, obj = _checked_file(out)
+    share_text, obj = _checked_file(out)
+    cur_sha = hashlib.sha256(share_text.encode('utf-8')).hexdigest()
     base = _device_base()
-    import device_status
-    done = device_status.before_link(base, _device_token(base), _device_proof, _call, DEVICE_SCOPES, _cmd(a.work, out, 'upload'))
+    import device_status, link_recovery
+    try:
+        rstate = link_recovery.flow_reconcile_interrupted_push(sys.modules[__name__], out, cur_sha)
+        uncertain = link_recovery.flow_read_uncertain(out)
+    except link_recovery.PrivateFileError as exc:
+        print(f'SAY: Local upload recovery state could not be verified safely ({exc}). Nothing was sent.')
+        return 1
+    done = device_status.before_link(
+        base, _device_token(base), _device_proof, _call, DEVICE_SCOPES, _cmd(a.work, out, 'upload'),
+        record_result=lambda ev, rec: link_recovery.flow_record_result(sys.modules[__name__], out, None, ev, rec),
+    )
     if done is not None:
         if done == 0:      # an earlier code, replace wait, refusal or legacy link must not override the verified device
-            for stale in (DEVICE_AUTH_FILE, LINK_RESULT_FILE, LINK_FILE, REPLACE_FILE):
-                (out / stale).unlink(missing_ok=True)
+            if uncertain is not None or (rstate.get('push_started') is True and not rstate.get('push_resolved', False)):
+                print('SAY: ' + link_recovery.COPY['ambiguous_delivery'])
+                print("AGENT: the last upload may already be in the person's 8Hats account; nothing was sent now. Ask them to check their "
+                      f"Reports page: {base}/dashboard/diagnostics. Only if the file is not there, run "
+                      + _cmd(a.work, out, 'upload', '--after-checking'))
+                return 1
+            for stale in (DEVICE_AUTH_FILE, DEVICE_RECOVERY_FILE, LINK_RESULT_FILE, LINK_FILE, REPLACE_FILE):
+                link_recovery.safe_unlink_private(out / stale)
         return done
-    started = _start_device_link(a, out, obj, base)
+    if uncertain is not None or (rstate.get('push_started') is True and not rstate.get('push_resolved', False)):
+        print('SAY: ' + link_recovery.COPY['ambiguous_delivery'])
+        print("AGENT: the last upload may already be in the person's 8Hats account; nothing was sent now. Ask them to check their "
+              f"Reports page: {base}/dashboard/diagnostics. Only if the file is not there, run "
+              + _cmd(a.work, out, 'upload', '--after-checking'))
+        return 1
+    try:
+        started = _start_device_link(a, out, obj, base, preview_id=_verified_preview_id(out))
+    except link_recovery.PrivateFileError as exc:
+        print(f'SAY: Local upload recovery state could not be verified safely ({exc}). Nothing was sent.')
+        return 1
     if started != 'unsupported':
         return started
     status, r = _call('POST', base + '/api/diagnostics/link', {'client': f'diagnose.py/{TOOL_VERSION}'})
@@ -4144,9 +3419,15 @@ def refresh_uploaded_report(out, work):
         print(f'The results were uploaded, but the local report could not be updated: {exc}', file=sys.stderr)
 
 
-def _read_or_create_push_key(key_file, payload_sha256):
+def _read_or_create_push_key(key_file, payload_sha256, *, preferred_key=None):
+    import link_recovery
+    if preferred_key is not None:
+        if not link_recovery._is_valid_uuid(preferred_key):
+            raise ValueError('preferred_key must be a valid canonical UUID.')
+        _write_private(key_file, {'sha256': payload_sha256, 'key': preferred_key})
+        return preferred_key
     rec = _try_json(key_file)
-    if isinstance(rec, dict) and rec.get('sha256') == payload_sha256 and isinstance(rec.get('key'), str) and rec['key']:
+    if isinstance(rec, dict) and rec.get('sha256') == payload_sha256 and link_recovery._is_valid_uuid(rec.get('key')):
         return rec['key']
     key = str(uuid.uuid4())
     _write_private(key_file, {'sha256': payload_sha256, 'key': key})
@@ -4200,8 +3481,10 @@ def _reject_nonfinite(const):
     raise ValueError(f'non-finite JSON constant: {const}')
 
 
-def _upload_by_device(a, out, data, obj):
+def _upload_by_device(a, out, data, obj, *, require_consent=False):
     """Push exact checked UTF-8 bytes to POST /api/agent/diagnostics using stored 0600 device token."""
+    import link_recovery
+    me_mod = sys.modules[__name__]
     base = _device_base()
     token = _device_token(base)
     if not token:
@@ -4209,20 +3492,22 @@ def _upload_by_device(a, out, data, obj):
     limit = MAX_DIAGNOSTIC_BYTES
     if obj.get('format') == 'agent-diagnostic-share-4':
         from au_share import MAX_SHARE_BYTES
-
         limit = MAX_SHARE_BYTES
     if len(data) > limit:
-        _print_upload_message(f'8Hats did not accept the file ({len(data)} bytes exceeds the {limit // (1024 ** 2)} MiB limit); nothing was saved. '
-              'Do not edit the file by hand. ' + OTHER_WAYS, out)
-        _link_result(out, None, route='agent-device', error='payload_too_large')
-        return 1
+        return link_recovery.flow_handle_upload_error(me_mod, a, out, base, 413, {'error': 'payload_too_large'}, '', '', obj, link_recovery._fresh_recovery_state(''))
     try:
         json.loads(data.decode('utf-8'), parse_constant=_reject_nonfinite)
-    except (UnicodeDecodeError, ValueError) as exc:
-        _print_upload_message(f'8Hats did not accept the file ({exc}); nothing was saved. Do not edit the file by hand. ' + OTHER_WAYS, out)
-        _link_result(out, None, route='agent-device', error='invalid_json')
-        return 1
+    except (UnicodeDecodeError, ValueError):
+        return link_recovery.flow_handle_upload_error(me_mod, a, out, base, 400, {'error': 'invalid_json'}, '', '', obj, link_recovery._fresh_recovery_state(''))
     payload_sha256 = hashlib.sha256(data).hexdigest()
+    enforce_live_consent = bool(
+        require_consent
+        or _verified_preview_id(out) is not None
+        or _offer_answer(out) is not None
+        or (Path(out) / 'diagnostic-share.json').exists()
+    )
+    def _live_consent_ok():
+        return (not enforce_live_consent) or (_verified_preview_id(out) == payload_sha256)
     with _device_upload_lock(out):
         up = _try_json(out / UPLOADED_FILE)
         ans = _try_json(out / ANSWERS_FILE) or {}
@@ -4238,24 +3523,43 @@ def _upload_by_device(a, out, data, obj):
                 return 0
             print(f"this run has no verified 8Hats receipt link; nothing more was sent. Check your 8Hats account → Reports ({base}/dashboard/diagnostics) before uploading again.")
             return 1
-        if (out / UNCERTAIN_FILE).exists():
+        if not _live_consent_ok():
+            print('SAY: ' + link_recovery.COPY['consent_mismatch'])
+            return 1
+        try:
+            rstate = link_recovery.flow_reconcile_interrupted_push(me_mod, out, payload_sha256)
+            uncertain, recovered_key, uncertain_err = link_recovery.flow_validate_uncertain_for_retry(out, payload_sha256)
+        except link_recovery.PrivateFileError as exc:
+            print(f'SAY: Local upload recovery state could not be verified safely ({exc}). Nothing was sent.')
+            return 1
+        if uncertain is not None:
             if not getattr(a, 'after_checking', False):
                 print("the last upload may already be in the person's 8Hats account; nothing was sent now. Ask them to check their "
                       f"Reports page: {base}/dashboard/diagnostics. Only if the file is not there, run "
                       + _cmd(a.work, out, 'upload', '--after-checking'))
                 return 1
-            (out / UNCERTAIN_FILE).unlink(missing_ok=True)
+            if uncertain_err is not None:
+                print('SAY: ' + uncertain_err)
+                return 1
         import device_status
         me = device_status.check_device(base, token, _device_proof, _call, DEVICE_SCOPES)
-        if device_status.needs_allow(me):
-            if _start_device_link(a, out, obj, base) == 'unsupported':
-                print(f'Run {_cmd(a.work, out, "link")} to sign in via browser.')
+        if not _live_consent_ok():
+            print('SAY: ' + link_recovery.COPY['consent_mismatch'])
+            return 1
+        if me[0] == 'missing_scopes' and 'diagnostics:write' in me[1]['missing']:
+            print(device_status.partial_line(me[1]))
+            return link_recovery.flow_handle_upload_error(me_mod, a, out, base, 403, {'error': 'insufficient_scope'}, payload_sha256, '', obj, rstate)
+        if me[0] == 'refused':
+            ev = link_recovery.classify_link_error(me[1]['status'], me[1]['body'], phase='me', before_send=False)
+            rec = link_recovery.format_recovery_message(ev, base=base, allow_loopback=link_recovery._is_loopback_origin(base))
+            print(f"SAY: {rec['say']}\nAGENT: {rec['do']}")
+            link_recovery.flow_record_result(me_mod, out, None, ev, rec)
             return 1
         last_link = _try_json(out / LINK_RESULT_FILE) or {}
-        push_key = _read_or_create_push_key(out / DEVICE_PUSH_KEY_FILE, payload_sha256)
+        push_key = _read_or_create_push_key(out / DEVICE_PUSH_KEY_FILE, payload_sha256, preferred_key=recovered_key)
         headers = {'Idempotency-Key': push_key}
         offer = _offer_answer(out)
-        if isinstance(offer, dict) and isinstance(offer.get('sha256'), str) and offer['sha256']:
+        if isinstance(offer, dict) and isinstance(offer.get('sha256'), str) and offer['sha256'] == payload_sha256:
             headers['X-Diagnostic-Preview-Id'] = offer['sha256']
         url = base + '/api/agent/diagnostics'
         proof = _device_proof('POST', url, data, push_key)
@@ -4264,18 +3568,42 @@ def _upload_by_device(a, out, data, obj):
             _link_result(out, None, route='agent-device', error='machine_proof')
             return 1
         headers.update(proof)
+        if not _live_consent_ok():
+            print('SAY: ' + link_recovery.COPY['consent_mismatch'])
+            return 1
+        prev_rstate = dict(rstate)
+        prev_uncertain = dict(uncertain) if isinstance(uncertain, dict) else None
+        rstate.update(push_started=True, push_resolved=False, push_idempotency_key=push_key,
+                      push_started_at=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'))
+        try:
+            link_recovery.flow_save_recovery(me_mod, out, rstate)
+            if not _live_consent_ok():
+                link_recovery.flow_save_recovery(me_mod, out, prev_rstate)
+                print('SAY: ' + link_recovery.COPY['consent_mismatch'])
+                return 1
+            if uncertain is not None:
+                link_recovery.safe_unlink_private(out / UNCERTAIN_FILE)
+                if not _live_consent_ok():
+                    if prev_uncertain is not None:
+                        link_recovery.flow_write_uncertain(out, prev_uncertain)
+                    link_recovery.flow_save_recovery(me_mod, out, prev_rstate)
+                    print('SAY: ' + link_recovery.COPY['consent_mismatch'])
+                    return 1
+        except link_recovery.PrivateFileError as exc:
+            print(f'SAY: Local upload recovery state could not be verified safely ({exc}). Nothing was sent.')
+            return 1
         status, r = _call('POST', url, secret=token, raw=data,
                           headers=headers, content_type='application/json; charset=utf-8')
-        err = r.get('error')
         if status in (200, 201) and isinstance(r.get('result_id'), str) and r.get('result_id'):
             n = r.get('measurement_number') if isinstance(r.get('measurement_number'), int) else r.get('measurement')
             receipt = _result_receipt(r, base)
             dir_synced = _write_private(out / UPLOADED_FILE, {'measurement': n if isinstance(n, int) else None, **receipt, 'route': 'agent-device', **_ver(obj.get('tool_version'))})
+            rstate.update(push_started=False, push_resolved=True)
+            link_recovery.flow_save_recovery(me_mod, out, rstate)
             if dir_synced:
-                (out / DEVICE_PUSH_KEY_FILE).unlink(missing_ok=True)
-            (out / UNCERTAIN_FILE).unlink(missing_ok=True)
-            (out / LINK_RESULT_FILE).unlink(missing_ok=True)
-            (out / DEVICE_AUTH_FILE).unlink(missing_ok=True)
+                link_recovery.safe_unlink_private(out / DEVICE_PUSH_KEY_FILE)
+            for cleanup in (UNCERTAIN_FILE, LINK_RESULT_FILE, DEVICE_AUTH_FILE):
+                link_recovery.safe_unlink_private(out / cleanup)
             refresh_uploaded_report(out, a.work)
             import steps
             steps.write_next_steps(out)
@@ -4285,66 +3613,12 @@ def _upload_by_device(a, out, data, obj):
                 print('AGENT: No verified receipt link. Run next.')
             device_status.after_upload(me, base, lambda: _cmd(a.work, out, 'link'), last_link)
             return 0
-        if (status == 401 and err == 'invalid_machine_proof') or (status == 403 and err == 'machine_binding_mismatch') \
-                or (status == 409 and err == 'bind_required'):
-            # one failed machine proof stops here: no new sign-in, so it can never loop
-            _print_upload_message(f'8Hats did not accept this computer\'s key ({err}); nothing was saved. '
-                                  + MACHINE_PROOF_NEXT + ' ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error='machine_proof', **_http_error_fields(status, r, retryable=False))
-            return 1
-        if status == 401:
-            _clear_device_token()
-            print('8Hats did not accept the device token (it may have been revoked); nothing was saved. Starting a new device sign-in...')
-            started = _start_device_link(a, out, obj, base)
-            if started == 'unsupported':
-                print(f'Run {_cmd(a.work, out, "link")} to sign in via browser.')
-            return 1
-        if status == 403 and err == 'consent_required':
-            print('8Hats needs your consent for this Checkup format on /connect; nothing was saved. Starting device sign-in...')
-            started = _start_device_link(a, out, obj, base)
-            if started == 'unsupported':
-                print(f'Run {_cmd(a.work, out, "link")} to sign in via browser.')
-            return 1
-        if status == 403 and err == 'insufficient_scope':
-            print('SAY: This computer needs permission to upload Checkups. Would you like to reconnect?'
-                  f'\nAGENT: If approved, run {_cmd(a.work, out, "link")}.')
-            _link_result(out, None, route='agent-device', error='insufficient_scope')
-            return 1
-        if status == 403 and err in FREE_LIMIT_ERRORS:
-            _print_upload_message(_free_limit_message(r) + ' Nothing was saved. ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error=err, **_http_error_fields(status, r, retryable=False))
-            return 1
-        if status in (400, 413):
-            fields = _http_error_fields(status, r, retryable=False)
-            detail = 'file exceeds the upload limit' if status == 413 else (fields.get('error_code') or 'invalid file')
-            _print_upload_message(f'8Hats did not accept the file ({detail}); nothing was saved. Do not edit the file by hand. ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error=fields.get('error_code') or f'http {status}', **fields)
-            return 1
-        if status == 409 and err == 'idempotency_conflict':
-            _print_upload_message('8Hats reported an idempotency conflict (this upload key was already used for different data); nothing was saved. ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error='idempotency_conflict', **_http_error_fields(status, r, retryable=False))
-            return 1
-        if status == 429:
-            wait_s = r.get('retry_after_seconds')
-            wait_s = wait_s if isinstance(wait_s, int) else 60
-            print(f'SAY: 8Hats is busy. Shall I try again in {wait_s} seconds?\nAGENT: Run upload only after approval.')
-            _link_result(out, None, route='agent-device', error='rate_limited', **_http_error_fields(status, r, retryable=True))
-            return 1
-        if isinstance(status, int) and 400 <= status < 500 and status not in (408, 429):
-            fields = _http_error_fields(status, r, retryable=False)
-            label = upload_error_label(fields) or f'HTTP {status}'
-            _print_upload_message(f'8Hats rejected the upload ({label}); nothing was saved. ' + OTHER_WAYS, out)
-            _link_result(out, None, route='agent-device', error=fields.get('error_code') or f'http {status}', **fields)
-            return 1
-        if status is None and r.get('before_send'):
-            _print_upload_message(_link_error(None, {'error': 'network'}, base), out)
-            _link_result(out, None, route='agent-device', error='network', **_http_error_fields(None, r, retryable=True))
-            return 1
-        _write_private(out / UNCERTAIN_FILE, {'at': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'),
-                                              'sha256': payload_sha256, **_ver(obj.get('tool_version'))})
-        _link_result(out, None, route='agent-device', error='uncertain')
-        print('AGENT: Upload outcome unknown. Do not resend. Run next to ask the person to check Reports.')
-        return 1
+        return link_recovery.flow_handle_upload_error(me_mod, a, out, base, status, r, payload_sha256, push_key, obj, rstate)
+
+
+def cmd_resume_upload(a):
+    import link_recovery
+    return link_recovery.flow_resume_upload(sys.modules[__name__], a)
 
 
 def cmd_upload(a):
@@ -4385,17 +3659,17 @@ def cmd_upload(a):
                    or (link_result.get('route') == 'agent-device' and link_result.get('state') in ('cancelled', 'expired'))):
         print(f'Run {_cmd(a.work, out, "link")} and approve the Checkup permission. Nothing was sent.')
         return 1
-    use_device = not st and device_route(out)
-    if not use_device and (out / UNCERTAIN_FILE).exists():
-        if not getattr(a, 'after_checking', False):
-            print("the last upload may already be in the person's 8Hats account; nothing was sent now. Ask them to check their "
-                  f"Reports page: {_app_base()}/dashboard/diagnostics. Only if the file is not there, run "
-                  + _cmd(a.work, out, 'upload', '--after-checking'))
-            return 1
-        (out / UNCERTAIN_FILE).unlink()     # the person looked: the file is not in their account
     text, obj = _checked_file(out)
+    use_device = not st and device_route(out)
     if use_device:
-        return _upload_by_device(a, out, text.encode('utf-8'), obj)
+        return _upload_by_device(a, out, text.encode('utf-8'), obj, require_consent=True)
+    import link_recovery
+    unc_rc = link_recovery.flow_check_non_device_uncertain(
+        sys.modules[__name__], a, out, hashlib.sha256(text.encode('utf-8')).hexdigest(),
+        has_legacy_link=bool(st), link_result=link_result,
+    )
+    if unc_rc is not None:
+        return unc_rc
     if not st:
         sys.exit(f'no link yet: run {_cmd(a.work, out, "link")} first. Nothing was sent.')
     base = _app_base()
@@ -4473,7 +3747,7 @@ def main(argv):
     ap = argparse.ArgumentParser(prog='checkup.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     dev = os.environ.get('DIAG_DEV') == '1'
-    for name in ('prepare', 'collect', 'health-check', 'status', 'report', 'open', 'choose', 'share-check', 'link', 'upload', 'run-report', 'next', 'answer', 'reset', 'share-ratings', 'share-v3', 'observed-share'):
+    for name in ('prepare', 'collect', 'health-check', 'status', 'report', 'open', 'choose', 'share-check', 'link', 'upload', 'resume-upload', 'run-report', 'next', 'answer', 'reset', 'share-ratings', 'share-v3', 'observed-share'):
         p = sub.add_parser(name)
         if name == 'observed-share':
             p.add_argument('choice', choices=('yes', 'no'))
@@ -4526,7 +3800,7 @@ def main(argv):
             p.add_argument('--say', action='store_true', help='print the report-ready message as a guided SAY block')
         if name in ('link', 'upload'):
             p.add_argument('--no-open', action='store_true', help='print the link instead of opening the browser')
-        if name == 'upload':
+        if name in ('upload', 'resume-upload'):
             p.add_argument('--after-checking', action='store_true',
                            help='the person checked Reports after an unsure upload and the file is not there')
         if name == 'next':
@@ -4676,5 +3950,6 @@ def _main(a, ap, work, dev):
         return {'next': steps.cmd_next, 'answer': steps.cmd_answer, 'reset': steps.cmd_reset}[a.cmd](a) or 0
     return {'status': cmd_status, 'report': cmd_report, 'open': cmd_open, 'choose': cmd_choose,
             'share-check': cmd_share_check, 'link': cmd_link, 'upload': cmd_upload,
+            'resume-upload': cmd_resume_upload,
             'run-report': lambda a: __import__('run_report').cmd(a, sys.modules[__name__]),
             'practice': lambda a: __import__('practice').cmd(a)}[a.cmd](a) or 0

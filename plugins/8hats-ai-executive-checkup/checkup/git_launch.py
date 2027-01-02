@@ -22,7 +22,12 @@ def run_folders(args, here):
                 raise SystemExit('Choose private --work and --out folders outside linked folders.')
             private.mkdir(mode=0o700, parents=True, exist_ok=True)
             if os.name == 'posix':
-                private.chmod(0o700)
+                try:
+                    private.chmod(0o700)
+                    if private.stat().st_mode & 0o7777 != 0o700:
+                        raise OSError
+                except (OSError, NotImplementedError):
+                    raise SystemExit('Cannot secure ~/.8hats. Set permissions to 0700 or choose private --work and --out folders outside it.') from None
         path = raw.resolve()
         git = (p / '.git' for p in (path, *path.parents))
         if here == path or here in path.parents or any(p.is_file() or (p / 'HEAD').is_file() for p in git):

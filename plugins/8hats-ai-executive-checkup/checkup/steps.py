@@ -55,6 +55,7 @@ OPTIONS = {
     'allow': {'yes': 'Yes, upload it', 'no': 'No'},
     'upload_problem': {'retry': 'Try again', 'other': 'Use another way'},
     'upload_uncertain': {'there': 'File is there', 'retry': 'Retry upload', 'other': 'Use another way'},
+    'reconnect': {'yes': 'Reconnect', 'no': 'Cancel'},
     'run_report_offer': {'want': 'Yes, send a problem report', 'no': 'Not now'},   # 7.25 (contract run-report-1)
     'schema_offer': {'yes': 'Yes, run local zero-PII format check', 'no': 'Not now'},
     'schema_upload': {'yes': 'Yes, send verified zero-PII format check to 8Hats', 'no': 'No, keep local only'},
@@ -69,6 +70,8 @@ DESCRIPTIONS = {
                          'no': ('Nothing is sent. The problem report stays on this computer.', None)},
     'offer': {'yes': ('Counts, dates and setup details, without skill, plugin and connector names. No message text, code or file contents. You see the file before it is uploaded.', None),
               'no': ('Nothing is uploaded. The button in your report lets you do it any time later.', None)},
+    'reconnect': {'yes': ('Start a new 8Hats sign-in for this computer.', None),
+                  'no': ('Keep this report on this computer only. Nothing is uploaded.', None)},
 }
 FALLBACK = {
     'en': ('Reply with the question number and option letter, for example 1A or 1A 2B. '
@@ -81,7 +84,7 @@ FREE_TEXT = {'zone_name': 'their time zone'}
 ZONE_QUESTION = ('What is your time zone? This computer’s clock is set to {host}, which may not be where you are. '
                  'Night-time work is counted in your own time zone.')
 ZONE_FREE = 'Enter time zone'
-ORDER = ('agent', 'sdk', 'zone', 'zone_name', 'consent', *au_run.RATING_STEPS, 'offer', 'allow', 'upload_problem', 'upload_uncertain', 'schema_offer', 'schema_upload')
+ORDER = ('agent', 'sdk', 'zone', 'zone_name', 'consent', *au_run.RATING_STEPS, 'offer', 'allow', 'upload_problem', 'upload_uncertain', 'reconnect', 'schema_offer', 'schema_upload')
 # T1/T2: the branded editions ask these, so they carry the same approved words as SHARE_QUESTION and OPTIONS.
 # texts2: the three benefits, then the question; names wording follows what the share file really carries.
 DETAILED_REPORT_QUESTION = (
@@ -692,7 +695,7 @@ def _preview_blocks(work, out, lang):
                 'If it has no Preview ID, stop without recording yes or uploading. '
                 'Otherwise show the printed lines from “What this file can include” to “Not in this file” word for word, then the local file link. Keep the file contents out of chat. '
                 'Replace PREVIEW_ID in the following command with the ID from stderr of this same preview. '
-                'Ask one confirmation with the question tool, in these words: «Upload this file (diagnostic-share-preview.json) to your 8Hats account?» Two choices: Upload now or Cancel. Upload now explains: «Sends this file to your 8Hats account → Reports.» Record yes only after the person chooses Upload now. Only Upload now authorizes the next command. For Cancel, “I don’t know” or no, run answer offer no.'),
+                'Ask one confirmation with the question tool, in these words: «Upload this file (diagnostic-share-preview.json) to your 8Hats account?» Two choices: Upload now or Cancel. Upload now explains: «Sends this file to your 8Hats account → Reports.» Cancel explains: Keep this report on this computer only. Nothing is uploaded. Record yes only after the person chooses Upload now. Only Upload now authorizes the next command. For Cancel, “I don’t know” or no, run answer offer no.'),
             _run(cmd(work, out, 'answer', 'offer', 'yes', '--preview', 'PREVIEW_ID')),
             _do('Then run next for the normal share check.'))
 
@@ -790,13 +793,32 @@ def _after_report(work, out, ans, pkg, pv, lang, *, handoff=False):
     lr = flow._try_json(out / flow.LINK_RESULT_FILE) or {}
     link = flow._try_json(out / flow.LINK_FILE)
     dauth = flow._device_auth_state(out)
-    if lr.get('error') == 'insufficient_scope':
-        return _step('share', _do('Tell the person the device needs permission to upload Checkups. '
-                                  'Ask them to reconnect and approve that permission, then run '
-                                  + cmd(work, out, 'link') + ' if they agree.'))
+    if lr.get('error') == 'sandbox_network_blocked' and lr.get('before_send') is True:
+        import link_recovery
+        scmd = link_recovery.format_sandbox_command(
+            flow.HERE / 'checkup.py', work, out, shell=flow.shell_for(work), before_send=True
+        )
+        return _step('done', _say(lr.get('say') or link_recovery.COPY['sandbox_network_blocked']),
+                     _say(scmd), _do('Show the SAY and exact terminal command, then stop.'), done='sandbox-cli')
+    if lr.get('outcome') == 'ask_reconnect' or lr.get('error') in ('device_revoked', 'stale_receipt', 'insufficient_scope'):
+        rec_ans = ans.get('reconnect') or {}
+        if rec_ans.get('for') == lr.get('at') and rec_ans.get('value') == 'no':
+            return _after_share(work, out, ans, pkg)
+        import link_recovery
+        default_q = (link_recovery.COPY['device_revoked'] if lr.get('error') == 'device_revoked'
+                     else link_recovery.COPY['stale_receipt'] if lr.get('error') == 'stale_receipt'
+                     else link_recovery.COPY['insufficient_scope'])
+        return _step('share', _ask(work, out, 'reconnect', lr.get('say') or default_q, OPTIONS['reconnect'], lang=lang),
+                     _do('Wait for Reconnect or Cancel. Record only the person’s explicit choice with answer reconnect, then run next.'))
     if lr.get('state') == 'expired':
+        if lr.get('route') == 'agent-device' or lr.get('say'):
+            import link_recovery
+            expired_say = lr.get('say') or link_recovery.COPY['expired_code_exhausted']
+            return _step('share', _say(expired_say, lang),
+                         _do('Wait for the person’s answer. Only if they want a new sign-in, run '
+                             + cmd(work, out, 'link') + ' and follow the same link SAY and Allow steps.'))
         return _step('share', _say(EXPIRY_SAY[lang], lang),
-                     _do('Wait for the person’s answer. Only if they want a replacement, run '
+                     _do('Wait for the person’s answer. Only if they want a new link, run '
                          + cmd(work, out, 'link') + ' and follow the same link SAY and Allow steps.'))
     if lr.get('state') == 'cancelled':        # they clicked Cancel on the page: nothing was sent
         return _after_share(work, out, ans, pkg)
@@ -1193,6 +1215,9 @@ def cmd_answer(a):
         sys.exit(f'not asked yet: run next' + (f' (it asks about {pending} now)' if pending else ''))
     if (step, value) == ('offer', 'reconsider') and _value(ans, 'offer') == 'no':
         ans.pop('offer')
+        import link_recovery
+        for marker in (flow.DEVICE_AUTH_FILE, flow.REPLACE_FILE):
+            link_recovery.safe_unlink_private(out / marker)
         for marker in (flow.SHARE_PREVIEW_FILE, flow.SHARE_PREVIEW_JSON, flow.SHARE_PREVIEW_NO_NAMES_JSON, flow.CHECKED_FILE,
                        flow.CHECK_RAN_FILE, flow.LINK_FILE, flow.LINK_RESULT_FILE):
             (out / marker).unlink(missing_ok=True)
@@ -1257,6 +1282,9 @@ def cmd_answer(a):
             sys.exit('No matching format-check preview. Run next to generate a fresh local format-check preview before approving upload.')
         ans[step]['sha256'] = live_sha
     if step == 'offer' and value == 'no':
+        import link_recovery
+        for marker in (flow.DEVICE_AUTH_FILE, flow.REPLACE_FILE):
+            link_recovery.safe_unlink_private(out / marker)
         for marker in (flow.SHARE_PREVIEW_FILE, flow.SHARE_PREVIEW_JSON, flow.SHARE_PREVIEW_NO_NAMES_JSON, flow.CHECKED_FILE,
                        flow.CHECK_RAN_FILE, flow.LINK_FILE, flow.LINK_RESULT_FILE):
             (out / marker).unlink(missing_ok=True)
@@ -1280,6 +1308,17 @@ def cmd_answer(a):
         ans[step]['for'] = (flow._try_json(out / flow.LINK_RESULT_FILE) or {}).get('at')
         if value == 'retry':
             (out / flow.LINK_RESULT_FILE).unlink(missing_ok=True)
+    if step == 'reconnect':
+        ans[step]['for'] = (flow._try_json(out / flow.LINK_RESULT_FILE) or {}).get('at')
+        if value == 'yes':
+            ans[step]['relink_approved'] = True
+            flow._clear_device_token()
+            ans.pop('offer', None)
+            for marker in (flow.DEVICE_AUTH_FILE, flow.REPLACE_FILE, flow.DEVICE_RECOVERY_FILE,
+                           flow.LINK_RESULT_FILE, flow.LINK_FILE, flow.HANDOFF_FILE,
+                           flow.SHARE_PREVIEW_FILE, flow.CHECKED_FILE, flow.CHECK_RAN_FILE,
+                           'diagnostic-share-preview.json', 'diagnostic-share-preview-without-names.json'):
+                (out / marker).unlink(missing_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     if step == 'consent' and value == 'no':
         shutil.rmtree(work / 'units', ignore_errors=True)            # withdrawn: no message text stays behind
@@ -1326,7 +1365,7 @@ RUN_FILES = {sources.FILE, flow.RUN_OPTIONS, OPENING_FILE, flow.RUN_REPORT_FILE,
              'practice-start.json', 'practice-answer.txt', 'practice.json'}
 OUT_FILES = {flow.HANDOFF_FILE, flow.SHARE_PREVIEW_FILE, flow.SHARE_PREVIEW_JSON, flow.SHARE_PREVIEW_NO_NAMES_JSON, 'answers.json', 'report.html', 'diagnostic-package.json', 'diagnostic-share.json', 'opened.json', 'metric-own.txt',
              'share-check.json', 'share-checked.json', 'uploaded.json', 'link.json', 'link-result.json', 'upload-uncertain.json',
-             flow.RAW_SKELETON_FILE, flow.BENCHMARK_DAILY_FILE, flow.DEVICE_AUTH_FILE, flow.REPLACE_FILE, flow.DEVICE_PUSH_KEY_FILE, flow.DEVICE_PUSH_KEY_LOCK, 'NEXT-STEPS.txt',
+             flow.RAW_SKELETON_FILE, flow.BENCHMARK_DAILY_FILE, flow.DEVICE_AUTH_FILE, flow.DEVICE_RECOVERY_FILE, flow.REPLACE_FILE, flow.DEVICE_PUSH_KEY_FILE, flow.DEVICE_PUSH_KEY_LOCK, 'NEXT-STEPS.txt',
              'harness-schema-check.json', 'harness-schema-check.txt', 'schema-check-preview.json', 'schema-check-uploaded.json', 'schema-check-result.json',
              *run_report.OUT_FILES}
 BATCH_RE = re.compile(r'batch-\d{3}\.jsonl|calibration-[12]\.jsonl')
@@ -1384,6 +1423,7 @@ def cmd_reset(a):
         keep.parent.mkdir(parents=True, exist_ok=True)
         (out / flow.LINK_FILE).unlink(missing_ok=True)                # an unused one-time link is not kept
         (out / flow.DEVICE_AUTH_FILE).unlink(missing_ok=True)
+        (out / flow.DEVICE_RECOVERY_FILE).unlink(missing_ok=True)
         (out / flow.REPLACE_FILE).unlink(missing_ok=True)
         shutil.move(str(out), str(keep))
     print(f'deleted {work}' + (f'; the previous results are in {keep}' if keep.exists() else '') + '. Now run next.')

@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from data import minor_providers
 from driver import per_day
 from main_problem import history_missing, partly_read, sample_note, sample_only, taken_over
+from package_prescription import render_for_report
 from problem_advice import advice_for, last_result
 from render import (ALL_TASKS_ABSENT, ALT, CARD_BUTTON, LOCK, PARTIAL_USAGE, deck_insight, dialogs, f, im, invite, local_card, notice, pl,
                     quality_changes, quality_short, retention, share_preview, task_evidence, top_rework_cause)
@@ -619,7 +620,7 @@ def locks(a, fx):
             f'<div class="three mt16">{"".join(cards)}</div>{"".join(f"""<p class="mt12">{x}</p>""" for x in rest)}<p class="mt16">{detail_link(a, "btn")}</p></section>')
 
 
-def fix(case, advice, where='', uncertain=False, local_only=False):
+def fix(case, advice, where='', uncertain=False, local_only=False, prescription_html=''):
     """The one action: the prompt for the main problem, why it is for this person, and the number to watch."""
     # «Fix» names a problem, so it is used only when one was found.
     title = ('Not ready for the full report? Fix this one thing.' if advice['named'] else
@@ -640,7 +641,7 @@ def fix(case, advice, where='', uncertain=False, local_only=False):
             f'<p class="mt8"><b>What you get:</b> {html.escape(advice["benefit"], False)}</p>{know}'
             f'<blockquote id="p-verify" class="prompt mt12">{html.escape(advice["prompt"], False)}</blockquote>'
             '<p class="row mt12"><button class="ghost sm" type="button" data-copy="p-verify" hidden>Copy prompt</button>'
-            f'<span class="nt">{html.escape(advice["how"], False)}</span></p></div></section>')
+            f'<span class="nt">{html.escape(advice["how"], False)}</span></p>{prescription_html}</div></section>')
 
 
 def comeback(case, fx, window):
@@ -773,7 +774,7 @@ def result_dialog(share, sample):
             f'<p class="nt mt8" id="result-text">{html.escape(share_text(share, sample))}</p></dialog>')
 
 
-def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI agent', about_html=None, status_html='', local_only=False):
+def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI agent', about_html=None, status_html='', local_only=False, env_timeline_html='', installed_state=None, setup_only=False, empty_window=False):
     """slot, findings_html, about_html and status_html are trusted HTML from the caller. slot holds the upload instruction."""
     if local_only:
         a = dict(a, local_only=True)
@@ -811,5 +812,12 @@ def short(a, slot='', local=False, *, upload=None, findings_html='', tool='AI ag
     footer = f'<footer><span>8Hats AI Executive Checkup. Your chats stay private. Free accounts join the Benchmark to open the Detailed Report. Paid accounts can keep results private.</span>{method("footer")}</footer>'
     if local_only:
         footer = f'<footer><span>8Hats AI Executive Checkup. Your chats stay private.</span>{method("footer")}</footer>'
-    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, fx['advice'], fx['where'], fx['limits']['labels'], local_only) + comeback(case, fx, window) + rest + '</main>' + footer
+    prescription = render_for_report(
+        a, case, fx,
+        surface='local' if local else 'cabinet',
+        installed_state=installed_state,
+        setup_only=setup_only,
+        empty_window=empty_window,
+    )
+    return (header + '<main id="summary" data-short>' + notice(a) + panel + middle + fix(case, fx['advice'], fx['where'], fx['limits']['labels'], local_only, prescription) + (env_timeline_html if local else '') + comeback(case, fx, window) + rest + '</main>' + footer
             + result_dialog(share, a['ex']) + (share_preview(image) if image else '') + dialogs(a))

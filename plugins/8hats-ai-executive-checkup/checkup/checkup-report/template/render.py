@@ -460,7 +460,7 @@ def quality_section(a):
 
 
 def short(a,slot='',local=False,**parts):
-    """The Short report lives in short_view.py; parts are its options: findings_html, tool, about_html, status_html."""
+    """The Short report lives in short_view.py; parts are its options: findings_html, tool, about_html, status_html, env_timeline_html."""
     import short_view
     return short_view.short(a,slot,local,**parts)
 PAGES=9 # printed pages of the complete detailed report; shoot.js checks the same number. The output section continues the page of the work section

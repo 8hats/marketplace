@@ -57,7 +57,11 @@ def check_device(base, token, proof_fn, call_fn, required_scopes):
     return 'complete', {'name': name, 'scopes': scopes}
 
 
-def before_link(base, token, proof_fn, call_fn, required_scopes, upload_cmd):
+def _allow_loopback(base):
+    return isinstance(base, str) and (base.startswith('http://127.0.0.1:') or base.startswith('http://localhost:'))
+
+
+def before_link(base, token, proof_fn, call_fn, required_scopes, upload_cmd, *, record_result=None):
     """Before a code is asked for: the exit code when there is nothing to start, or None to go on and ask for one."""
     state, info = check_device(base, token, proof_fn, call_fn, required_scopes)
     if state == 'complete':
@@ -69,8 +73,22 @@ def before_link(base, token, proof_fn, call_fn, required_scopes, upload_cmd):
         print('SAY: I could not reach 8Hats. Shall I try again in a minute?\n'
               f'AGENT: 8Hats {why}, no code was started and nothing was changed. Run link again only with approval.')
         return 1
-    if state == 'missing_scopes':
-        print(partial_line(info) + ' Asking for it now.')
+    if state in ('refused', 'missing_scopes'):
+        import link_recovery
+        if state == 'missing_scopes':
+            print(partial_line(info))
+            event = link_recovery.classify_link_error(
+                403, {'error': 'insufficient_scope'}, phase='me', before_send=False
+            )
+        else:
+            event = link_recovery.classify_link_error(
+                info['status'], info['body'], phase='me', before_send=False
+            )
+        rec = link_recovery.format_recovery_message(event, base=base, allow_loopback=_allow_loopback(base))
+        print(f"SAY: {rec['say']}\nAGENT: {rec['do']}")
+        if record_result is not None:
+            record_result(event, rec)
+        return 1
     return None
 
 
@@ -100,7 +118,7 @@ def _names_withheld(payload_obj):
     return 'local_result' not in payload_obj and payload_obj.get('names_withheld') is True
 
 
-def device_metadata(payload_obj, scopes, codex_env_names):
+def device_metadata(payload_obj, scopes, codex_env_names, *, preview_id=None):
     """Build non-sensitive device_label, os, shell, and format metadata for /api/agent/device/start."""
     sys_name = platform.system().lower()
     os_val = {'darwin': 'macos', 'linux': 'linux', 'windows': 'windows'}.get(sys_name)
@@ -141,4 +159,8 @@ def device_metadata(payload_obj, scopes, codex_env_names):
         meta['shell'] = shell_val
     if fmt == 'agent-diagnostic-share-4':
         meta['names_withheld'] = _names_withheld(payload_obj)
+    if meta.get('intent') == 'diagnostic_push' and isinstance(preview_id, str):
+        import link_recovery
+        if link_recovery.SHA256_HEX_RE.fullmatch(preview_id):
+            meta['preview_id'] = preview_id
     return meta
