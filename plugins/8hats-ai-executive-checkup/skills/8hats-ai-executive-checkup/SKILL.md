@@ -23,18 +23,18 @@ If local folder access expires in Claude Desktop, let the owner select the worki
 
 Only if the owner confirms a standalone skills install and ../../verify.py is absent, use the following fallback. Never repair a broken plugin this way or trust an unrelated parent verifier.
 
-Ask your human owner before installing or running anything. Explain that this 8Hats Lab agent procedure downloads a separate source-available runtime. Review the [evaluation license](https://github.com/8hats/marketplace/blob/checkup-v7.26.0-r23/plugins/8hats-ai-executive-checkup/LICENSE) together before download. Stop without approval.
+Ask your human owner before installing or running anything. Explain that this 8Hats Lab agent procedure downloads a separate source-available runtime. Review the [evaluation license](https://github.com/8hats/marketplace/blob/checkup-v7.26.0-r24/plugins/8hats-ai-executive-checkup/LICENSE) together before download. Stop without approval.
 
 In a disposable scratch directory outside any project, run the following in one POSIX shell. Stop on any error or mismatch. Never use a moving branch.
 
 ```sh
 set -eu
 scratch=$(mktemp -d)
-git clone --depth 1 --single-branch --branch checkup-v7.26.0-r23 https://github.com/8hats/marketplace.git "$scratch/repo"
-test "$(git -C "$scratch/repo" rev-parse HEAD)" = c3421456c0fe251478ceda5cf9748bf1890d8c05
+git clone --depth 1 --single-branch --branch checkup-v7.26.0-r24 https://github.com/8hats/marketplace.git "$scratch/repo"
+test "$(git -C "$scratch/repo" rev-parse HEAD)" = 91cf6dc0bec726f06cf77e4e745447b510893511
 root="$scratch/repo/plugins/8hats-ai-executive-checkup"
 python3 -I -B -c 'import hashlib,sys,pathlib; sys.exit(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() != "043e1b52467b498b8a5f606def3d8b4a2686ec453656b23bb7f0be26e1ccae81")' "$root/verify.py"
-python3 -I -B "$root/verify.py" 08d398c62b8dbd0512700b2c6f60f3c3502abb49565accca461b1fc079cbb029
+python3 -I -B "$root/verify.py" 9838c319c2db4ef0268e4d15b4a8542d20d9b1e87a5e144ffc6a87e0f64d2758
 ```
 
 This checks SHA256SUMS and the complete runtime before checkup.py runs. Keep results outside scratch and discard only this temporary clone after use.
