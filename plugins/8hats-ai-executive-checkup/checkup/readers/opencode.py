@@ -330,18 +330,56 @@ def native_ids(path, *, session_id=None):
     return default_native_ids(p, HARNESS_ID)
 
 
+def _normalize_model(value):
+    if not isinstance(value, str):
+        return None
+    model = value.strip()
+    if not model:
+        return None
+    if '/' in model:
+        tail = model.rsplit('/', 1)[-1].strip()
+        if tail:
+            model = tail
+    return model
+
+
 def _extract_model(msg_data):
-    model = msg_data.get('modelID') or msg_data.get('model_id')
-    if isinstance(model, str) and model:
-        return model
+    if not isinstance(msg_data, dict):
+        return None
+    for key in ('modelID', 'model_id'):
+        model = _normalize_model(msg_data.get(key))
+        if model:
+            return model
     m_obj = msg_data.get('model')
-    if isinstance(m_obj, str) and m_obj:
-        return m_obj
+    if isinstance(m_obj, str) and m_obj.strip().startswith('{'):
+        try:
+            parsed = json.loads(m_obj)
+            if isinstance(parsed, dict):
+                m_obj = parsed
+        except ValueError:
+            pass
+    if isinstance(m_obj, str):
+        model = _normalize_model(m_obj)
+        if model:
+            return model
     if isinstance(m_obj, dict):
-        mid = m_obj.get('modelID') or m_obj.get('id') or m_obj.get('model_id')
-        if isinstance(mid, str) and mid:
-            return mid
+        for key in ('modelID', 'id', 'model_id'):
+            mid = _normalize_model(m_obj.get(key))
+            if mid:
+                return mid
     return None
+
+
+def _pick_timestamp(*candidates, event_window=None):
+    first = None
+    for value in candidates:
+        if value is None:
+            continue
+        if first is None:
+            first = value
+        if parse_timestamp(value, event_window=event_window) is not None:
+            return value
+    return first
 
 
 def _extract_usage(toks):
@@ -371,38 +409,158 @@ def _extract_usage(toks):
     return usage, total
 
 
-def _extract_parts(parts):
+_TOOL_PART_TYPES = ('tool', 'tool-invocation', 'tool_use')
+
+
+def _nonempty_str(val):
+    return val.strip() if isinstance(val, str) and val.strip() else None
+
+
+def _native_part_id(part):
+    for key in ('id', 'part_id'):
+        val = _nonempty_str(part.get(key))
+        if val is not None:
+            return val
+    return None
+
+
+def _part_identities(part):
+    if not isinstance(part, dict):
+        return ()
+    ptype = part.get('type')
+    if not isinstance(ptype, str) or not ptype:
+        return ()
+    if ptype in _TOOL_PART_TYPES:
+        ids = []
+        for key in ('callID', 'callId', 'call_id', 'id', 'part_id'):
+            val = _nonempty_str(part.get(key))
+            if val is not None and val not in ids:
+                ids.append(val)
+        return tuple(('tool', x) for x in ids)
+    pid = _native_part_id(part)
+    return ((ptype, pid),) if pid is not None else ()
+
+
+def _mark_seen_part(seen, part):
+    keys = _part_identities(part)
+    if not keys:
+        return False
+    dup = any(k in seen for k in keys)
+    seen.update(keys)
+    return dup
+
+
+_TERMINAL_TOOL_STATUSES = ('completed', 'failed', 'error', 'canceled', 'cancelled')
+
+
+def _dedup_tool_components(tool_parts):
+    parent = {}
+
+    def find(key):
+        while parent.get(key, key) != key:
+            parent[key] = parent.get(parent[key], parent[key])
+            key = parent[key]
+        return key
+
+    for _, part in tool_parts:
+        keys = _part_identities(part)
+        if not keys:
+            continue
+        root = find(keys[0])
+        parent.setdefault(root, root)
+        for key in keys[1:]:
+            other = find(key)
+            parent.setdefault(other, other)
+            if other != root:
+                parent[other] = root
+
+    groups = {}
+    for idx, part in tool_parts:
+        keys = _part_identities(part)
+        group_key = ('cc', find(keys[0])) if keys else ('anon', idx)
+        groups.setdefault(group_key, []).append((idx, part))
+    return list(groups.values())
+
+
+def _merge_tool_call(members, health=None):
+    cid = None
+    for key in ('callID', 'callId', 'call_id', 'id', 'part_id'):
+        for _, part in members:
+            val = _nonempty_str(part.get(key))
+            if val is not None:
+                cid = val
+                break
+        if cid is not None:
+            break
+    if cid is None:
+        cid = f'call-{members[0][0]}'
+
+    name = ''
+    args = {}
+    status = None
+    for _, part in members:
+        if not name:
+            for key in ('tool', 'toolName', 'name'):
+                val = part.get(key)
+                if isinstance(val, str) and val:
+                    name = val
+                    break
+        raw_state = part.get('state')
+        if raw_state is not None and not isinstance(raw_state, (dict, str)):
+            if health is not None:
+                health.partial = True
+        state = raw_state if isinstance(raw_state, dict) else {}
+        m_args = state.get('input') if isinstance(state.get('input'), dict) else (
+            part.get('input') if isinstance(part.get('input'), dict) else {}
+        )
+        for k, v in m_args.items():
+            args.setdefault(k, v)
+        m_status = state.get('status') or (raw_state if isinstance(raw_state, str) else None) or part.get('status')
+        if m_status in ('done', 'success'):
+            m_status = 'completed'
+        if not isinstance(m_status, str) or not m_status:
+            m_status = 'error' if (state.get('error') or part.get('error')) else None
+        if m_status is not None and (
+            status is None or (status not in _TERMINAL_TOOL_STATUSES and m_status in _TERMINAL_TOOL_STATUSES)
+        ):
+            status = m_status
+    return {'id': str(cid), 'name': name, 'args': args, 'status': status}
+
+
+def _extract_parts(parts, health=None):
     texts = []
-    calls = []
+    tool_parts = []
     step_usage = None
     step_total = 0
+    seen_parts = set()
     for idx, part in enumerate(parts):
         if not isinstance(part, dict):
+            if health is not None:
+                health.partial = True
             continue
         ptype = part.get('type')
         if ptype == 'text' and isinstance(part.get('text'), str):
+            if _mark_seen_part(seen_parts, part):
+                continue
             texts.append(part['text'])
-        elif ptype in ('tool', 'tool-invocation', 'tool_use'):
-            tname = part.get('tool') or part.get('toolName') or part.get('name') or ''
-            cid = part.get('callID') or part.get('callId') or part.get('id') or f'call-{idx}'
-            state = part.get('state') if isinstance(part.get('state'), dict) else {}
-            args = state.get('input') if isinstance(state.get('input'), dict) else (
-                part.get('input') if isinstance(part.get('input'), dict) else {}
-            )
-            status = state.get('status') or part.get('status')
-            if status in ('done', 'success'):
-                status = 'completed'
-            calls.append({
-                'id': str(cid),
-                'name': str(tname) if isinstance(tname, str) else '',
-                'args': args,
-                'status': status if isinstance(status, str) else None,
-            })
-        elif ptype == 'step-finish' and isinstance(part.get('tokens'), dict):
-            u, tot = _extract_usage(part['tokens'])
-            if u is not None:
-                step_usage = u
-                step_total = tot
+        elif ptype in _TOOL_PART_TYPES:
+            tool_parts.append((idx, part))
+        elif ptype == 'step-finish':
+            if _mark_seen_part(seen_parts, part):
+                continue
+            raw_tokens = part.get('tokens')
+            if isinstance(raw_tokens, dict):
+                u, tot = _extract_usage(raw_tokens)
+                if u is not None:
+                    if step_usage is None:
+                        step_usage = dict(u)
+                    else:
+                        for k in step_usage:
+                            step_usage[k] += u[k]
+                    step_total += tot
+            elif raw_tokens is not None and health is not None:
+                health.partial = True
+    calls = [_merge_tool_call(members, health=health) for members in _dedup_tool_components(tool_parts)]
     return '\n'.join(t for t in texts if t), calls, step_usage, step_total
 
 
@@ -415,8 +573,10 @@ def _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_
         stamp = parse_timestamp(msg.get('timestamp'), event_window=event_window)
         if event_window and role in ('user', 'assistant'):
             event_window.observe(stamp)
+        if stamp is None and role in ('user', 'assistant') and health is not None:
+            health.partial = True
         parts = parts_by_msg.get(msg['id'], [])
-        part_text, calls, step_usage, step_total = _extract_parts(parts)
+        part_text, calls, step_usage, step_total = _extract_parts(parts, health=health)
         raw_text = msg.get('text') or ''
         txt = part_text or (raw_text if isinstance(raw_text, str) else '')
         if role == 'user':
@@ -448,7 +608,10 @@ def _emit_messages(messages, parts_by_msg, lo, hi, setup_counter, au_log, event_
         elif role == 'assistant':
             if activity is not None and activity.sdk is None:
                 activity.sdk = False
-            usage, total = _extract_usage(msg.get('tokens'))
+            raw_tokens = msg.get('tokens')
+            if raw_tokens is not None and not isinstance(raw_tokens, dict) and health is not None:
+                health.partial = True
+            usage, total = _extract_usage(raw_tokens)
             if usage is None and step_usage is not None:
                 usage, total = step_usage, step_total
             rec = {
@@ -483,6 +646,9 @@ def _payload(raw, health):
     return {}
 
 
+_V2_PART_TYPES = ('text', 'tool', 'tool-invocation', 'tool_use', 'step-finish')
+
+
 def _read_v2(con, tables, sid, health):
     cols = _columns(con, 'session_message')
     if not {'id', 'session_id', 'type', 'data'} <= cols:
@@ -505,7 +671,7 @@ def _read_v2(con, tables, sid, health):
         times = data.get('time')
         created_at = times.get('created') if isinstance(times, dict) else None
         messages.append({
-            'id': mid, 'role': role, 'timestamp': created_at or stamp,
+            'id': mid, 'role': role, 'timestamp': _pick_timestamp(created_at, stamp),
             # Failed steps still feed one norm.reply. Error bodies and tool
             # results are not assistant text, even when there is no usage.
             'text': data.get('text', '') if role == 'user' else '',
@@ -514,6 +680,8 @@ def _read_v2(con, tables, sid, health):
         })
         if role == 'assistant':
             content = data.get('content')
+            if content is not None and not isinstance(content, list):
+                health.partial = True
             inline[mid] = content if isinstance(content, list) else []
 
     parts = {mid: [] for mid in inline}
@@ -521,29 +689,40 @@ def _read_v2(con, tables, sid, health):
         cols = _columns(con, 'session_part')
         if not {'message_id', 'data'} <= cols:
             raise sqlite3.DatabaseError('Incomplete OpenCode session_part schema')
+        part_id_col = 'id' if 'id' in cols else 'NULL'
         kind = 'type' if 'type' in cols else 'NULL'
         call = 'call_id' if 'call_id' in cols else 'NULL'
         order = 'time_created, rowid' if 'time_created' in cols else 'rowid'
         if 'ordinal' in cols:
             order = 'ordinal'
-        query = f'SELECT message_id, {kind}, {call}, data FROM session_part'
+        query = f'SELECT {part_id_col}, message_id, {kind}, {call}, data FROM session_part'
         params = ()
         if 'session_id' in cols:
             query += ' WHERE session_id = ?'
             params = (sid,)
-        for mid, ptype, call_id, raw in con.execute(query + f' ORDER BY message_id, {order}', params):
+        for row_id, mid, ptype, call_id, raw in con.execute(query + f' ORDER BY message_id, {order}', params):
             if mid not in parts:
                 continue
             part = _payload(raw, health)
             if ptype is not None:
                 part['type'] = ptype
-            if call_id:
-                part.setdefault('id', call_id)
-            if part.get('type') in ('text', 'tool'):
+            norm_row_id = _nonempty_str(row_id)
+            if norm_row_id is not None:
+                if _nonempty_str(part.get('id')) is None:
+                    part['id'] = norm_row_id
+                elif _nonempty_str(part.get('part_id')) is None and _nonempty_str(part.get('id')) != norm_row_id:
+                    part['part_id'] = norm_row_id
+            norm_call_id = _nonempty_str(call_id)
+            if part.get('type') in _TOOL_PART_TYPES and norm_call_id is not None and _nonempty_str(part.get('call_id')) is None:
+                part['call_id'] = norm_call_id
+            if part.get('type') in _V2_PART_TYPES:
                 parts[mid].append(part)
     for mid, content in inline.items():
-        parts[mid].extend(item for item in content
-                          if isinstance(item, dict) and item.get('type') in ('text', 'tool'))
+        for item in content:
+            if not isinstance(item, dict):
+                health.partial = True
+            elif item.get('type') in _V2_PART_TYPES:
+                parts[mid].append(item)
     return messages, parts
 
 
@@ -583,12 +762,18 @@ def _read_v1(con, tables, target_sid, health):
     for row in rows:
         rec_map = dict(zip(select_cols, row))
         data = {}
-        if has_data and isinstance(rec_map.get('data'), str):
-            try:
-                parsed = json.loads(rec_map['data'])
-                if isinstance(parsed, dict):
-                    data = parsed
-            except ValueError:
+        if has_data and rec_map.get('data') is not None:
+            raw_data = rec_map['data']
+            if isinstance(raw_data, (str, bytes, bytearray)):
+                try:
+                    parsed = json.loads(raw_data)
+                    if isinstance(parsed, dict):
+                        data = parsed
+                    else:
+                        health.partial = True
+                except (TypeError, ValueError):
+                    health.partial = True
+            else:
                 health.partial = True
         sid = rec_map.get('session_id') or data.get('sessionID')
         if target_sid is not None and isinstance(sid, str) and sid and sid != target_sid:
@@ -596,13 +781,14 @@ def _read_v1(con, tables, target_sid, health):
         if root_sid is None and isinstance(sid, str) and sid:
             root_sid = sid
         time_obj = data.get('time') if isinstance(data.get('time'), dict) else {}
-        raw_ts = time_obj.get('created') or rec_map.get('time_created') or data.get('timestamp')
+        raw_ts = _pick_timestamp(time_obj.get('created'), rec_map.get('time_created'), data.get('timestamp'))
         tokens_val = data.get('tokens')
-        if tokens_val is None and isinstance(rec_map.get('tokens'), str):
+        if tokens_val is None and isinstance(rec_map.get('tokens'), (str, bytes, bytearray)):
             try:
                 tokens_val = json.loads(rec_map['tokens'])
             except ValueError:
                 tokens_val = None
+                health.partial = True
         mid_str = str(rec_map['id'])
         msg_ids.add(mid_str)
         messages.append({
@@ -610,7 +796,7 @@ def _read_v1(con, tables, target_sid, health):
             'session_id': sid,
             'role': data.get('role') or rec_map.get('role'),
             'timestamp': raw_ts,
-            'model': _extract_model(data) or rec_map.get('model') or rec_map.get('model_id'),
+            'model': _extract_model(data) or _extract_model(rec_map),
             'tokens': tokens_val,
             'text': data.get('text') or rec_map.get('content') or rec_map.get('text') or '',
         })
@@ -640,12 +826,20 @@ def _read_v1(con, tables, target_sid, health):
                 if pmid not in msg_ids:
                     continue
                 pdata = {}
-                if 'data' in pmap and isinstance(pmap.get('data'), str):
-                    try:
-                        parsed = json.loads(pmap['data'])
-                        if isinstance(parsed, dict):
-                            pdata = parsed
-                    except ValueError:
+                if 'data' in pmap and pmap.get('data') is not None:
+                    raw_pdata = pmap['data']
+                    if isinstance(raw_pdata, (str, bytes, bytearray)):
+                        try:
+                            parsed = json.loads(raw_pdata)
+                            if isinstance(parsed, dict):
+                                pdata = parsed
+                            else:
+                                health.partial = True
+                                continue
+                        except (TypeError, ValueError):
+                            health.partial = True
+                            continue
+                    else:
                         health.partial = True
                         continue
                 else:
@@ -656,14 +850,17 @@ def _read_v1(con, tables, target_sid, health):
 
 def _extract_parent_from_fields(raw_parent_id, raw_parent_camel, raw_data=None, *, data_required=False):
     """Extract parent session id from explicit columns/keys or JSON data; returns (parent_id, malformed)."""
+    found = set()
     for candidate in (raw_parent_id, raw_parent_camel):
         if candidate is not None:
             if isinstance(candidate, str):
                 if candidate.strip():
-                    return candidate.strip(), False
+                    found.add(candidate.strip())
             else:
                 return None, True
     if raw_data is None:
+        if found:
+            return (next(iter(found)), False) if len(found) == 1 else (None, True)
         return (None, True) if data_required else (None, False)
     if isinstance(raw_data, (bytes, bytearray, memoryview)):
         try:
@@ -686,10 +883,12 @@ def _extract_parent_from_fields(raw_parent_id, raw_parent_camel, raw_data=None, 
             val = parsed[key]
             if isinstance(val, str):
                 if val.strip():
-                    return val.strip(), False
+                    found.add(val.strip())
             else:
                 return None, True
-    return None, False
+    if len(found) > 1:
+        return None, True
+    return (next(iter(found)), False) if found else (None, False)
 
 
 def _sqlite_session_info(con, tables, sid):
@@ -774,7 +973,9 @@ def _legacy_session_map(session_file, storage_dir):
         raw_id = doc['id'] if 'id' in doc else fpath.stem
         if not is_safe_id(raw_id):
             return
-        parent, bad = _extract_parent_from_fields(doc.get('parent_id'), doc.get('parentID'))
+        parent, bad = _extract_parent_from_fields(
+            doc.get('parent_id'), doc.get('parentID'), doc.get('data') if 'data' in doc else None,
+        )
         known[raw_id] = (parent, bad)
 
     for root in roots:
@@ -907,7 +1108,9 @@ def _read_legacy_json(path, lo, hi, setup_counter, health, au_log, event_window)
         health.partial = True
         return NormalizedSessionStream('opencode-tui', False, [])
 
-    raw_parent, bad_parent = _extract_parent_from_fields(sess_doc.get('parent_id'), sess_doc.get('parentID'))
+    raw_parent, bad_parent = _extract_parent_from_fields(
+        sess_doc.get('parent_id'), sess_doc.get('parentID'), sess_doc.get('data') if 'data' in sess_doc else None,
+    )
     if bad_parent:
         direct_parent, status = None, 'orphan'
     elif not raw_parent:

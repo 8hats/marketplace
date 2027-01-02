@@ -16,10 +16,25 @@ VERSION = 'env-timeline-v1'
 FILE = VERSION + '.json'
 TOOLS = {'claude', 'claude-code', 'codex', 'gemini', 'gemini-cli', 'antigravity',
          'kimi', 'kimi-code', 'opencode', 'paseo'}
-PACKAGES = {'base', '8hats-base', 'practice-coach', 'pit-crew', 'checkup', 'agent-system'}
+PACKAGES = {'base', '8hats-base', 'practice-coach', 'pit-crew', 'checkup', 'agent-system',
+            'agents-coworking', 'whatsapp-read', 'night-mode', 'github-workspace',
+            'practice-pack-ai-work'}
 DOMAINS = ('engineering', 'business', 'mixed')
 FLOORS = {'eligible_tasks': 15, 'done_claims': 15, 'active_days': 3}
 LIMIT = 4 * 1024 * 1024
+MAX_BASE_STATE_BYTES = 256 * 1024
+MAX_RUNS = 64
+MAX_CHANGES = 256
+
+_BASE_INSTALLED_PARTS = tuple('.local/state/agent-system/installed.json'.split('/'))
+_BASE_CHANGELOG_PARTS = tuple('.local/state/agent-system/change-log.jsonl'.split('/'))
+_BASE_EPOCHS_PARTS = tuple('.local/state/agent-system/usage-epochs.json'.split('/'))
+_BASE_BLOCKER = 'pending.json'
+_RECEIPT_LOCATIONS = (
+    tuple('.8hats/packages/state/receipt.json'.split('/')),
+    tuple('.8hats-packages/state/receipt.json'.split('/')),
+)
+_RECEIPT_BLOCKER = 'undo.json'
 
 
 class LocalSection(str):
@@ -38,6 +53,58 @@ def _day(value):
     return date.fromisoformat(value).isoformat()
 
 
+def _utc_stamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').isoformat() + 'Z'
+    except ValueError:
+        return None
+
+
+def _valid_part(part):
+    return (type(part) is str and bool(part) and part not in ('.', '..')
+            and '/' not in part and '\\' not in part and '\x00' not in part)
+
+
+def _blocker_absent(dir_fd, blocker):
+    if not blocker:
+        return True
+    if not _valid_part(blocker):
+        return False
+    try:
+        os.lstat(blocker, dir_fd=dir_fd)
+        return False
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _root_walk_parts(root):
+    try:
+        root_str = os.fspath(root)
+    except TypeError:
+        return None
+    if not isinstance(root_str, str) or not root_str or '\x00' in root_str or root_str.startswith('//'):
+        return None
+    raw_segments = root_str.split('/')
+    if any(seg == '..' or '\\' in seg for seg in raw_segments):
+        return None
+    rel_parts = tuple(seg for seg in raw_segments if seg and seg != '.')
+    if root_str.startswith('/'):
+        parts = rel_parts
+    else:
+        try:
+            cwd = os.getcwd()
+        except OSError:
+            return None
+        if not cwd.startswith('/') or cwd.startswith('//'):
+            return None
+        parts = tuple(seg for seg in cwd.split('/') if seg) + rel_parts
+    return parts if all(_valid_part(p) for p in parts) else None
+
+
 def _checked_stat(path):
     # Refuse links in intermediate paths too (including Windows junctions).
     for part in reversed((path, *path.parents)):
@@ -47,7 +114,7 @@ def _checked_stat(path):
     return info
 
 
-def _private_read(path):
+def _private_read(path, *, limit=LIMIT):
     info = _checked_stat(path)
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise OSError('Not a regular private file')
@@ -55,10 +122,93 @@ def _private_read(path):
     with os.fdopen(os.open(path, flags), 'rb') as f:
         if not os.path.samestat(info, os.fstat(f.fileno())):
             raise OSError('State changed')
-        data = f.read(LIMIT + 1)
-        if len(data) > LIMIT:
+        data = f.read(limit + 1)
+        if len(data) > limit:
             raise ValueError('Oversize state')
         return data
+
+
+def _read_confined_bytes(root, rel_parts, *, blocker=None, max_bytes=MAX_BASE_STATE_BYTES):
+    """Read a private regular file via root-to-leaf O_NOFOLLOW + dir_fd traversal with blocker and byte cap."""
+    if not rel_parts or not all(_valid_part(p) for p in rel_parts):
+        return None
+    if type(max_bytes) is not int or max_bytes <= 0:
+        return None
+    if os.name != 'posix':
+        path = Path(root).joinpath(*rel_parts)
+        try:
+            if blocker:
+                try:
+                    path.with_name(blocker).lstat()
+                    return None
+                except FileNotFoundError:
+                    pass
+            data = _private_read(path, limit=max_bytes)
+            if blocker:
+                try:
+                    path.with_name(blocker).lstat()
+                    return None
+                except FileNotFoundError:
+                    pass
+            return data
+        except (OSError, ValueError):
+            return None
+
+    root_parts = _root_walk_parts(root)
+    if root_parts is None:
+        return None
+    dir_flags = (os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
+                 | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0))
+    file_flags = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+                  | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0))
+    cur_fd = -1
+    file_fd = -1
+    try:
+        cur_fd = os.open('/', dir_flags)
+        if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
+            return None
+        for part in (*root_parts, *rel_parts[:-1]):
+            next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+            if not stat.S_ISDIR(os.fstat(cur_fd).st_mode):
+                return None
+        if not _blocker_absent(cur_fd, blocker):
+            return None
+        file_fd = os.open(rel_parts[-1], file_flags, dir_fd=cur_fd)
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > max_bytes:
+            return None
+        owned_fd = file_fd
+        file_fd = -1
+        with os.fdopen(owned_fd, 'rb') as stream:
+            raw = stream.read(max_bytes + 1)
+        if len(raw) > max_bytes or not _blocker_absent(cur_fd, blocker):
+            return None
+        return raw
+    except (OSError, ValueError):
+        return None
+    finally:
+        if file_fd >= 0:
+            try:
+                os.close(file_fd)
+            except OSError:
+                pass
+        if cur_fd >= 0:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
+
+
+def _read_confined_path(path, *, blocker=None, max_bytes=MAX_BASE_STATE_BYTES):
+    p = Path(path)
+    if os.name != 'posix':
+        return _read_confined_bytes(p.parent, (p.name,), blocker=blocker, max_bytes=max_bytes)
+    parts = _root_walk_parts(p)
+    if not parts:
+        return None
+    return _read_confined_bytes('/', parts, blocker=blocker, max_bytes=max_bytes)
 
 
 def _write(path, doc, directory):
@@ -127,10 +277,9 @@ def _snapshot(raw):
     return run
 
 
-def _log_rows(path):
-    try:
-        data = _private_read(path)
-    except (OSError, ValueError):
+def _log_rows(path, *, blocker=None):
+    data = _read_confined_path(path, blocker=blocker, max_bytes=MAX_BASE_STATE_BYTES)
+    if data is None:
         return
     yield from _parse_rows(data.splitlines())
 
@@ -139,21 +288,111 @@ def _parse_rows(lines):
     for line in lines:
         try:
             row = json.loads(line)
-            kind = row['kind']
-            name = row.get('module') or ('base' if kind == 'base_update' else None)
-            if kind not in ('base_update', 'install', 'remove', 'update') or name not in PACKAGES:
+            if not isinstance(row, dict):
                 continue
-            at = datetime.strptime(row['at'], '%Y-%m-%dT%H:%M:%SZ')
+            kind = row.get('kind')
+            if not isinstance(kind, str) or kind not in ('base_update', 'install', 'remove', 'update'):
+                continue
+            raw_mod = row.get('module')
+            name = 'base' if (raw_mod is None and kind == 'base_update') else raw_mod
+            if not isinstance(name, str) or name not in PACKAGES:
+                continue
+            at = _utc_stamp(row.get('at'))
+            if at is None:
+                continue
             old, new = row.get('from_version'), row.get('to_version')
             if (kind == 'remove') != (new is None):
                 continue
             if old != new and all(v is None or _version(v) for v in (old, new)):
-                yield dict(at=at.isoformat() + 'Z', module=name, kind=kind, from_version=old, to_version=new)
+                yield dict(at=at, module=name, kind=kind, from_version=old, to_version=new)
         except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
             continue
 
 
-def _events(runs, rows):
+def _receipt_rows(home):
+    """Extract allowlisted timestamped package changes from standalone receipts (strictly scalar, zero paths)."""
+    for rel in _RECEIPT_LOCATIONS:
+        raw = _read_confined_bytes(home, rel, blocker=_RECEIPT_BLOCKER, max_bytes=MAX_BASE_STATE_BYTES)
+        if raw is None:
+            continue
+        try:
+            data = json.loads(raw.decode('utf-8'))
+        except (UnicodeError, ValueError, RecursionError):
+            continue
+        if not isinstance(data, dict) or type(data.get('format')) is not int or data['format'] != 1:
+            continue
+        pkgs = data.get('packages')
+        if isinstance(pkgs, dict):
+            for name, item in sorted(pkgs.items()):
+                if not isinstance(name, str) or name not in PACKAGES or not isinstance(item, dict):
+                    continue
+                at = _utc_stamp(item.get('installed_at'))
+                new = item.get('version')
+                if at is None or not _version(new):
+                    continue
+                prev = item.get('previous')
+                old = prev.get('version') if isinstance(prev, dict) and _version(prev.get('version')) else None
+                if old != new:
+                    yield dict(at=at, module=name, kind='update' if old else 'install',
+                               from_version=old, to_version=new)
+        removed = data.get('removed')
+        if isinstance(removed, dict):
+            for name, item in sorted(removed.items()):
+                if not isinstance(name, str) or name not in PACKAGES or not isinstance(item, dict):
+                    continue
+                at_raw = item.get('removed_at')
+                if at_raw is None:
+                    at_raw = item.get('at')
+                at = _utc_stamp(at_raw)
+                old = item.get('version')
+                if at is not None and _version(old):
+                    yield dict(at=at, module=name, kind='remove', from_version=old, to_version=None)
+
+
+def _usage_epoch_rows(home):
+    """Extract allowlisted module install markers from Base 0.4.7 usage epochs (confined, zero text/paths)."""
+    raw = _read_confined_bytes(home, _BASE_EPOCHS_PARTS, blocker=_BASE_BLOCKER, max_bytes=MAX_BASE_STATE_BYTES)
+    if raw is None:
+        return
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (UnicodeError, ValueError, RecursionError):
+        return
+    if not isinstance(data, dict) or type(data.get('format')) is not int or data['format'] != 1:
+        return
+    epochs = data.get('epochs')
+    if not isinstance(epochs, list):
+        return
+    for epoch in epochs:
+        if not isinstance(epoch, dict):
+            continue
+        name = epoch.get('module')
+        ver = epoch.get('version')
+        at = _utc_stamp(epoch.get('installed_at'))
+        if isinstance(name, str) and name in PACKAGES and _version(ver) and at is not None:
+            yield dict(at=at, module=name, kind='install', from_version=None, to_version=ver)
+
+
+def _change_key(row):
+    return (row['at'][:10], row['module'], row['kind'], row['from_version'], row['to_version'])
+
+
+def _pair_for_day(runs, pairs, day):
+    """Prefer the most recent non-overlapping (before, after) pair bracketing day; fall back to consecutive pairs."""
+    for before in reversed(runs):
+        if before['window_end'] > day:
+            continue
+        for after in runs:
+            if after['window_start'] > before['window_end'] and after['window_end'] >= day:
+                return (before, after)
+    for pair in pairs:
+        if pair[0]['window_start'] <= day <= pair[1]['window_end']:
+            return pair
+    return None
+
+
+def _legacy_r23_events(runs, rows):
+    """Exact derived-event layout produced by Checkup 7.26.16 (r23) for validated upgrade migration."""
     events = []
 
     def add(day, title, pair):
@@ -187,6 +426,44 @@ def _events(runs, rows):
     return events
 
 
+def _events(runs, rows):
+    events = []
+    seen = set()
+
+    def add(day, title, pair):
+        key = (day, title, pair[0]['run_id'], pair[1]['run_id'])
+        if key in seen:
+            return
+        seen.add(key)
+        events.append(dict(date_utc=day, title=title, before_run_id=pair[0]['run_id'], after_run_id=pair[1]['run_id'],
+                           coverage_complete=all(r['coverage'] == 'complete' for r in pair)))
+
+    pairs = list(zip(runs, runs[1:]))
+    for row in rows:
+        day = row['at'][:10]
+        pair = _pair_for_day(runs, pairs, day)
+        if pair is not None:
+            add(day, '{} {}: {} → {}'.format(row['module'], row['kind'], row['from_version'] or '—',
+                                             row['to_version'] or '—'), pair)
+    for a, b in pairs:
+        day = b['window_end']
+        for key in ('harnesses', 'packages'):
+            for name, value in sorted(b[key].items()):
+                if key == 'packages' and any(row['module'] == name and row['to_version'] == value
+                                             and a['window_start'] <= row['at'][:10] <= day for row in rows):
+                    continue
+                if name not in a[key] or (value and a[key][name] and value != a[key][name]):
+                    previous = a[key].get(name)
+                    detail = f': {previous} → {value}' if previous else (' ' + value if value else '')
+                    add(day, 'Observed ' + name + detail, (a, b))
+        for model in sorted(set(b['models']) - set(a['models'])):
+            add(day, 'Observed model: ' + model, (a, b))
+    events.sort(key=lambda e: (e['date_utc'], e['before_run_id'], e['after_run_id'], e['title']))
+    for i, event in enumerate(events, 1):
+        event['event_id'] = 'change-' + str(i)
+    return events
+
+
 def record_run(home, run_summary, *, base_change_log=None, now=None):
     # A repeated report of the same window replaces the previous snapshot.
     home = Path(home)
@@ -196,11 +473,11 @@ def record_run(home, run_summary, *, base_change_log=None, now=None):
     folder.mkdir(mode=0o700, exist_ok=True)
     if not stat.S_ISDIR(_checked_stat(folder).st_mode):
         raise OSError('Invalid state directory')
-    log = Path(base_change_log) if base_change_log else home / '.local/state/agent-system/change-log.jsonl'
+    log = Path(base_change_log) if base_change_log else home.joinpath(*_BASE_CHANGELOG_PARTS)
     now = now or datetime.now(timezone.utc)
     today = (now.date() if isinstance(now, datetime) else now).isoformat()
     if os.name != 'posix':
-        return _update(folder / FILE, run_summary, log, today, None)
+        return _update(folder / FILE, home, run_summary, log, today, None)
     import fcntl
     fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
@@ -208,21 +485,45 @@ def record_run(home, run_summary, *, base_change_log=None, now=None):
         os.fchmod(fd, 0o700)
         if os.fstat(fd).st_mode & 0o7777 != 0o700:
             raise OSError('Cannot secure local history')
-        return _update(folder / FILE, run_summary, log, today, fd)
+        return _update(folder / FILE, home, run_summary, log, today, fd)
     finally:
         os.close(fd)
 
 
+def _strict_json_eq(a, b):
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_strict_json_eq(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_strict_json_eq(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def _load(path):
     previous = json.loads(_private_read(path))
-    if previous['version'] != VERSION or not all(isinstance(previous[k], list) for k in ('runs', 'changes', 'events')):
+    if (not isinstance(previous, dict)
+            or previous.keys() != {'version', 'runs', 'changes', 'events'}
+            or not _strict_json_eq(previous.get('version'), VERSION)
+            or not all(isinstance(previous.get(k), list) for k in ('runs', 'changes', 'events'))
+            or not all(isinstance(item, dict) for k in ('runs', 'changes', 'events') for item in previous[k])):
         raise ValueError('Unknown history')
-    runs = list(map(_snapshot, previous['runs']))
+    try:
+        runs = list(map(_snapshot, previous['runs']))
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError('Malformed history') from exc
     rows = list(_parse_rows(json.dumps(r).encode() for r in previous['changes']))
-    # Never trust cached event titles, identifiers or comparison permissions.
-    if runs != previous['runs'] or rows != previous['changes'] or _events(runs, rows) != previous['events']:
+    if (not _strict_json_eq(runs, previous['runs'])
+            or not _strict_json_eq(rows, previous['changes'])
+            or len({r['run_id'] for r in runs}) != len(runs)):
         raise ValueError('Inconsistent history')
-    return dict(version=VERSION, runs=runs, changes=rows, events=previous['events'])
+    current_events = _events(runs, rows)
+    # Never trust tampered event titles, identifiers or comparison permissions, while allowing
+    # validated legacy Checkup 7.26.16 (r23) histories to migrate cleanly with rebuilt events.
+    if (not _strict_json_eq(previous['events'], current_events)
+            and not _strict_json_eq(previous['events'], _legacy_r23_events(runs, rows))):
+        raise ValueError('Inconsistent history')
+    return dict(version=VERSION, runs=runs, changes=rows, events=current_events)
 
 
 def refresh(pkg):
@@ -238,7 +539,7 @@ def refresh(pkg):
     return ''
 
 
-def _update(path, run_summary, log, today, directory):
+def _update(path, home, run_summary, log, today, directory):
     try:
         previous = _load(path)
     except FileNotFoundError:
@@ -246,14 +547,31 @@ def _update(path, run_summary, log, today, directory):
     current = _snapshot(run_summary)
     by_id = {r['run_id']: r for r in previous['runs']}
     by_id[current['run_id']] = current
-    runs = sorted(by_id.values(), key=lambda r: (r['window_end'], r['window_start'], r['run_id']))
-    rows = previous['changes']
-    seen = {tuple(row.values()) for row in rows}
-    for row in _log_rows(log):
-        key = tuple(row.values())
-        if key not in seen and row['at'][:10] <= today:
-            rows.append(row)
-            seen.add(key)
+    runs = sorted(by_id.values(), key=lambda r: (r['window_end'], r['window_start'], r['run_id']))[-MAX_RUNS:]
+    rows = []
+    seen = set()
+
+    def admit(row):
+        day = row['at'][:10]
+        if day > today:
+            return
+        key = _change_key(row)
+        if key in seen:
+            return
+        seen.add(key)
+        rows.append(row)
+
+    for row in previous['changes']:
+        admit(row)
+    blocker = _BASE_BLOCKER if log.name == _BASE_CHANGELOG_PARTS[-1] else None
+    for row in _log_rows(log, blocker=blocker):
+        admit(row)
+    for row in _receipt_rows(home):
+        admit(row)
+    for row in _usage_epoch_rows(home):
+        admit(row)
+    rows.sort(key=lambda r: (r['at'], r['module'], r['kind'], r['from_version'] or '', r['to_version'] or ''))
+    rows = rows[-MAX_CHANGES:]
     doc = dict(version=VERSION, runs=runs, changes=rows, events=_events(runs, rows))
     _write(path, doc, directory)
     return doc
@@ -261,17 +579,37 @@ def _update(path, run_summary, log, today, directory):
 
 def _installed(home):
     packages = {}
-    for name in ('.local/state/agent-system/installed.json', '.8hats/packages/state/receipt.json'):
+    raw_base = _read_confined_bytes(home, _BASE_INSTALLED_PARTS, blocker=_BASE_BLOCKER, max_bytes=MAX_BASE_STATE_BYTES)
+    if raw_base is not None:
         try:
-            data = json.loads(_private_read(home / name))
-            if name.startswith('.local'):
-                packages['base'] = data.get('version')
-                for item in data.get('modules', []):
-                    packages[item['id']] = item['version']
-            elif data.get('format') == 1:
+            data = json.loads(raw_base.decode('utf-8'))
+            fmt_ok = isinstance(data, dict) and ('format' not in data or (type(data['format']) is int and data['format'] == 1))
+            if fmt_ok:
+                if _version(data.get('version')):
+                    packages['base'] = data['version']
+                mods = data.get('modules', [])
+                if isinstance(mods, list):
+                    for item in mods:
+                        if not isinstance(item, dict):
+                            continue
+                        mod_id = item.get('id')
+                        mod_ver = item.get('version')
+                        if isinstance(mod_id, str) and mod_id in PACKAGES and _version(mod_ver):
+                            packages[mod_id] = mod_ver
+        except (UnicodeError, ValueError, TypeError, RecursionError):
+            pass
+    for rel in _RECEIPT_LOCATIONS:
+        raw_rec = _read_confined_bytes(home, rel, blocker=_RECEIPT_BLOCKER, max_bytes=MAX_BASE_STATE_BYTES)
+        if raw_rec is None:
+            continue
+        try:
+            data = json.loads(raw_rec.decode('utf-8'))
+            if (isinstance(data, dict) and type(data.get('format')) is int and data['format'] == 1
+                    and isinstance(data.get('packages'), dict)):
                 for key, item in data['packages'].items():
-                    packages[key] = item['version']
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                    if isinstance(key, str) and key in PACKAGES and isinstance(item, dict) and _version(item.get('version')):
+                        packages[key] = item['version']
+        except (UnicodeError, ValueError, TypeError, RecursionError):
             continue
     return packages
 
@@ -462,6 +800,15 @@ def _comparison(doc, a, b, event=None):
     return ''.join(lines) + '</article>'
 
 
+def _hero_pair(runs):
+    latest = runs[-1]
+    latest_start = _bounds(latest)[0]
+    for prior in reversed(runs[:-1]):
+        if _bounds(prior)[1] < latest_start:
+            return prior, latest
+    return runs[-2], latest
+
+
 def render_timeline_section(doc, *, preview=False):
     runs = doc['runs']
     if len(runs) < 2 and not preview:
@@ -473,7 +820,8 @@ def render_timeline_section(doc, *, preview=False):
         sections.append('<p>Run Checkup again to compare two windows.</p>')
     else:
         by_id = {r['run_id']: r for r in runs}
-        sections.append(_comparison(doc, runs[-2], runs[-1]))
+        hero_before, hero_after = _hero_pair(runs)
+        sections.append(_comparison(doc, hero_before, hero_after))
         for event in reversed(doc['events']):
             a = event.get('before_window') or by_id.get(event.get('before_run_id'))
             b = event.get('after_window') or by_id.get(event.get('after_run_id'))

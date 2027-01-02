@@ -12,12 +12,22 @@ _AG_SUBAGENT_MARKER = 'Created the following subagent:'
 _AG_SUBAGENT_CONV_RE = re.compile(r'"conversationId"\s*:\s*"([A-Za-z0-9_-]{1,128})"')
 
 
+_TRAILING_META_RE = re.compile(
+    r'(?:<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>.*?</\1>\s*)+',
+    re.DOTALL,
+)
+
+
 def _strip_user_request(text):
     if not isinstance(text, str):
         return ''
     s = text.strip()
-    if s.startswith('<USER_REQUEST>') and s.endswith('</USER_REQUEST>'):
-        return s[len('<USER_REQUEST>'):-len('</USER_REQUEST>')].strip()
+    if s.startswith('<USER_REQUEST>'):
+        end_req = s.rfind('</USER_REQUEST>')
+        if end_req != -1:
+            tail = s[end_req + len('</USER_REQUEST>'):].strip()
+            if not tail or _TRAILING_META_RE.fullmatch(tail):
+                return s[len('<USER_REQUEST>'):end_req].strip()
     return text
 
 

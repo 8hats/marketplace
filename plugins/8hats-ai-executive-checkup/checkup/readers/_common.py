@@ -54,10 +54,12 @@ PASEO_SYSTEM_RELAY = re.compile(
 _TAIL_STAMP_RE = re.compile(rb'"(?:timestamp|created_at)"\s*:\s*"([^"\\]+)"')
 _PREFILTER_KEEP = (
     b'session_meta', b'"type":"user"', b'"type": "user"', b'"role":"user"', b'"role": "user"',
-    b'user_message', b'USER_INPUT', b'UserMessage', b'is_subagent',
+    b'user_message', b'USER_INPUT', b'UserMessage', b'is_subagent', b'subagent',
+    b'parent_conversation_id', b'parentConversationId',
     b'invoke_subagent', b'Created the following subagent:',
     b'totalCostUSD', b'totalLinesAdded', b'totalLinesRemoved',
 )
+_PREFILTER_KEEP_CI = re.compile(rb'subagent', re.IGNORECASE)
 _UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 _SAFE_ID_RE = re.compile(r'[A-Za-z0-9_-]{1,128}')
 _ASCII_FLOAT_RE = re.compile(r'\d+(?:\.\d+)?')
@@ -162,8 +164,8 @@ def count_unreadable_line(evidence, raw, lo, hi, timestamp=None, *, malformed_js
         evidence.truncated_tail_lines += 1
         return
     if timestamp is None:
-        # A damaged record can still have an intact timestamp field.
-        match = re.search(rb'"timestamp"\s*:\s*"([^"\\]+)"', raw)
+        # A damaged record can still have an intact timestamp or created_at field.
+        match = _TAIL_STAMP_RE.search(raw)
         if match:
             parse = event_timestamp if event_window else ts
             timestamp = parse(match[1].decode('ascii', errors='replace'))
@@ -241,6 +243,8 @@ def _line_before(raw, prefilter_lo, health=None):
     for token in _PREFILTER_KEEP:
         if token in raw:
             return False
+    if _PREFILTER_KEEP_CI.search(raw):
+        return False
     index_lo = getattr(health, 'index_lo', None)
     found = saw_boundary = False
     for match in _TAIL_STAMP_RE.finditer(raw):
