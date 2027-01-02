@@ -258,6 +258,68 @@ def read_sessions(home, lo, hi, include_headless=False, include_sdk=False,
         pa.CURRENT, pa.AUTOMATED, PASEO_SESSIONS, _kimi_reader.PASEO_SESSIONS = previous
 
 
+def _order_claude_files(files):
+    """Deterministic order for Claude JSONL files: larger files first so full transcripts precede archived
+    prefixes and cross-file deduplication is independent of filesystem directory order."""
+    def key(path):
+        try:
+            size = os.lstat(path).st_size
+        except OSError:
+            size = -1
+        return (-size, str(path))
+    return sorted(files, key=key)
+
+
+def _merge_claude_msg_usage(slot_usage, exclude=None):
+    """Aggregate per-message.id (watermark, credited) totals across accepted Claude slots."""
+    merged = {}
+    for slot, per_msg in slot_usage.items():
+        if slot == exclude:
+            continue
+        for mid, (slot_w, slot_c) in per_msg.items():
+            w_dest, c_dest = merged.setdefault(mid, ({}, {}))
+            for k, v in slot_w.items():
+                if v > w_dest.get(k, 0):
+                    w_dest[k] = v
+            for k, v in slot_c.items():
+                c_dest[k] = c_dest.get(k, 0) + v
+    return merged
+
+
+def _same_event_prefix(prior, current, *, ignore_tokens=False, prior_ids=None, current_ids=None,
+                       prior_meta=None, current_meta=None):
+    """Compare the shared prefix of two event lists; Claude compares all non-token event fields
+    together with per-event stable identity (rkey, msg_id, tool_ids) and structural metadata so
+    distinct same-timestamp tool calls never collapse while reconciled usage deltas stay tolerated."""
+    common = min(len(prior), len(current))
+    if not ignore_tokens:
+        return prior[:common] == current[:common]
+    if (prior_ids is None) != (current_ids is None):
+        return False
+    if (prior_meta is None) != (current_meta is None):
+        return False
+    has_ids = (prior_ids is not None and current_ids is not None
+               and len(prior_ids) >= common and len(current_ids) >= common)
+    has_meta = (prior_meta is not None and current_meta is not None
+                and len(prior_meta) >= common and len(current_meta) >= common)
+    for i in range(common):
+        a, b = prior[i], current[i]
+        if len(a) != len(b) or a[:3] != b[:3] or a[4:] != b[4:]:
+            return False
+        if has_meta and prior_meta[i] != current_meta[i]:
+            return False
+        if has_ids:
+            pid, cid = prior_ids[i], current_ids[i]
+            if pid is not None and cid is not None:
+                if pid != cid:
+                    return False
+            elif pid != cid or a != b:
+                return False
+        elif a != b:
+            return False
+    return True
+
+
 def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats, keep_text, setup_counters, *, measurement,
                    native=None, activity=None, local_activity=None, skip_empty=None, progress=None):
     """native (optional set): gets the ids of every native stream that parsed or lay wholly before the window (so it was
@@ -301,6 +363,17 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             ag_children = set()
         else:
             ag_children = None
+        claude_seen_records = {} if prov == 'claude' else None
+        claude_seen_msg_usage = {} if prov == 'claude' else None
+        claude_slot_records = {} if prov == 'claude' else None
+        claude_slot_usage = {} if prov == 'claude' else None
+        claude_slot_event_ids = {} if prov == 'claude' else None
+        claude_slot_event_meta = {} if prov == 'claude' else None
+        claude_orig_order = None
+        prov_start = len(out)
+        if prov == 'claude' and len(files) > 1:
+            claude_orig_order = {str(p): idx for idx, p in enumerate(files)}
+            files = _order_claude_files(files)
         entries = ((path, None, None) for path in files)
         if prov == 'opencode':
             entries = adapter.session_entries(files, errors)
@@ -369,6 +442,9 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     health.prefilter_lo = prefilter_cutoff
                     health.prefilter_min_bytes = 0 if not keep_text else 4096
                 file = health.activity = agent_activity.Native(prov, f)
+                if claude_seen_records is not None:
+                    health.seen_claude_records = claude_seen_records
+                    health.seen_claude_msg_usage = claude_seen_msg_usage
                 if session_id is not None:
                     options.update(session_id=session_id, connection=connection)
                     file.session = session_id
@@ -389,7 +465,50 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     _harness(stats, prov, 'unreadable')
                     _unread_until(stats, f)
                 continue
+            if (prov == 'claude' and ev and file.session and (prov, file.session) in seen
+                    and seen[(prov, file.session)][0] in getattr(health, 'deduped_owners', ())):
+                position, prior = seen[(prov, file.session)]
+                try:
+                    raw_counter = SessionCounter(prov) if counter is not None else None
+                    raw_ew = EventWindow(measurement) if measurement else None
+                    if raw_counter is not None:
+                        raw_counter.measurement = measurement
+                        raw_counter.benchmark_since = lo
+                    raw_opts = {'event_window': raw_ew} if raw_ew else {}
+                    raw_health = _ReadHealth()
+                    raw_health.hash_digest = health.hash_digest
+                    raw_health.index_lo = health.index_lo
+                    raw_health.prefilter_lo = health.prefilter_lo
+                    raw_health.prefilter_min_bytes = health.prefilter_min_bytes
+                    raw_file = raw_health.activity = agent_activity.Native(prov, f)
+                    raw_health.seen_claude_records = {
+                        k: owner for k, owner in claude_seen_records.items() if owner != position
+                    }
+                    raw_health.seen_claude_msg_usage = _merge_claude_msg_usage(claude_slot_usage, exclude=position)
+                    orig_au_log = getattr(health, 'au_log', None)
+                    raw_au_log = type(orig_au_log)(prov) if orig_au_log is not None else None
+                    if raw_au_log is not None:
+                        raw_opts['au_log'] = raw_au_log
+                    _, raw_interactive, raw_ev = reader(f, lo, hi, raw_counter, raw_health, **raw_opts)
+                    if raw_ev and _same_event_prefix(
+                        prior, raw_ev,
+                        ignore_tokens=True,
+                        prior_ids=claude_slot_event_ids.get(position),
+                        current_ids=getattr(raw_health, 'claude_event_ids', None),
+                        prior_meta=claude_slot_event_meta.get(position),
+                        current_meta=getattr(raw_health, 'claude_event_meta', None),
+                    ):
+                        ev, interactive, counter, health, file, event_window = (
+                            raw_ev, raw_interactive, raw_counter, raw_health, raw_file, raw_ew
+                        )
+                        if orig_au_log is not None:
+                            orig_au_log.__dict__.clear()
+                            orig_au_log.__dict__.update(raw_au_log.__dict__)
+                            orig_au_log.dropped_lines = raw_health.dropped_lines
+                except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+                    pass
             if (record_empty is not None and index_lo is not None and not ev and not health.boundary_hit
+                    and not getattr(health, 'deduped_records', 0)
                     and not health.partial and not health.dropped_lines
                     and not health.truncated_tail_lines and (health.parsed or prov not in ('claude', 'codex', 'antigravity'))
                     and not (file.sidechains or file.workers or file.worker or file.parent
@@ -404,6 +523,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 except OSError:
                     pass
             persons = sum(1 for e in ev if e[1] == 'person')
+            raw_persons = persons + getattr(health, 'deduped_persons', 0)
             if activity and not health.parsed and prov in ('claude', 'codex', 'antigravity'):
                 activity.partial = True
             if local_act and not health.parsed and prov in ('claude', 'codex', 'antigravity', 'opencode'):
@@ -414,7 +534,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                 # A role=user row alone is not proof of a person. Keep legacy eligibility separate.
                 chat = file.human
                 readable_now = bool(health.parsed and (ev or file.sidechains or not health.dropped_lines))
-                unlabelled = bool(ev and interactive == 'sdk' and not (include_sdk and persons >= 2))
+                unlabelled = bool(ev and interactive == 'sdk' and not (include_sdk and raw_persons >= 2))
                 unknown_codex = bool(prov == 'codex' and ev and not interactive and not file.automated and not file.worker)
                 if activity and scope:
                     scope.readable |= readable_now
@@ -435,7 +555,7 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                         activity.native(file, interactive, ev, chat)
                     if local_act:
                         local_act.native(file, interactive, ev, chat)
-            if (ev or health.parsed) and (interactive == 'sub' or file.worker) and stats is not None:
+            if (ev or (health.parsed and not getattr(health, 'deduped_records', 0))) and (interactive == 'sub' or file.worker) and stats is not None:
                 stats['automated_files'] = stats.get('automated_files', 0) + 1
             if interactive == 'sub':
                 if not file.child and native is not None and (ev or file.worker):
@@ -464,24 +584,31 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
             if file.worker:
                 continue
             is_sdk = interactive == 'sdk'
+            eligible_sdk = False
             if is_sdk:
-                eligible_sdk = bool(ev) if measurement else persons >= 2
-                if eligible_sdk and stats is not None:
-                    stats['sdk_sessions'] = stats.get('sdk_sessions', 0) + 1
+                eligible_sdk = bool(ev) and (bool(measurement) or raw_persons >= 2)
                 interactive = include_sdk and eligible_sdk
+                if eligible_sdk and not (interactive or include_headless) and stats is not None:
+                    stats['sdk_sessions'] = stats.get('sdk_sessions', 0) + 1
             if ev and not file.worker and not interactive and not include_headless and stats is not None:
                 stats['automated_files'] = stats.get('automated_files', 0) + 1     # read, but not a chat we can call the person's
             if stats is not None and counter and (interactive or include_headless):
                 stats.setdefault('benchmark_lookback', set()).update(counter.benchmark_lookback)
-            if ev and (interactive or include_headless) and (measurement or persons):
+            if ev and (interactive or include_headless) and (measurement or raw_persons):
                 replace_copy = None
                 if file.session:
                     # Prefer a full native transcript over its archived prefix, independent of discovery order.
                     previous = seen.get((prov, file.session))
                     if previous:
                         position, prior = previous
-                        common = min(len(prior), len(ev))
-                        if prior[:common] == ev[:common]:
+                        if _same_event_prefix(
+                            prior, ev,
+                            ignore_tokens=(prov == 'claude'),
+                            prior_ids=claude_slot_event_ids.get(position) if claude_slot_event_ids is not None else None,
+                            current_ids=getattr(health, 'claude_event_ids', None) if prov == 'claude' else None,
+                            prior_meta=claude_slot_event_meta.get(position) if claude_slot_event_meta is not None else None,
+                            current_meta=getattr(health, 'claude_event_meta', None) if prov == 'claude' else None,
+                        ):
                             if len(prior) >= len(ev):
                                 continue
                             replace_copy = position
@@ -495,6 +622,8 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                             if local_act:
                                 local_act.partial = True
                     seen[prov, file.session] = (len(out) if replace_copy is None else replace_copy, ev)
+                if eligible_sdk and stats is not None and (replace_copy is None or not out[replace_copy].get('is_sdk')):
+                    stats['sdk_sessions'] = stats.get('sdk_sessions', 0) + 1
                 if event_window and event_window.incomplete and stats is not None:
                     stats['incomplete_coverage'] = True
                     _warn(stats, 'boundary_sessions')
@@ -530,11 +659,12 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                     native_idents.add(file.session)
                 if getattr(health, 'paseo', False) or (PASEO_SESSIONS and (native_idents & PASEO_SESSIONS)):
                     session['launcher'] = 'paseo'
-                    if stats is not None:
+                    if stats is not None and (replace_copy is None or out[replace_copy].get('launcher') != 'paseo'):
                         stats['paseo_sessions'] = stats.get('paseo_sessions', 0) + 1
                 if ((prov, file.session) in ambiguous or (activity and (prov, file.session) in activity.parents)
                         or (local_act and (prov, file.session) in local_act.parents)):
                     session['unlinked_job_root'] = True
+                slot = len(out) if replace_copy is None else replace_copy
                 if replace_copy is None:
                     out.append(session)
                     sessions_found += 1
@@ -542,6 +672,48 @@ def _read_sessions(home, lo, hi, include_headless, include_sdk, providers, stats
                         progress(files_scanned, files_total, sessions_found, False)
                 else:
                     out[replace_copy] = session
+                if claude_seen_records is not None:
+                    eids = getattr(health, 'claude_event_ids', None)
+                    if eids is not None:
+                        claude_slot_event_ids[slot] = list(eids)
+                    elif replace_copy is not None:
+                        claude_slot_event_ids.pop(slot, None)
+                    emeta = getattr(health, 'claude_event_meta', None)
+                    if emeta is not None:
+                        claude_slot_event_meta[slot] = list(emeta)
+                    elif replace_copy is not None:
+                        claude_slot_event_meta.pop(slot, None)
+                    if replace_copy is not None:
+                        for old_key in claude_slot_records.pop(slot, ()):
+                            if claude_seen_records.get(old_key) == slot:
+                                claude_seen_records.pop(old_key, None)
+                    claimed = getattr(health, 'claimed_claude_records', None)
+                    if claimed:
+                        claude_slot_records[slot] = set(claimed)
+                        for key in claimed:
+                            claude_seen_records.setdefault(key, slot)
+                    claimed_usage = getattr(health, 'claimed_claude_msg_usage', None)
+                    if replace_copy is not None:
+                        if claimed_usage:
+                            claude_slot_usage[slot] = claimed_usage
+                        else:
+                            claude_slot_usage.pop(slot, None)
+                        claude_seen_msg_usage.clear()
+                        claude_seen_msg_usage.update(_merge_claude_msg_usage(claude_slot_usage))
+                    elif claimed_usage:
+                        claude_slot_usage[slot] = claimed_usage
+                        for mid, (slot_w, slot_c) in claimed_usage.items():
+                            w_dest, c_dest = claude_seen_msg_usage.setdefault(mid, ({}, {}))
+                            for k, v in slot_w.items():
+                                if v > w_dest.get(k, 0):
+                                    w_dest[k] = v
+                            for k, v in slot_c.items():
+                                c_dest[k] = c_dest.get(k, 0) + v
+        if claude_orig_order is not None and len(out) - prov_start > 1:
+            out[prov_start:] = sorted(
+                out[prov_start:],
+                key=lambda s: claude_orig_order.get(s.get('source', ''), len(claude_orig_order)),
+            )
         if prov == 'antigravity' and (ag_children or (activity and activity.parents)):
             # Antigravity parent->child links live in the parent transcript, so drop any child discovered first,
             # independently of stats, keep_text, setup_counters, or optional activity graph collection.
