@@ -258,7 +258,7 @@ _HEADER_SECRET_RE = re.compile(
 _INLINE_AUTH_RE = re.compile(r'(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}')
 _TOKEN_PREFIX_RE = re.compile(
     r'(?<![A-Za-z0-9_-])(?:'
-    r'(?:dev_8hats_|ak_8hats_|sk-ant-|sk-(?!ant-)|gh[pours]_|github_pat_|xox[abprs]-|shpat_|shpss_|dop_v1_|glpat-)[A-Za-z0-9._~+/=-]{6,}'
+    r'(?:(?:dev|ak)_8hats_|sk-ant-|sk-(?!ant-)|gh[pours]_|github_pat_|xox[abprs]-|shpat_|shpss_|dop_v1_|glpat-)[A-Za-z0-9._~+/=-]{6,}'
     r'|(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])'
     r'|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}'
     r')'
